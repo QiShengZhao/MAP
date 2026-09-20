@@ -56,30 +56,61 @@ export function SectionTitle({
 export function Img({
   src,
   alt,
+  fallback,
   ratio,
   priority,
+  srcSet,
+  sizes,
   className,
+  width = 1600,
+  height = 1000,
 }: {
   src?: string;
   alt: string;
+  fallback?: "product";
   ratio?: string;
   priority?: boolean;
+  srcSet?: string;
+  sizes?: string;
   className?: string;
+  width?: number;
+  height?: number;
 }) {
+  const { t } = useI18n();
   const [loaded, setLoaded] = useState(false);
   const [errored, setErrored] = useState(false);
-  useEffect(() => { setLoaded(false); setErrored(false); }, [src]);
+  const [fallbackVisualFailed, setFallbackVisualFailed] = useState(false);
+  const [fallbackVisualLoaded, setFallbackVisualLoaded] = useState(false);
+  useEffect(() => { setLoaded(false); setErrored(false); setFallbackVisualFailed(false); setFallbackVisualLoaded(false); }, [src]);
 
   if (!src || errored) {
+    const unavailable = t("product.imageUnavailable");
+    const accessibleLabel = alt ? `${alt}. ${unavailable}` : unavailable;
+    if (fallback === "product" && !fallbackVisualFailed) {
+      const base = `${import.meta.env.BASE_URL}images/marketplace/product-image-unavailable-v1`;
+      return (
+        <figure role="img" aria-label={accessibleLabel} data-image-placeholder="true" data-image-fallback-visual="true" data-image-asset-kind="generated-neutral-product-fallback" data-image-asset-state={fallbackVisualLoaded ? "loaded" : "loading"} data-image-state={src ? "error" : "missing"} style={ratio ? { aspectRatio: ratio } : undefined} className={cn("image-empty-state flex flex-col items-center justify-center gap-3 bg-action-50", className)}>
+          <picture className="image-empty-art" aria-hidden="true" data-image-asset-media="responsive">
+            <source type="image/avif" srcSet={`${base}-320.avif 320w, ${base}-640.avif 640w, ${base}-960.avif 960w`} sizes="(max-width: 639px) 100vw, 640px" />
+            <img src={`${base}.png`} alt="" width={1254} height={1254} decoding="async" onLoad={() => setFallbackVisualLoaded(true)} onError={() => setFallbackVisualFailed(true)} />
+          </picture>
+          <span aria-hidden="true" className="image-empty-label">{unavailable}</span>
+          <figcaption className="sr-only">{accessibleLabel}</figcaption>
+        </figure>
+      );
+    }
     return (
-      <div role="img" aria-label={alt} style={ratio ? { aspectRatio: ratio } : undefined} className={cn("flex items-center justify-center bg-action-50", className)}>
-        <span className="font-sans text-4xl text-action-300">{alt.slice(0, 1) || "M"}</span>
-      </div>
+      <figure role="img" aria-label={accessibleLabel} data-image-placeholder="true" data-image-fallback-visual="failed" data-image-asset-kind="text-only-product-fallback" data-image-asset-state="failed" data-image-state={src ? "error" : "missing"} style={ratio ? { aspectRatio: ratio } : undefined} className={cn("image-empty-state flex flex-col items-center justify-center gap-3 bg-action-50", className)}>
+        <span aria-hidden="true" className="image-empty-monogram font-sans text-4xl text-action-300">{alt.slice(0, 1) || "M"}</span>
+        <span aria-hidden="true" className="image-empty-label">{unavailable}</span>
+        <figcaption className="sr-only">{accessibleLabel}</figcaption>
+      </figure>
     );
   }
 
   return (
     <div
+      data-image-state={loaded ? "loaded" : "loading"}
       className={cn("relative overflow-hidden bg-action-50", className)}
       style={ratio ? { aspectRatio: ratio } : undefined}
     >
@@ -87,8 +118,12 @@ export function Img({
       <img
         src={src}
         alt={alt}
+        width={width}
+        height={height}
+        srcSet={srcSet}
+        sizes={sizes}
         loading={priority ? "eager" : "lazy"}
-        fetchPriority={priority ? "high" : "auto"}
+        {...(priority ? { fetchpriority: "high" as const } : {})}
         decoding="async"
         onLoad={() => setLoaded(true)}
         onError={() => setErrored(true)}
@@ -99,7 +134,7 @@ export function Img({
 }
 
 function ProductImage({ p, className }: { p: Product; className?: string }) {
-  return <Img src={p.image_url} alt={p.name} className={cn("h-full w-full", className)} />;
+  return <Img src={p.image_url} alt={p.name?.trim() || "商品图片"} fallback="product" width={640} height={640} className={cn("h-full w-full", className)} />;
 }
 
 export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?: string; shop?: string }) {
@@ -116,9 +151,9 @@ export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?
     if (searchQuery) trackShopEvent("search_click", { query: searchQuery, product_id: p.id });
   };
   return (
-    <article className="marketplace-product-card group card-surface flex flex-col overflow-hidden transition-all duration-300 hover:shadow-card">
-      <div className="relative aspect-square overflow-hidden">
-        <SmartLink to={productUrl} onClick={trackProductClick} className="block h-full w-full" aria-label={p.name}>
+    <article dir="auto" className="marketplace-product-card group card-surface flex min-w-0 flex-col overflow-hidden transition-all duration-300 hover:shadow-card">
+      <div className="relative aspect-square min-w-0 overflow-hidden">
+        <SmartLink to={productUrl} onClick={trackProductClick} className="block h-full w-full" aria-label={p.name?.trim() || "商品图片"} dir="auto">
           <ProductImage p={p} className="transition-transform duration-500 group-hover:scale-105" />
         </SmartLink>
         <div className="absolute start-3 top-3 flex flex-col gap-1.5">
@@ -147,18 +182,18 @@ export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?
           </button>
         )}
       </div>
-      <div className="flex flex-1 flex-col p-4">
+      <div className="flex min-w-0 flex-1 flex-col p-4">
         {rating > 0 && (p.rating?.count ?? 0) > 0 && (
           <div className="mb-1 flex items-center gap-1 text-xs text-action-600">
             <RatingStars value={rating} />
             <span className="text-ink-faint">({p.rating?.count ?? 0})</span>
           </div>
         )}
-        <h3 className="line-clamp-2 font-medium text-ink group-hover:text-action-700">
-          <SmartLink to={productUrl} onClick={trackProductClick}>{p.name}</SmartLink>
+        <h3 dir="auto" className="line-clamp-2 min-w-0 break-words font-medium text-ink [overflow-wrap:anywhere] group-hover:text-action-700">
+          <SmartLink to={productUrl} onClick={trackProductClick} className="block" dir="auto">{p.name || "商品图片"}</SmartLink>
         </h3>
-        {p.seller && <SmartLink to={`/shop/${encodeURIComponent(p.seller.store_slug)}`} className="mt-2 text-xs text-ink-dim hover:text-action-700">{p.seller.store_name}</SmartLink>}
-        <div className="mt-auto flex items-end justify-between pt-3">
+        {p.seller && <SmartLink to={`/shop/${encodeURIComponent(p.seller.store_slug)}`} className="mt-2 block min-w-0 break-words text-xs text-ink-dim [overflow-wrap:anywhere] hover:text-action-700" dir="auto">{p.seller.store_name}</SmartLink>}
+        <div className="mt-auto flex min-w-0 items-end justify-between gap-3 pt-3">
           <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} />
         </div>
       </div>
@@ -302,10 +337,11 @@ export function Skeleton({ className }: { className?: string }) {
   return <div className={cn("animate-pulse rounded-xl bg-action-50", className)} aria-hidden="true" />;
 }
 
-export function EmptyState({ title, hint, children }: { title: string; hint?: string; children?: ReactNode }) {
+export function EmptyState({ title, hint, children, headingLevel = "span" }: { title: string; hint?: string; children?: ReactNode; headingLevel?: "span" | "h1" | "h2" }) {
+  const Heading = headingLevel;
   return (
     <div className="card-surface">
-      <StatusPanel status="empty" title={<span className="font-sans text-lg text-ink">{title}</span>} description={hint ?? ""} action={children} />
+      <StatusPanel status="empty" title={<Heading className="font-sans text-lg text-ink">{title}</Heading>} description={hint ?? ""} action={children} />
     </div>
   );
 }

@@ -40,6 +40,8 @@ const ja: Record<string, string> = {
 
   "cart.mixedCurrency": "別の通貨の商品を追加する前に、現在のカートを精算してください。",
   "market.currency": "商品通貨",
+  "market.attribute": "カテゴリ属性",
+  "market.value": "値",
   "market.merchants": "ショップを探す",
   "market.merchantsHint": "営業中のショップと商品を見つけましょう。",
   "compare.title": "商品を比較",

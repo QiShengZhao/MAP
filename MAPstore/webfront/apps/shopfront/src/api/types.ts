@@ -143,6 +143,8 @@ export interface CartItem {
   variant_label?: string;
   /** Seller store slug. Empty means the first-party platform store. */
   shop?: string;
+  /** Server-issued journal source capability; never treated as a sale fact. */
+  content_source_token?: string;
 }
 
 export interface CheckoutResult {
@@ -171,7 +173,23 @@ export interface OrderItemSummary {
   variant_label?: string;
 }
 
+/** Server-reported fulfillment only; independent of payment status. */
+export interface FulfillmentSummary {
+  status: string;
+  shipment_count: number;
+  delivered_shipment_count: number;
+  active_shipment_count: number;
+}
+
+export interface RefundSummary {
+  currency: string;
+  request: { status: string; requested_cents: number; full_order_request: boolean };
+  provider_verified: { receipt_count: number; cumulative_refunded_cents: number };
+}
+
 export interface OrderSummary {
+  fulfillment_summary?: FulfillmentSummary;
+  refund_summary?: RefundSummary;
   id: string;
   order_no: string;
   status: string;
@@ -208,8 +226,52 @@ export interface OrderDetail extends OrderSummary {
   duty_cents?: number;
   incoterm?: string;
   tax_collected_cents?: number;
+  charges?: OrderChargeBreakdown;
   shipments?: ShipmentDetail[];
   shipment?: ShipmentDetail | null;
+}
+
+export interface ChargeFact {
+  status: "confirmed" | "not_quoted" | "unknown";
+  source: string;
+  amount_cents: number | null;
+  currency: string;
+  collected?: boolean;
+}
+
+export interface OrderChargeBreakdown {
+  item: ChargeFact;
+  shipping: ChargeFact;
+  tax: ChargeFact;
+  duty: ChargeFact;
+  brokerage: ChargeFact;
+}
+
+export interface ShippingQuote {
+  quote_id: string;
+  currency: string;
+  subtotal_cents: number;
+  shipping_fee_cents: number;
+  total_cents: number;
+  zone: string;
+  service_level: string;
+  eta_min_business_days: number;
+  eta_max_business_days: number;
+  tax: {
+    status: "confirmed" | "not_quoted";
+    source: string;
+    tax_cents: number | null;
+    duty_cents: number | null;
+    payable_cents: number | null;
+    due_on_delivery_cents: number | null;
+    collected: boolean;
+    incoterm: "DDP" | "DDU";
+    tax_included_in_price?: boolean;
+  };
+  brokerage: ChargeFact;
+  charges: Record<string, ChargeFact>;
+  fee_quote_complete?: boolean;
+  fee_quote_block_reason?: "fee_quote_incomplete" | null;
 }
 
 export interface ReturnRequest {
@@ -229,6 +291,23 @@ export interface ReturnRequest {
   shipped_at?: string | null;
   received_at?: string | null;
   refunded_at?: string | null;
+}
+
+export interface Offer {
+  id: string;
+  slug: string;
+  shop: string;
+  seller_name: string;
+  variant_id?: string | null;
+  options: Record<string, string>;
+  price_cents: number;
+  currency: string;
+  /** Optional for older responses; absent metadata must not imply a total. */
+  price_basis?: "item_price_only";
+  fees?: {
+    shipping: { status: "not_quoted"; amount_cents: null };
+    tax: { status: "not_quoted"; amount_cents: null };
+  };
 }
 
 export interface ProductListResult {

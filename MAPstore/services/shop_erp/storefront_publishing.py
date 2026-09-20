@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import secrets
 import re
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import select, update, func
+from sqlalchemy import and_, select, update, func
+from sqlalchemy.exc import IntegrityError
 
 from app.infra.db import session_for, set_service_context
 from app.infra.db_bindings import ERP
@@ -28,9 +30,9 @@ MODULE_REGISTRY = {
     "hero": {"contexts": ("merchant", "self_operated", "platform"),
              "fields": ("title", "subtitle", "image_url", "cta_url")},
     "grid": {"contexts": ("merchant", "self_operated", "platform"),
-             "fields": ("title", "columns")},
+             "fields": ("title", "columns", "collection_handle", "activity_handle")},
     "collection": {"contexts": ("merchant", "self_operated", "platform"),
-                   "fields": ("title", "category_id", "limit")},
+                   "fields": ("title", "category_id", "limit", "collection_handle", "activity_handle")},
     "rich_text": {"contexts": ("merchant", "self_operated", "platform"),
                   "fields": ("text",)},
 }
@@ -41,8 +43,17 @@ def _utcnow() -> datetime:
     return datetime.utcnow()
 
 
-def _layout_error(message: str) -> None:
-    raise HTTPException(422, message)
+def _blocking_error(status: int, code: str, message: str, *, path: str = "",
+                    **extra) -> None:
+    detail = {"code": code, "reason": message, "message": message}
+    if path:
+        detail["path"] = path
+    detail.update(extra)
+    raise HTTPException(status, detail=detail)
+
+
+def _layout_error(message: str, code: str = "invalid_layout", path: str = "") -> None:
+    _blocking_error(422, code, message, path=path)
 
 
 def _safe_url(value: object, field: str) -> None:
@@ -50,13 +61,13 @@ def _safe_url(value: object, field: str) -> None:
         return
     text = str(value).strip()
     if len(text) > 2048:
-        _layout_error(f"{field} must be an http(s) URL")
+        _layout_error(f"{field} must be an http(s) URL", "invalid_resource_url", field)
     if text.startswith("/"):
         if text.startswith("//") or "\\" in text or any(ord(char) < 32 for char in text):
-            _layout_error(f"{field} must be a safe relative URL")
+            _layout_error(f"{field} must be a safe relative URL", "invalid_resource_url", field)
         return
     if not text.startswith(("https://", "http://")):
-        _layout_error(f"{field} must be an http(s) URL")
+        _layout_error(f"{field} must be an http(s) URL", "invalid_resource_url", field)
 
 
 def _max_depth(value: object, depth: int = 0) -> int:
@@ -119,6 +130,11 @@ def validate_layout(*, schema_version: int, template: str, modules: list,
         if kind in {"grid", "collection"} and "title" in config:
             if not isinstance(config["title"], str) or len(config["title"]) > 500:
                 _layout_error(f"invalid {kind} title")
+        for key in ("collection_handle", "activity_handle"):
+            if key in config and (not isinstance(config[key], str)
+                                  or len(config[key]) > 64
+                                  or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", config[key].strip().lower())):
+                _layout_error(f"invalid {kind}.{key}")
         if kind == "collection":
             if "category_id" in config and (not isinstance(config["category_id"], str) or len(config["category_id"]) > 36):
                 _layout_error("invalid collection.category_id")
@@ -241,9 +257,85 @@ async def _locked_page(db, *, tenant_id: str, page_id: str) -> ErpWebsitePage:
 
 
 def _conflict(page: ErpWebsitePage, message: str) -> None:
-    raise HTTPException(409, detail={"message": message,
+    raise HTTPException(409, detail={"code": "revision_conflict", "reason": message,
+                                     "message": message,
                                      "current_revision": page.storefront_draft_revision,
                                      "current_published_revision": page.storefront_published_revision})
+
+
+async def _validate_site_market_config(db, *, page: ErpWebsitePage) -> None:
+    site = await db.scalar(select(ErpWebsiteSite).where(
+        ErpWebsiteSite.id == page.site_id,
+        ErpWebsiteSite.tenant_id == page.tenant_id))
+    if site is None:
+        _blocking_error(422, "market_config_missing", "storefront site configuration is missing",
+                        path="site_id")
+    if site.status != "published":
+        _blocking_error(422, "market_config_unavailable",
+                        "storefront site is not published", path="site.status")
+    locales = [str(value).strip() for value in (site.locales or []) if str(value).strip()]
+    currencies = [str(value).strip().upper() for value in (site.currencies or []) if str(value).strip()]
+    # Older sites predate the explicit market matrix. Preserve those rows, but
+    # once either side is configured, require a complete and self-consistent pair.
+    if not locales and not currencies:
+        return
+    if not locales:
+        _blocking_error(422, "market_config_missing", "storefront locales are required",
+                        path="site.locales")
+    if not currencies:
+        _blocking_error(422, "market_config_missing", "storefront currencies are required",
+                        path="site.currencies")
+    if site.default_locale not in locales:
+        _blocking_error(422, "market_config_invalid",
+                        "default locale is not enabled for the storefront",
+                        path="site.default_locale")
+    if any(len(value) != 3 or not value.isalpha() for value in currencies):
+        _blocking_error(422, "market_config_invalid",
+                        "storefront currencies must be ISO currency codes",
+                        path="site.currencies")
+
+
+async def _validate_catalog_bindings(*, tenant_id: str, modules: list,
+                                     catalog_db=None) -> None:
+    category_ids = {str(module.get("config", {}).get("category_id") or "")
+                    for module in modules
+                    if isinstance(module, dict) and module.get("type") == "collection"}
+    category_ids.discard("")
+    if not category_ids:
+        return
+    if catalog_db is not None:
+        from MAPstore.backend.domain.catalog_models import ShopCategory
+        rows = (await catalog_db.scalars(select(ShopCategory).where(
+            ShopCategory.id.in_(category_ids)))).all()
+        known = {str(row.id) for row in rows
+                 if row.tenant_id == tenant_id and bool(row.active)}
+    else:
+        from app.infra.service_client import catalog_client
+        try:
+            categories = await catalog_client.categories(tenant_id)
+        except HTTPException as exc:
+            _blocking_error(503, "catalog_validation_unavailable",
+                            "catalog binding validation is unavailable",
+                            dependency="catalog", upstream_status=exc.status_code)
+        known = {str(category.get("id") or "") for category in categories
+                 if category.get("active", True)}
+    unknown = sorted(category_ids - known)
+    if unknown:
+        _blocking_error(422, "cross_tenant_binding",
+                        "collection category is missing or outside this storefront tenant",
+                        path="modules[].config.category_id", ids=unknown)
+
+
+async def _validate_release_boundary(db, *, page: ErpWebsitePage,
+                                     schema_version: int, template: str,
+                                     modules: list, context: str,
+                                     catalog_db=None) -> list[dict]:
+    normalized = validate_layout(schema_version=schema_version, template=template,
+                                 modules=modules, context=context)
+    await _validate_site_market_config(db, page=page)
+    await _validate_catalog_bindings(tenant_id=page.tenant_id, modules=normalized,
+                                     catalog_db=catalog_db)
+    return normalized
 
 
 async def workspace(db, *, tenant_id: str, page_id: str, context: str) -> dict:
@@ -302,9 +394,126 @@ async def _release_from_draft(db, *, page: ErpWebsitePage,
     return release
 
 
+async def _find_idempotent_schedule(db, *, tenant_id: str, page_id: str,
+                                    release_revision: int | None,
+                                    draft_revision: int | None,
+                                    expected_published_revision: int,
+                                    publish_at: datetime,
+                                    restore_at: datetime | None,
+                                    restore_release_revision: int | None):
+    """Find a retry of the same schedule request without adding a new release."""
+    query = select(ErpStorefrontPublicationSchedule).where(
+        ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+        ErpStorefrontPublicationSchedule.page_id == page_id,
+        ErpStorefrontPublicationSchedule.expected_published_revision == expected_published_revision,
+        ErpStorefrontPublicationSchedule.publish_at == publish_at,
+        ErpStorefrontPublicationSchedule.status.in_(("scheduled", "executed", "conflict")))
+    if release_revision is not None:
+        query = query.where(ErpStorefrontPublicationSchedule.release_revision == release_revision)
+    rows = (await db.scalars(query.order_by(
+        ErpStorefrontPublicationSchedule.created_at,
+        ErpStorefrontPublicationSchedule.id))).all()
+    for row in rows:
+        if draft_revision is not None:
+            target = await db.scalar(select(ErpStorefrontPageRelease).where(
+                ErpStorefrontPageRelease.tenant_id == tenant_id,
+                ErpStorefrontPageRelease.page_id == page_id,
+                ErpStorefrontPageRelease.release_revision == row.release_revision))
+            if (target is None or target.kind != "scheduled"
+                    or target.source_draft_revision != draft_revision):
+                continue
+        child = await db.scalar(select(ErpStorefrontPublicationSchedule).where(
+            ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+            ErpStorefrontPublicationSchedule.page_id == page_id,
+            ErpStorefrontPublicationSchedule.parent_schedule_id == row.id))
+        has_restore = restore_at is not None or restore_release_revision is not None
+        if not has_restore and child is None:
+            return row, None
+        if (has_restore and child is not None
+                and child.publish_at == restore_at
+                and child.release_revision == restore_release_revision
+                and child.expected_published_revision == row.release_revision):
+            return row, child
+    return None, None
+
+
+def _schedule_operation_key(*, tenant_id: str, page_id: str,
+                            target_release_revision: int,
+                            expected_published_revision: int,
+                            publish_at: datetime,
+                            restore_at: datetime | None = None,
+                            restore_release_revision: int | None = None,
+                            role: str = "publish",
+                            parent_operation_key: str | None = None) -> str:
+    """Return a stable identity for one publication intent."""
+    payload = {
+        "schema": 1,
+        "role": role,
+        "tenant_id": tenant_id,
+        "page_id": page_id,
+        "target_release_revision": target_release_revision,
+        "expected_published_revision": expected_published_revision,
+        "publish_at": publish_at.isoformat(),
+        "restore_at": restore_at.isoformat() if restore_at else None,
+        "restore_release_revision": restore_release_revision,
+        "parent_operation_key": parent_operation_key,
+    }
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+async def _schedule_by_operation_key(db, operation_key: str):
+    return await db.scalar(select(ErpStorefrontPublicationSchedule).where(
+        ErpStorefrontPublicationSchedule.operation_key == operation_key))
+
+
+async def _insert_schedule(db, *, operation_key: str, **values):
+    """Insert behind the database idempotency gate and safely converge races."""
+    row = ErpStorefrontPublicationSchedule(operation_key=operation_key, **values)
+    try:
+        async with db.begin_nested():
+            db.add(row)
+            await db.flush()
+    except IntegrityError:
+        existing = await _schedule_by_operation_key(db, operation_key)
+        if existing is None:
+            _blocking_error(409, "schedule_idempotency_conflict",
+                            "publication schedule operation key is already claimed")
+        return existing
+    return row
+
+
+async def published_page_snapshot(db, *, tenant_id: str, site_id: str,
+                                 slug: str) -> tuple[ErpWebsitePage, ErpStorefrontPageRelease | None] | None:
+    """Read the published pointer and its immutable release in one snapshot.
+
+    PostgreSQL gives one statement one MVCC snapshot, so a buyer observes a
+    complete old or new release while publish/restore commits the page pointer
+    and release row together.  A broken pointer is an outage, never permission
+    to fall back to legacy draft content.
+    """
+    release = ErpStorefrontPageRelease
+    page = ErpWebsitePage
+    row = (await db.execute(select(page, release).outerjoin(
+        release, and_(release.tenant_id == page.tenant_id,
+                      release.page_id == page.id,
+                      release.release_revision == page.storefront_published_revision)
+    ).where(page.tenant_id == tenant_id, page.site_id == site_id,
+            page.slug == slug, page.status == "published"))).one_or_none()
+    if row is None:
+        return None
+    page_row, release_row = row
+    if int(page_row.storefront_published_revision or 0) and release_row is None:
+        raise HTTPException(503, "published storefront release unavailable")
+    if release_row is None and int(page_row.storefront_published_revision or 0):
+        raise HTTPException(503, "published storefront release unavailable")
+    return page_row, release_row
+
+
 async def publish_draft(db, *, tenant_id: str, page_id: str, draft_revision: int,
                         expected_published_revision: int, context: str,
-                        actor_id: str) -> dict:
+                        actor_id: str, catalog_db=None) -> dict:
     page = await _locked_page(db, tenant_id=tenant_id, page_id=page_id)
     if int(page.storefront_published_revision or 0) != expected_published_revision:
         _conflict(page, "published storefront revision changed")
@@ -313,10 +522,12 @@ async def publish_draft(db, *, tenant_id: str, page_id: str, draft_revision: int
         ErpStorefrontPageDraft.page_id == page_id).with_for_update())
     if draft is None or draft.revision != draft_revision:
         _conflict(page, "draft storefront revision changed")
-    # Revalidate at the release boundary; a bad snapshot is never publishable.
-    draft.modules = validate_layout(schema_version=draft.schema_version,
-                                    template=draft.template, modules=draft.modules or [],
-                                    context=context)
+    # Revalidate every dependency at the release boundary before creating any
+    # release or changing the published pointer.
+    normalized = await _validate_release_boundary(
+        db, page=page, schema_version=draft.schema_version, template=draft.template,
+        modules=draft.modules or [], context=context, catalog_db=catalog_db)
+    draft.modules = normalized
     release = await _release_from_draft(db, page=page, draft=draft, actor_id=actor_id)
     page.storefront_published_revision = release.release_revision
     page.status = "published"
@@ -441,59 +652,115 @@ async def schedule_release(db, *, tenant_id: str, page_id: str, release_revision
                            expected_published_revision: int, publish_at: datetime,
                            actor_id: str, draft_revision: int | None = None,
                            context: str = "merchant", restore_at: datetime | None = None,
-                           restore_release_revision: int | None = None) -> dict:
+                           restore_release_revision: int | None = None,
+                           catalog_db=None) -> dict:
     page = await _locked_page(db, tenant_id=tenant_id, page_id=page_id)
     if int(page.storefront_published_revision or 0) != expected_published_revision:
         _conflict(page, "published storefront revision changed")
+    await _validate_site_market_config(db, page=page)
+    release = None
+    draft = None
+    normalized = None
     if draft_revision is not None:
         draft = await db.scalar(select(ErpStorefrontPageDraft).where(
             ErpStorefrontPageDraft.tenant_id == tenant_id,
             ErpStorefrontPageDraft.page_id == page_id).with_for_update())
         if draft is None or draft.revision != draft_revision:
             _conflict(page, "draft storefront revision changed")
-        draft.modules = validate_layout(schema_version=draft.schema_version,
-                                        template=draft.template, modules=draft.modules or [],
-                                        context=context)
-        release = await _release_from_draft(db, page=page, draft=draft,
-                                            actor_id=actor_id, kind="scheduled")
+        normalized = await _validate_release_boundary(
+            db, page=page, schema_version=draft.schema_version, template=draft.template,
+            modules=draft.modules or [], context=context, catalog_db=catalog_db)
     else:
         release = await db.scalar(select(ErpStorefrontPageRelease).where(
             ErpStorefrontPageRelease.tenant_id == tenant_id,
             ErpStorefrontPageRelease.page_id == page_id,
             ErpStorefrontPageRelease.release_revision == release_revision))
     if release is None:
-        raise HTTPException(404, "storefront release not found")
+        if normalized is None:
+            raise HTTPException(404, "storefront release not found")
+    else:
+        await _validate_release_boundary(
+            db, page=page, schema_version=release.schema_version, template=release.template,
+            modules=release.modules or [], context=context, catalog_db=catalog_db)
     if publish_at <= _utcnow():
-        raise HTTPException(422, "publish_at must be in the future")
-    schedule = ErpStorefrontPublicationSchedule(
-        tenant_id=tenant_id, page_id=page_id, release_revision=release.release_revision,
-        expected_published_revision=expected_published_revision, publish_at=publish_at,
-        created_by=actor_id)
-    db.add(schedule)
-    await db.flush()
-    result = {"schedule_id": schedule.id, "release_revision": release.release_revision,
-            "expected_published_revision": expected_published_revision,
-            "publish_at": publish_at.isoformat(), "status": schedule.status}
+        _blocking_error(422, "invalid_schedule_time", "publish_at must be in the future",
+                        path="publish_at")
+    restore = None
     if restore_at is not None or restore_release_revision is not None:
         if restore_at is None or restore_release_revision is None or restore_at <= publish_at:
-            raise HTTPException(422, "restore_at must follow publish_at with a restore_release_revision")
+            _blocking_error(422, "invalid_restore_schedule",
+                            "restore_at must follow publish_at with a restore_release_revision",
+                            path="restore_at")
         restore = await db.scalar(select(ErpStorefrontPageRelease).where(
             ErpStorefrontPageRelease.tenant_id == tenant_id,
             ErpStorefrontPageRelease.page_id == page_id,
             ErpStorefrontPageRelease.release_revision == restore_release_revision))
         if restore is None:
             raise HTTPException(404, "restore storefront release not found")
-        end_schedule = ErpStorefrontPublicationSchedule(
-            tenant_id=tenant_id, page_id=page_id, release_revision=restore_release_revision,
+        await _validate_release_boundary(
+            db, page=page, schema_version=restore.schema_version, template=restore.template,
+            modules=restore.modules or [], context=context, catalog_db=catalog_db)
+    # Check the legacy semantic identity before deriving the next release
+    # revision. A prior draft schedule has already advanced the counter, but a
+    # retry must still resolve to that original immutable target revision.
+    existing_schedule, existing_restore_schedule = await _find_idempotent_schedule(
+        db, tenant_id=tenant_id, page_id=page_id, release_revision=release_revision,
+        draft_revision=draft_revision,
+        expected_published_revision=expected_published_revision, publish_at=publish_at,
+        restore_at=restore_at, restore_release_revision=restore_release_revision)
+    if existing_schedule is not None:
+        return _schedule_result(existing_schedule, existing_restore_schedule)
+    target_release_revision = (release.release_revision if release is not None else
+                               int(page.storefront_release_counter or 0) + 1)
+    operation_key = _schedule_operation_key(
+        tenant_id=tenant_id, page_id=page_id,
+        target_release_revision=target_release_revision,
+        expected_published_revision=expected_published_revision,
+        publish_at=publish_at, restore_at=restore_at,
+        restore_release_revision=restore_release_revision)
+    restore_operation_key = None
+    if restore is not None:
+        restore_operation_key = _schedule_operation_key(
+            tenant_id=tenant_id, page_id=page_id,
+            target_release_revision=restore_release_revision,
+            expected_published_revision=target_release_revision,
+            publish_at=restore_at, role="restore",
+            parent_operation_key=operation_key)
+    existing_schedule = await _schedule_by_operation_key(db, operation_key)
+    if existing_schedule is not None:
+        existing_restore = (await _schedule_by_operation_key(db, restore_operation_key)
+                            if restore_operation_key else None)
+        return _schedule_result(existing_schedule, existing_restore)
+    if release is None:
+        draft.modules = normalized
+        release = await _release_from_draft(db, page=page, draft=draft,
+                                            actor_id=actor_id, kind="scheduled")
+    schedule = await _insert_schedule(
+        db, operation_key=operation_key, tenant_id=tenant_id, page_id=page_id,
+        release_revision=release.release_revision,
+        expected_published_revision=expected_published_revision, publish_at=publish_at,
+        created_by=actor_id)
+    result = _schedule_result(schedule)
+    if restore is not None:
+        end_schedule = await _insert_schedule(
+            db, operation_key=restore_operation_key, tenant_id=tenant_id, page_id=page_id,
+            release_revision=restore_release_revision,
             expected_published_revision=release.release_revision, publish_at=restore_at,
             created_by=actor_id, parent_schedule_id=schedule.id)
-        db.add(end_schedule)
-        await db.flush()
-        result["restore_schedule_id"] = end_schedule.id
+        result = _schedule_result(schedule, end_schedule)
     return result
 
 
 SCHEDULE_STATUSES = frozenset({"scheduled", "executed", "conflict", "cancelled"})
+
+
+def _schedule_result(row, restore_row=None) -> dict:
+    result = {"schedule_id": row.id, "release_revision": row.release_revision,
+              "expected_published_revision": row.expected_published_revision,
+              "publish_at": row.publish_at.isoformat(), "status": row.status}
+    if restore_row is not None:
+        result["restore_schedule_id"] = restore_row.id
+    return result
 
 
 def _schedule_dto(row, *, linked_children=()) -> dict:

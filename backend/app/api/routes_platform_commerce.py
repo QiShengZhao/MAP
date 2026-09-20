@@ -76,6 +76,144 @@ async def _record_payment_channel_audit(request: Request, auth: AuthContext,
         log.exception("payment-channel audit delivery failed after owner success")
 
 
+def _is_platform_after_sales_write(path: str, method: str) -> bool:
+    """Allow only real Order-owned after-sales decisions through this facade."""
+    if method != "POST":
+        return False
+    return (
+        path.startswith("/v1/platform/returns/")
+        and path.rsplit("/", 1)[-1] in {"approve", "reject", "receive", "refund"}
+    ) or (
+        path.startswith("/v1/platform/refund-requests/")
+        and path.rsplit("/", 1)[-1] in {"approve", "reject"}
+    )
+
+
+def _is_platform_review_write(path: str, method: str) -> bool:
+    return (method == "POST" and path.startswith("/v1/platform/reviews/")
+            and path.endswith("/moderate"))
+
+
+async def _record_platform_review_audit(request: Request, auth: AuthContext,
+                                        response) -> None:
+    review_id = request.url.path.removeprefix(
+        "/v1/platform/reviews/").removesuffix("/moderate")
+    try:
+        safe_body = json.loads(bytes(response.body)) if response.body else {}
+    except (TypeError, ValueError):
+        safe_body = {}
+    reason = ""
+    try:
+        raw = json.loads((await request.body()).decode("utf-8"))
+        if isinstance(raw, dict):
+            reason = str(raw.get("reason") or "").strip()
+    except (TypeError, ValueError, UnicodeDecodeError):
+        pass
+    try:
+        await erp_events_client.record_audit(
+            tenant_id=auth.tenant_id, actor_id=auth.user_id,
+            actor_kind=auth.actor_kind, action="platform_review.moderated",
+            entity_type="product_review", entity_id=review_id,
+            after=safe_body,
+            metadata={"source": "platform_commerce_facade",
+                      "scope": "platform_global", "decision_reason": reason,
+                      "seller_tenant_id": safe_body.get("tenant_id", ""),
+                      "decision": safe_body.get("status", "")},
+        )
+    except Exception:
+        log.exception("platform review audit delivery failed after owner success")
+
+
+async def _record_content_governance_audit(request: Request, auth: AuthContext,
+                                           response) -> None:
+    parts = request.url.path.removeprefix(
+        "/v1/platform/content-governance/").strip("/").split("/")
+    if len(parts) != 2:
+        return
+    post_id, action = parts
+    try:
+        safe_body = json.loads(bytes(response.body)) if response.body else {}
+    except (TypeError, ValueError):
+        safe_body = {}
+    reason = ""
+    try:
+        raw = json.loads((await request.body()).decode("utf-8"))
+        if isinstance(raw, dict):
+            reason = str(raw.get("reason") or "").strip()
+    except (TypeError, ValueError, UnicodeDecodeError):
+        pass
+    try:
+        await erp_events_client.record_audit(
+            tenant_id=str(safe_body.get("tenant_id") or ""),
+            actor_id=auth.user_id, actor_kind=auth.actor_kind,
+            action=f"content.{action}", entity_type="shop_blog_post",
+            entity_id=post_id, after=safe_body,
+            metadata={"source": "platform_content_governance",
+                      "scope": "platform_global", "reason": reason},
+        )
+    except Exception:
+        log.exception("content governance audit delivery failed after owner success")
+
+
+async def _record_after_sales_audit(request: Request, auth: AuthContext,
+                                    response) -> None:
+    """Record the platform decision after the Order owner has committed it."""
+    parts = request.url.path.removeprefix("/v1/platform/").strip("/").split("/")
+    if len(parts) < 3:
+        return
+    resource, entity_id, verb = parts[0], parts[1], parts[2]
+    entity_type = "return_request" if resource == "returns" else "refund_request"
+    try:
+        safe_body = json.loads(bytes(response.body)) if response.body else {}
+    except (TypeError, ValueError):
+        safe_body = {}
+    decision_reason = ""
+    try:
+        request_body = json.loads((await request.body()).decode("utf-8"))
+        if isinstance(request_body, dict):
+            decision_reason = str(
+                request_body.get("reason") or request_body.get("note") or ""
+            ).strip()
+    except (TypeError, ValueError, UnicodeDecodeError):
+        pass
+    try:
+        await erp_events_client.record_audit(
+            tenant_id=auth.tenant_id, actor_id=auth.user_id,
+            actor_kind=auth.actor_kind,
+            action=f"platform_after_sales.{resource}.{verb}",
+            entity_type=entity_type, entity_id=entity_id,
+            after=safe_body,
+            metadata={"source": "platform_commerce_facade",
+                      "scope": "platform_global",
+                      "decision_reason": decision_reason,
+                      "seller_tenant_id": safe_body.get("tenant_id", "")},
+        )
+    except Exception:
+        log.exception("after-sales audit delivery failed after owner success")
+
+
+
+# Register this fixed path before /reviews/{review_id}, otherwise "audit"
+# is treated as a review id by FastAPI's first-match router.
+@router.get("/reviews/audit")
+async def platform_review_audit(review_id: str = "", limit: int = Query(200, ge=1, le=500),
+                                auth: AuthContext = padm):
+    events = await erp_events_client.audit_events(limit=limit)
+    return {"events": [event for event in events
+                       if str(event.get("action", "")).startswith("platform_review.")
+                       and event.get("entity_type") == "product_review"
+                       and (not review_id or event.get("entity_id") == review_id)]}
+
+
+@router.get("/content-governance/audit")
+async def platform_content_audit(post_id: str = "", limit: int = Query(200, ge=1, le=500),
+                                auth: AuthContext = padm):
+    events = await erp_events_client.audit_events(limit=limit)
+    return {"events": [event for event in events
+                       if str(event.get("action", "")).startswith("content.")
+                       and event.get("entity_type") == "shop_blog_post"
+                       and (not post_id or event.get("entity_id") == post_id)]}
+
 
 # Fixed routes are intentionally declared before parameter routes.  These are
 # the stable /v1/platform contracts; the owning services expose the matching
@@ -91,10 +229,13 @@ async def _record_payment_channel_audit(request: Request, auth: AuthContext,
 @router.api_route("/categories/{category_id}", methods=["PUT", "DELETE"])
 @router.api_route("/reviews", methods=["GET"])
 @router.api_route("/reviews/{review_id}/moderate", methods=["POST"])
-@router.api_route("/reviews/{review_id}", methods=["DELETE"])
+@router.api_route("/reviews/{review_id}", methods=["GET", "DELETE"])
 @router.api_route("/shop/blog", methods=["GET", "POST"])
 @router.api_route("/shop/blog/{post_id}/products", methods=["GET", "PUT"])
 @router.api_route("/shop/blog/{post_id}", methods=["PUT", "DELETE"])
+@router.api_route("/content-governance", methods=["GET"])
+@router.api_route("/content-governance/{post_id}", methods=["GET"])
+@router.api_route("/content-governance/{post_id}/{action}", methods=["POST"])
 @router.api_route("/shop/newsletter", methods=["GET"])
 @router.api_route("/shop/referrals", methods=["GET"])
 @router.api_route("/content", methods=["GET", "POST"])
@@ -103,7 +244,25 @@ async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
                                db=Depends(get_db)):
     if request.url.path.startswith("/v1/platform/products") and request.method != "GET":
         raise HTTPException(403, "self-operated products require a dedicated store account")
-    return await _catalog(request, db)
+    response = await _catalog(request, db)
+    if (_is_platform_review_write(request.url.path, request.method)
+            and getattr(response, "status_code", 200) < 400):
+        await _record_platform_review_audit(request, auth, response)
+    if (request.url.path.startswith("/v1/platform/content-governance/")
+            and request.method == "POST"
+            and getattr(response, "status_code", 200) < 400):
+        await _record_content_governance_audit(request, auth, response)
+    return response
+
+
+@router.get("/after-sales/audit")
+async def platform_after_sales_audit(
+        limit: int = Query(200, ge=1, le=500), auth: AuthContext = padm):
+    """Read only the ERP audit facts emitted by platform after-sales actions."""
+    events = await erp_events_client.audit_events(limit=limit)
+    return {"events": [event for event in events
+                       if str(event.get("action", "")).startswith(
+                           "platform_after_sales.")]}
 
 
 @router.api_route("/returns", methods=["GET"])
@@ -135,10 +294,14 @@ async def order_admin_facade(request: Request, auth: AuthContext = padm,
                              db=Depends(get_db)):
     path = request.url.path
     if (path.startswith("/v1/platform/coupons") or
-            (request.method != "GET" and any(part in path for part in (
-                "/orders/", "/returns/", "/refund-requests/", "/shipments/")))):
+            (request.method != "GET" and not _is_platform_after_sales_write(
+                path, request.method) and any(part in path for part in (
+                    "/orders/", "/returns/", "/refund-requests/", "/shipments/")))):
         raise HTTPException(403, "store operations require a dedicated store account")
     response = await _order(request, db)
+    if (_is_platform_after_sales_write(path, request.method)
+            and getattr(response, "status_code", 200) < 400):
+        await _record_after_sales_audit(request, auth, response)
     if request.url.path.startswith("/v1/platform/payment-channels"):
         # Authentication and actor identity are Platform-owned, so the
         # administrative audit belongs here while channel state remains

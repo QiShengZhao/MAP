@@ -51,7 +51,8 @@ export function readCart(raw: string | null): CartItem[] {
         customization: custom, cart_revision: optional('cart_revision'), sale_policy: row.sale_policy,
         price_cents: row.price_cents, currency: row.currency, qty: cartQuantity(row.qty),
         shop: seller(row.shop), variant_id: optional("variant_id"), slug: optional("slug"),
-        image_url: optional("image_url"), variant_sku: optional("variant_sku"), variant_label: optional("variant_label") });
+        image_url: optional("image_url"), variant_sku: optional("variant_sku"), variant_label: optional("variant_label"),
+        content_source_token: optional("content_source_token") });
     }, []);
   } catch { return []; }
 }

@@ -54,7 +54,8 @@ class Product(Base):
     compliance_required: Mapped[bool] = mapped_column(default=False)
     battery: Mapped[bool] = mapped_column(default=False)
     certifications: Mapped[list] = mapped_column(JSON, default=list)
-    # 收款渠道：stripe（实体商品）/ waffo（数字商品动态定价）
+    # 收款渠道：stripe（实体商品）/ waffo（数字商品动态定价）。
+    # t12_acceptance 仅限隔离非生产验收，由支付注册表再次 fail-closed。
     payment_provider: Mapped[str] = mapped_column(String(16), default="waffo")
     # Waffo 一次性商品 ID（PROD_xxx，仅 waffo 渠道需要）
     waffo_product_id: Mapped[str] = mapped_column(String(64), default="")
@@ -64,6 +65,13 @@ class Product(Base):
     tags: Mapped[list] = mapped_column(JSON, default=list)
     # 商品类型：simple（普通）/ bundle（捆绑，子件在 product_bundle_items）
     product_kind: Mapped[str] = mapped_column(String(16), default="simple")
+    # Catalog-owned monotonic definition version for bundle quote snapshots.
+    # The composition digest returned by the bundle read is still authoritative
+    # for detecting out-of-band row changes; this counter makes intentional
+    # bundle edits visible even when the resulting rows happen to normalize to
+    # the same shape.
+    bundle_version: Mapped[int] = mapped_column(Integer, default=1,
+                                                 server_default="1")
     sale_policy: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     sale_review: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     preorder_reserved: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -101,6 +109,29 @@ class ShopCategory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class PlatformCategoryMapping(Base):
+    """An explicit platform taxonomy binding to one merchant-owned category."""
+    __tablename__ = "platform_category_mappings"
+    __table_args__ = (
+        UniqueConstraint("merchant_tenant_id", "merchant_category_id",
+                         name="uq_platform_category_mapping_merchant_category"),
+        Index("ix_platform_category_mapping_lookup", "tenant_id",
+              "platform_category_id", "merchant_tenant_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    # The platform tenant owns every mapping and is the only RLS writer.
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    platform_category_id: Mapped[str] = mapped_column(String(36), index=True)
+    merchant_tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    merchant_category_id: Mapped[str] = mapped_column(String(36), index=True)
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
 class ProductReview(Base):
     """商品评价：仅已妥投订单的买家可评，一个订单行一条。
 
@@ -355,6 +386,26 @@ class ShopWishlistItem(Base):
     user_id: Mapped[str] = mapped_column(String(36), index=True)
     product_id: Mapped[str] = mapped_column(String(36), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ShopSavedSearch(Base):
+    """登录买家的服务端保存搜索；匿名保存仍由 Shopfront localStorage 承担。"""
+    __tablename__ = "shop_saved_searches"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", "search_key",
+                         name="uq_shop_saved_search_user_key"),
+        Index("ix_shop_saved_search_user_updated", "tenant_id", "user_id",
+              "updated_at", "id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    query: Mapped[str] = mapped_column(String(300), default="")
+    search: Mapped[str] = mapped_column(Text, default="")
+    search_key: Mapped[str] = mapped_column(String(512), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now, index=True)
 class PlatformContent(Base):
     """平台前台内容实体：banner（首页轮播）/ announcement（顶部公告）/
     cms_page（落地页）。titles/bodies 为 {locale: 文案} 多语言。"""
@@ -425,6 +476,11 @@ class MarketplaceOffer(Base):
     # Immutable approval events retain the actual review snapshot.  The live
     # Product remains the commercial authority and is intentionally not copied.
     source_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Explicit, reviewable same-item evidence. Empty means a legacy approval
+    # that must not be used by the new merge-governance flow.
+    match_basis: Mapped[str] = mapped_column(String(24), default="")
+    match_evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     reviewed_by: Mapped[str] = mapped_column(String(36))
     reviewed_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -455,3 +511,37 @@ class MarketplaceOfferAudit(Base):
     source_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     reviewed_by: Mapped[str] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MarketplaceIdentityLinkAudit(Base):
+    """Dedicated immutable audit for evidence-backed merge/unmerge actions.
+
+    Offer approval history remains the source of truth for approval decisions;
+    this table records only the later canonical identity-link governance action.
+    """
+    __tablename__ = "marketplace_identity_link_audits"
+    __table_args__ = (
+        Index("ix_marketplace_identity_link_audits_offer_created", "offer_id", "created_at"),
+        CheckConstraint("action IN ('merged','unmerged')",
+                       name="ck_marketplace_identity_link_audit_action"),
+        CheckConstraint("match_basis IN ('gtin','brand_mpn','platform_binding')",
+                       name="ck_marketplace_identity_link_audit_basis"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    offer_id: Mapped[str] = mapped_column(String(36), index=True)
+    action: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(Text)
+    match_basis: Mapped[str] = mapped_column(String(24))
+    match_evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    catalog_product_id: Mapped[str] = mapped_column(String(36), index=True)
+    previous_catalog_product_id: Mapped[str] = mapped_column(String(36), default="")
+    seller_tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default="")
+    before_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    after_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    expected_version: Mapped[int] = mapped_column(Integer)
+    resulting_version: Mapped[int] = mapped_column(Integer)
+    reviewed_by: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)

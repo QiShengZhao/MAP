@@ -4,6 +4,8 @@ import { Link } from "react-router-dom";
 import { shopApi } from "@/api/client";
 import { useI18n } from "@/i18n";
 import { money } from "@/lib/format";
+import { OfferPriceBreakdown } from "./OfferPriceBreakdown";
+import type { Offer } from "@/api/types";
 
 export function ProductOffers({ productId, shop, variantId }: {productId:string; shop:string; variantId?:string}) {
   const { t, lang } = useI18n();
@@ -18,8 +20,28 @@ export function ProductOffers({ productId, shop, variantId }: {productId:string;
     <p className="mt-2 text-sm">{data.catalog_product.title} · {data.catalog_product.specification}</p>
     <p className="mt-2 text-xs text-ink-dim">{t('offers.disclosure')}</p>
     <p className="mt-2 text-xs">{t(`offers.${data.condition}`)} · {data.currency}</p>
-    <div className="mt-3 divide-y divide-line">{data.offers.map((offer:any)=><Link key={offer.id} className="flex items-center justify-between gap-3 py-3 text-sm hover:text-action-700" to={`/product/${encodeURIComponent(offer.slug)}?shop=${encodeURIComponent(offer.shop)}${offer.variant_id ? `&variant=${encodeURIComponent(offer.variant_id)}` : ''}`}><span>{offer.seller_name}<span className="block text-xs text-ink-dim">{Object.values(offer.options).join(' / ')}</span></span><span className="shrink-0 font-semibold">{money(offer.price_cents,offer.currency)} →</span></Link>)}</div>
+    <div className="mt-3 divide-y divide-line">{data.offers.map((offer: Offer)=><div key={offer.id} data-offer-row={offer.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm hover:text-action-700">
+      <Link
+        className="min-w-0 flex-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        data-offer-product-link={offer.id}
+        to={`/product/${encodeURIComponent(offer.slug)}?shop=${encodeURIComponent(offer.shop)}${offer.variant_id ? `&variant=${encodeURIComponent(offer.variant_id)}` : ''}`}
+      >
+        <span>{offer.seller_name}<span className="block text-xs text-ink-dim">{Object.values(offer.options).join(' / ')}</span></span>
+        <OfferPriceBreakdown
+          priceBasis={offer.price_basis}
+          fees={offer.fees}
+          formattedItemPrice={offer.price_basis === "item_price_only" && Number.isSafeInteger(offer.price_cents) && offer.price_cents >= 0 && typeof offer.currency === "string" && /^[A-Z]{3}$/.test(offer.currency) ? money(offer.price_cents, offer.currency) : null}
+          labels={{ itemPrice: t("offers.itemPrice"), shipping: t("offers.shipping"), tax: t("offers.tax"), notQuoted: t("offers.notQuoted"), unavailable: t("offers.priceUnavailable"), itemPriceOnly: t("offers.itemPriceOnly") }}
+        />
+      </Link>
+      {typeof offer.shop === "string" && offer.shop.trim() && <Link
+        to={`/shop/${encodeURIComponent(offer.shop)}`}
+        data-offer-shop-link={offer.id}
+        dir="auto"
+        className="shrink-0 rounded-md border border-line px-2 py-1 text-xs font-medium text-ink-dim transition hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+      >{offer.seller_name}</Link>}
+    </div>)}</div>
     {!data.offers.length && <p className="mt-3 text-sm">{t('common.empty')}</p>}
-    {data.total>10 && <div className="mt-3 flex items-center justify-end gap-3"><button className="btn-outline" disabled={page<=1} onClick={()=>setPage(page-1)}>{t('market.previous')}</button><span>{page}</span><button className="btn-outline" disabled={page*10>=data.total} onClick={()=>setPage(page+1)}>{t('market.next')}</button></div>}
+    {data.total>10 && <div className="mt-3 flex items-center justify-end gap-3"><button className="pdp-offers-pagination-button btn-outline" disabled={page<=1} onClick={()=>setPage(page-1)}>{t('market.previous')}</button><span>{page}</span><button className="pdp-offers-pagination-button btn-outline" disabled={page*10>=data.total} onClick={()=>setPage(page+1)}>{t('market.next')}</button></div>}
   </section>;
 }

@@ -10,7 +10,8 @@ import { trackFunnel } from "@/api/track";
 import { addCartItem, cartQuantity, consumePurchased, groupCart, readCart, type CartGroup } from "@/lib/cart-groups";
 import type { PendingCheckoutItem } from "./pendingCheckout";
 
-import { acceptReviewedPrice, type CartReview } from "@/lib/cart-review";
+import { acceptReviewedChange, type CartReview } from "@/lib/cart-review";
+import { pendingCheckoutStore } from "./pendingCheckout";
 
 const KEY = "mapshop_cart";
 
@@ -18,10 +19,10 @@ interface CartValue {
   items: CartItem[];
   count: number;
   groups: CartGroup[];
-  acceptPrice: (review: CartReview) => void;
+  acceptReview: (review: CartReview) => void;
   consume: (purchased: PendingCheckoutItem[]) => void;
   /** Add to the seller/currency group; checkout selects one group explicitly. */
-  add: (p: Product, qty?: number, variant?: ProductVariant, shop?: string, customization?: Record<string, string>) => boolean;
+  add: (p: Product, qty?: number, variant?: ProductVariant, shop?: string, customization?: Record<string, string>, contentSourceToken?: string) => boolean;
   remove: (id: string) => void;
   setQty: (id: string, qty: number) => void;
   clear: () => void;
@@ -50,7 +51,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
   }, [items]);
 
-  const add = (p: Product, qty = 1, variant?: ProductVariant, shop?: string, customization: Record<string, string> = {}) => {
+  const add = (p: Product, qty = 1, variant?: ProductVariant, shop?: string, customization: Record<string, string> = {}, contentSourceToken = "") => {
     shop = productShop(p, shop);
     qty = cartQuantity(qty);
     const variantId = variant?.id || "";
@@ -81,6 +82,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     trackFunnel("add_to_cart", {
       product_id: p.id,
       variant_id: variantId,
+      contentSourceToken,
     });
     setItems(prev => addCartItem(prev, {
       id: "", productId: p.id, name: p.name, slug: p.slug,
@@ -88,6 +90,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       image_url: variant?.image_url || p.image_url,
       price_cents: variant?.price_cents ?? p.price_cents, currency: p.currency, qty,
       variant_id: variantId || undefined, variant_sku: variant?.sku, variant_label: variant?.label, shop,
+      content_source_token: contentSourceToken || undefined,
     }));
     return true;
   };
@@ -100,7 +103,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setNotice("");
   };
 
-  const acceptPrice = (review: CartReview) => setItems(prev => acceptReviewedPrice(prev, review));
+  const acceptReview = (review: CartReview) => {
+    setItems(prev => acceptReviewedChange(prev, review));
+    const pending = pendingCheckoutStore.get();
+    if (pending.idempotency_key && !pending.order_no) pendingCheckoutStore.clear();
+  };
   const { lang, t } = useI18n();
   const labels = useQuery({
     queryKey: ["cart-labels", lang, items.map(i => [i.id, i.productId, i.shop, i.variant_id])],
@@ -113,7 +120,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const consume = (purchased: PendingCheckoutItem[]) => setItems(prev => consumePurchased(prev, purchased));
 
   return (
-    <CartCtx.Provider value={{ items: displayItems, count, groups, consume, acceptPrice, add, remove, setQty, clear, notice, clearNotice: () => setNotice("") }}>
+    <CartCtx.Provider value={{ items: displayItems, count, groups, consume, acceptReview, add, remove, setQty, clear, notice, clearNotice: () => setNotice("") }}>
       {children}
     </CartCtx.Provider>
   );

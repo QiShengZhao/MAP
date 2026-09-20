@@ -147,6 +147,19 @@ async def session_for(db_name: str):
 
 
 @asynccontextmanager
+async def tenant_session_for(db_name: str, tenant_id: str):
+    """Open an owner session bound to one trusted tenant claim."""
+    if not tenant_id:
+        raise ValueError("tenant_id is required for a tenant owner session")
+    async with session_maker(db_name)() as session:
+        await set_tenant_context(session, tenant_id)
+        try:
+            yield session
+        finally:
+            await reset_context(session)
+
+
+@asynccontextmanager
 async def session_factory():
     """审计写入等后台任务使用的 service 级会话。"""
     async with SessionLocal() as session:
@@ -189,11 +202,20 @@ async def set_service_context(session: AsyncSession) -> None:
             text("SELECT set_config('app.is_service', 'true', false)"))
 
 
+async def set_platform_mapping_write_context(session: AsyncSession,
+                                             platform_tenant_id: str) -> None:
+    """Enter the mapping-writer role only after platform authorization."""
+    if session.bind and session.bind.dialect.name == "postgresql":
+        await session.execute(text("SET LOCAL ROLE catalog_platform_mapping_runtime"))
+    await set_tenant_context(session, platform_tenant_id)
+
+
 async def reset_context(session: AsyncSession) -> None:
     if session.bind and session.bind.dialect.name == "postgresql":
         try:
             await session.execute(text("RESET app.tenant_id"))
             await session.execute(text("RESET app.is_service"))
+            await session.execute(text("RESET ROLE"))
         except Exception:
             pass
 
@@ -202,9 +224,9 @@ DO $$
 DECLARE t RECORD;
 BEGIN
   FOR t IN
-    -- 只对基表生效：agent_memory 这类兼容视图同样带 tenant_id 列，
-    -- 对视图执行 ALTER TABLE ... ENABLE ROW LEVEL SECURITY 会直接报
-    -- WrongObjectType，整条迁移链就断在这里。
+    -- Apply only to base tables: compatibility views such as agent_memory
+    -- may also expose tenant_id, but ALTER TABLE ... ENABLE ROW LEVEL
+    -- SECURITY on a view raises WrongObjectType and aborts the migration.
     SELECT c.table_name FROM information_schema.columns c
     JOIN information_schema.tables tb
       ON tb.table_schema = c.table_schema AND tb.table_name = c.table_name

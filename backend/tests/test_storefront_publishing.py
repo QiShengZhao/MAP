@@ -16,8 +16,11 @@ def _modules(title="Welcome"):
 
 
 async def _page(db_session):
+    from MAPstore.services.shop_erp.storefront_publishing import create_site
+    site = await create_site(db_session, tenant_id="store-a", code="main", name="Store A")
     page = ErpWebsitePage(tenant_id="store-a", site_id="site-a", slug="home",
                           title="Home", status="draft")
+    page.site_id = site["id"]
     db_session.add(page)
     await db_session.commit()
     return page

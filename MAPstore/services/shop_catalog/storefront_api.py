@@ -1,13 +1,17 @@
 """C5 店铺装修 HTTP 薄封装。"""
 import json
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from MAPstore.runtime.auth import AuthContext, get_auth, require_role
+from MAPstore.runtime.auth import AuthContext, get_auth, get_auth_optional, require_role
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
+from app.infra.service_client import order_client
+from sqlalchemy import String, func, select
+from MAPstore.backend.domain.catalog_models import Product
 from app.infra.erp_storefront_client import erp_storefront_client
 from MAPstore.services.shop_catalog.storefront import (
     DEFAULT_THEME, _module_visible, default_site, landing_page, preview_page,
@@ -77,6 +81,17 @@ class StorefrontPageIn(BaseModel):
     slug: str = Field(min_length=1, max_length=32)
     title: str = Field(min_length=1, max_length=255)
     template: str = Field("product_grid", min_length=1, max_length=64)
+
+
+def _activity_collection_ids(db, tenant_id: str, handle: str):
+    key = (handle or "").strip().lower()
+    stmt = select(Product.id).where(Product.tenant_id == tenant_id,
+                                    Product.active.is_(True))
+    if key == "sale":
+        stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
+    elif key not in {"all", "new", "trending"}:
+        stmt = stmt.where(func.cast(Product.tags, String).like(f'%"{key}"%'))
+    return stmt
 
 
 def _payload(value: BaseModel) -> dict:
@@ -164,11 +179,26 @@ async def _validate_collection_bindings(auth: AuthContext, modules: list) -> Non
     if not category_ids:
         return
     from app.infra.service_client import catalog_client
-    categories = await catalog_client.categories(auth.tenant_id)
+    try:
+        categories = await catalog_client.categories(auth.tenant_id)
+    except HTTPException as exc:
+        raise HTTPException(exc.status_code, detail={
+            "code": "catalog_validation_unavailable",
+            "reason": "catalog binding validation is unavailable",
+            "message": "catalog binding validation is unavailable",
+            "dependency": "catalog",
+            "upstream_status": exc.status_code,
+        }) from exc
     known = {str(category.get("id") or "") for category in categories}
     unknown = sorted(category_ids - known)
     if unknown:
-        raise HTTPException(422, "collection category is missing or outside this storefront tenant")
+        raise HTTPException(422, detail={
+            "code": "cross_tenant_binding",
+            "reason": "collection category is missing or outside this storefront tenant",
+            "message": "collection category is missing or outside this storefront tenant",
+            "path": "modules[].config.category_id",
+            "ids": unknown,
+        })
 
 
 async def _create_site(req: StorefrontSiteIn, auth: AuthContext) -> dict:
@@ -194,7 +224,11 @@ async def storefront_page(slug: str,
                               country=country)
     if page is None:
         raise HTTPException(404, "page not found")
-    return page
+    return JSONResponse(page, headers={
+        "Cache-Control": "no-store, private",
+        "Vary": "Accept-Language",
+        "X-Storefront-Revision": str(page.get("variant_id") or ""),
+    })
 
 
 @public_router.get("/theme")
@@ -212,28 +246,113 @@ async def storefront_theme(shop: str | None = Query(None),
     return {"theme": theme_tokens(resolved)}
 
 
+@public_router.get("/activities")
+async def storefront_activities(shop: str | None = Query(None),
+                                collection: str = Query("", min_length=1,
+                                                        max_length=64),
+                                country: str = Query("", max_length=2),
+                                auth: AuthContext | None = Depends(get_auth_optional),
+                                db=Depends(get_db_catalog)):
+    """Return only currently eligible activities for a real collection."""
+    tenant_id = await resolve_shop_id(db, shop)
+    key = collection.strip().lower()
+    current_ids = set((await db.scalars(
+        _activity_collection_ids(db, tenant_id, key).limit(5000))).all())
+    if not current_ids:
+        return {"activities": []}
+    rules = await order_client.promo_rules(tenant_id, db=db)
+    now = datetime.utcnow()
+    out = []
+    for rule in rules:
+        payload = rule.get("payload") or {}
+        activity = payload.get("activity")
+        if not isinstance(activity, dict):
+            continue
+        if str(activity.get("collection_handle") or "").strip().lower() != key:
+            continue
+        if not rule.get("active"):
+            continue
+        starts, ends = rule.get("starts_at"), rule.get("ends_at")
+        try:
+            start = datetime.fromisoformat(starts.replace("Z", "+00:00")).replace(tzinfo=None)
+            end = datetime.fromisoformat(ends.replace("Z", "+00:00")).replace(tzinfo=None)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if start > now or end < now:
+            continue
+        snapshot_ids = {str(value) for value in activity.get("product_ids", [])}
+        if not snapshot_ids or not current_ids.intersection(snapshot_ids):
+            continue
+        markets = {str(value).strip().upper() for value in activity.get("market_countries", []) if str(value).strip()}
+        if markets and (not country or country.strip().upper() not in markets):
+            continue
+        eligibility = activity.get("eligibility") or {}
+        if not isinstance(eligibility, dict):
+            continue
+        if bool(eligibility.get("requires_login")) and auth is None:
+            continue
+        if eligibility.get("member_tiers"):
+            tier = str(getattr(auth, "member_tier", "") or "").casefold()
+            allowed = {str(value).casefold() for value in eligibility["member_tiers"]}
+            if not tier or tier not in allowed:
+                continue
+        out.append({"id": rule.get("id"), "name": rule.get("name"),
+                    "kind": rule.get("kind"), "version": rule.get("version", 1),
+                    "starts_at": starts, "ends_at": ends,
+                    "collection_handle": key, "market_countries": sorted(markets),
+                    "eligibility": eligibility,
+                    "discount_payload": {k: v for k, v in payload.items() if k != "activity"}})
+    return {"activities": out}
+
+
+async def _resolve_public_preview(token: str, *, shop: str | None,
+                                  version: int | None) -> dict:
+    """Resolve the opaque preview token and enforce optional link bindings."""
+    snapshot = await preview_page(erp_storefront_client, token=token)
+    if version is not None and version != snapshot.get("source_revision"):
+        raise HTTPException(404, "storefront preview not found")
+    if shop is not None:
+        from app.infra.service_client import platform_client
+        bound_shop = await platform_client.seller_shop_by_tenant(snapshot["tenant_id"])
+        if bound_shop.get("exists") and bound_shop.get("tenant_id") != snapshot["tenant_id"]:
+            raise HTTPException(502, "storefront shop binding tenant mismatch")
+        bound_slug = (bound_shop.get("store_slug", "")
+                      if bound_shop.get("exists") and bound_shop.get("status") == "active" else "")
+        if shop != bound_slug:
+            raise HTTPException(404, "storefront preview not found")
+    return snapshot
+
+
 @public_router.get("/previews/{token}")
 async def storefront_preview(token: str, country: str = Query("", min_length=0, max_length=2),
+                             shop: str | None = Query(None, min_length=1, max_length=128),
+                             version: int | None = Query(None, ge=0),
                              db=Depends(get_db_catalog)):
-    snapshot = await preview_page(erp_storefront_client, token=token)
+    snapshot = await _resolve_public_preview(token, shop=shop, version=version)
     site = await default_site(erp_storefront_client, tenant_id=snapshot["tenant_id"])
     from app.infra.service_client import platform_client
-    shop = await platform_client.seller_shop_by_tenant(snapshot["tenant_id"])
-    if shop.get("exists") and shop.get("tenant_id") != snapshot["tenant_id"]:
+    shop_record = await platform_client.seller_shop_by_tenant(snapshot["tenant_id"])
+    if shop_record.get("exists") and shop_record.get("tenant_id") != snapshot["tenant_id"]:
         raise HTTPException(502, "storefront shop binding tenant mismatch")
-    shop_slug = (shop.get("store_slug", "")
-                 if shop.get("exists") and shop.get("status") == "active" else "")
+    shop_slug = (shop_record.get("store_slug", "")
+                 if shop_record.get("exists") and shop_record.get("status") == "active" else "")
     modules = [module for module in snapshot.get("modules", [])
                if _module_visible(module, country.upper())]
-    return {**snapshot, "modules": modules, "theme": theme_tokens(site),
-            "shop_slug": shop_slug}
+    return JSONResponse({**snapshot, "modules": modules, "theme": theme_tokens(site),
+                         "shop_slug": shop_slug}, headers={
+        "Cache-Control": "no-store, private",
+        "Vary": "Accept-Language",
+    })
 
 
 @public_router.get("/previews/{token}/frame", include_in_schema=False)
-async def storefront_preview_frame(token: str):
+async def storefront_preview_frame(token: str,
+                                   shop: str | None = Query(None, min_length=1, max_length=128),
+                                   version: int | None = Query(None, ge=0),
+                                   db=Depends(get_db_catalog)):
     """Serve the real shop SPA as a no-store iframe shell for one preview token."""
     # Resolve before reading assets so expired/revoked tokens never obtain a frame.
-    await preview_page(erp_storefront_client, token=token)
+    await _resolve_public_preview(token, shop=shop, version=version)
     from MAPstore.services.shop_catalog.seo import _store_static_target
     target = _store_static_target("index.html")
     if not target.is_file():

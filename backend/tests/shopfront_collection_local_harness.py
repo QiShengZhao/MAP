@@ -100,7 +100,7 @@ async def _seed(client, factory) -> None:
             Product(tenant_id=tenant_a, name="A Other Product", price_cents=1300, stock=8,
                     currency="USD", active=True, category_id=other.id),
             Product(tenant_id=tenant_a, name="Retired Product", price_cents=1400, stock=8,
-                    currency="USD", active=True, category_id=retired.id),
+                    currency="USD", active=False, category_id=retired.id),
             Product(tenant_id=tenant_b, name="Foreign Product", price_cents=2100, stock=8,
                     currency="USD", active=True, category_id=foreign.id),
         ])

@@ -40,6 +40,8 @@ const ko: Record<string, string> = {
 
   "cart.mixedCurrency": "다른 통화의 상품을 담기 전에 현재 장바구니를 결제해 주세요.",
   "market.currency": "상품 통화",
+  "market.attribute": "카테고리 속성",
+  "market.value": "값",
   "market.merchants": "스토어 둘러보기",
   "market.merchantsHint": "운영 중인 판매자의 스토어와 상품을 둘러보세요.",
   "compare.title": "상품 비교",

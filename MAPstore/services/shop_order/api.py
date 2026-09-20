@@ -32,11 +32,16 @@ from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
 from app.infra.service_client import catalog_client, platform_client
 from app.security.hardening import rate_limit
+from app.infra.trace import get_trace_id
+from app.observability.shop_t15_signals import (
+    emit_persisted_t15_exception,
+)
 from MAPstore.services.shop_common import ensure_platform_shop, resolve_shop_id
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.services.shop_order.commerce_signal import (
     CommerceSignalError, build_commerce_signal,
 )
+from MAPstore.services.content_attribution import verify_content_attribution_token
 from MAPstore.services.shop_order.promo_engine import PromoLine, apply_promos
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 from MAPstore.backend.domain.order_models import CheckoutSaga
@@ -63,6 +68,15 @@ def _queue_order_event(db, *, tenant_id: str, event_type: str,
 log = logging.getLogger("api.shop")
 router = APIRouter(prefix="/v1/shop", tags=["shop"])
 
+
+async def _emit_quote_signal(db, kind: str, *, tenant_id: str = "",
+                             merchant_id: str = "") -> None:
+    request_id = get_trace_id()
+    await emit_persisted_t15_exception(
+        db, kind, request_id=request_id, correlation_id=request_id,
+        tenant_id=tenant_id, merchant_id=merchant_id,
+        source_db=ORDER, trusted_tenant_id=tenant_id)
+
 ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
 
 # 转化漏斗事件白名单：前端只能上报这些，避免任意字符串污染 overview
@@ -83,6 +97,7 @@ ANALYTICS_EVENTS = frozenset({
 class CheckoutTrackItem(BaseModel):
     product_id: str = Field(min_length=1, max_length=36)
     variant_id: str = Field(default="", max_length=64)
+    content_source_token: str = Field(default="", max_length=2048)
 
 
 class FunnelTrackIn(BaseModel):
@@ -94,6 +109,7 @@ class FunnelTrackIn(BaseModel):
                                                     max_length=50)
     order_id: str = Field(default="", max_length=36)
     analytics_redirect_token: str = Field(default="", max_length=1024)
+    content_source_token: str = Field(default="", max_length=2048)
     path: str = Field(default="", max_length=255)
     meta: dict = Field(default_factory=dict)
     # 二期批次 A · N1：归因字段（均可选，前端能拿到什么传什么）
@@ -225,23 +241,30 @@ def _verified_analytics_redirect_claims(token: str) -> dict | None:
 
 def _canonical_checkout_items(req: FunnelTrackIn) -> list[dict[str, str]]:
     """Normalize a begin_checkout product/variant set before it is signed."""
-    raw_items = [{"product_id": item.product_id, "variant_id": item.variant_id}
+    raw_items = [{"product_id": item.product_id, "variant_id": item.variant_id,
+                  "content_source_token": item.content_source_token}
                  for item in req.checkout_items]
     if not raw_items:
-        raw_items = [{"product_id": product_id, "variant_id": ""}
+        raw_items = [{"product_id": product_id, "variant_id": "",
+                      "content_source_token": ""}
                      for product_id in req.product_ids]
     items = {(str(item.get("product_id") or "").strip(),
-              str(item.get("variant_id") or "").strip()) for item in raw_items}
+              str(item.get("variant_id") or "").strip(),
+              str(item.get("content_source_token") or "").strip())
+             for item in raw_items}
     if (not items or len(items) > 50
             or any(not product_id or len(product_id) > 36 or len(variant_id) > 64
-                   for product_id, variant_id in items)):
+                   or len(content_source_token) > 2048
+                   for product_id, variant_id, content_source_token in items)):
         return []
     supplied_products = {str(product_id or "").strip() for product_id in req.product_ids}
-    item_products = {product_id for product_id, _ in items}
+    item_products = {product_id for product_id, _, _ in items}
     if supplied_products and supplied_products != item_products:
         return []
-    return [{"product_id": product_id, "variant_id": variant_id}
-            for product_id, variant_id in sorted(items)]
+    return [{"product_id": product_id, "variant_id": variant_id,
+             **({"content_source_token": content_source_token}
+                if content_source_token else {})}
+            for product_id, variant_id, content_source_token in sorted(items)]
 
 
 async def _active_seller_for_products(db, product_ids: list[str], *,
@@ -323,6 +346,72 @@ async def _merchant_attribution_for_event(db, req: FunnelTrackIn) -> str | None:
             db, [item["product_id"] for item in checkout_items],
             checkout_items=checkout_items)
     return await _active_seller_for_products(db, [req.product_id])
+
+
+def _content_source_id(token: str, *, seller_tenant_id: str,
+                       product_id: str, variant_id: str = "",
+                       require_variant: bool = False) -> str:
+    claims = verify_content_attribution_token(
+        token, str(getattr(settings, "JWT_SECRET", "") or ""))
+    if not claims or claims.get("merchant_tenant_id") != seller_tenant_id:
+        return ""
+    if claims.get("product_id") != product_id:
+        return ""
+    claimed_variant = str(claims.get("variant_id") or "")
+    if require_variant and claimed_variant != variant_id:
+        return ""
+    if variant_id and claimed_variant and claimed_variant != variant_id:
+        return ""
+    return str(claims.get("source_id") or "")
+
+
+async def _checkout_marketing_attribution(db, request: Request, req: CreateOrderIn,
+                                          seller_tenant_id: str,
+                                          lines: list[tuple[object, object, int]]) -> tuple[str, str]:
+    """Capture only an already verified, consented source before order creation."""
+    receipt = await _analytics_consent_receipt(db, request, lock=False)
+    session_id = (req.session_id or "").strip()[:64]
+    if receipt is None or receipt.status != "granted" or not session_id:
+        return "", ""
+    platform_id = await platform_tenant_id(db)
+    postgres = bool(db.bind and db.bind.dialect.name == "postgresql")
+    previous_tenant = ""
+    if postgres:
+        previous_tenant = str(await db.scalar(
+            text("SELECT current_setting('app.tenant_id', true)")) or "")
+        await set_tenant_context(db, platform_id)
+    try:
+        events = list((await db.scalars(select(AnalyticsEvent).where(
+            AnalyticsEvent.tenant_id == platform_id,
+            AnalyticsEvent.seller_tenant_id == seller_tenant_id,
+            AnalyticsEvent.session_id == session_id,
+            AnalyticsEvent.source == "shopfront",
+            AnalyticsEvent.source_version == MERCHANT_ATTRIBUTED_EVENT_VERSION,
+            AnalyticsEvent.consent == "granted",
+            AnalyticsEvent.event.in_(("product_view", "add_to_cart", "begin_checkout")),
+        ).order_by(AnalyticsEvent.created_at.desc()).limit(100))).all())
+    finally:
+        if postgres:
+            await set_tenant_context(db, previous_tenant)
+    wanted = {(product.id, getattr(variant, "id", "") if variant is not None else "")
+              for product, variant, _ in lines}
+    sources: set[str] = set()
+    for event in events:
+        meta = event.meta if isinstance(event.meta, dict) else {}
+        direct = str(meta.get("product_id") or "")
+        if direct and str(meta.get("content_source_id") or ""):
+            if any(product_id == direct and (not variant_id or not claimed_variant
+                                              or variant_id == claimed_variant)
+                   for product_id, variant_id in wanted
+                   for claimed_variant in [str(meta.get("variant_id") or "")]):
+                sources.add(str(meta["content_source_id"]))
+        for item in meta.get("checkout_items") or []:
+            if not isinstance(item, dict) or not item.get("content_source_id"):
+                continue
+            pair = (str(item.get("product_id") or ""), str(item.get("variant_id") or ""))
+            if pair in wanted or (pair[0], "") in wanted:
+                sources.add(str(item["content_source_id"]))
+    return session_id, (next(iter(sources)) if len(sources) == 1 else "")
 
 
 def _set_analytics_consent_cookie(response: Response, token: str) -> None:
@@ -508,15 +597,35 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
         # The top-level Pydantic field is the authoritative validated value;
         # a same-named meta key must not be allowed to shadow it.
         signal_meta["product_id"] = req.product_id
+    if req.variant_id:
+        signal_meta["variant_id"] = req.variant_id
     if req.order_id:
         signal_meta["order_id"] = req.order_id
     seller_tenant_id = await _merchant_attribution_for_event(db, req)
     if req.event in {"product_view", "add_to_cart", "begin_checkout", "payment_redirect"} and not seller_tenant_id:
         return Response(status_code=204)
+    if req.event in {"product_view", "add_to_cart"} and req.content_source_token:
+        content_source_id = _content_source_id(
+            req.content_source_token, seller_tenant_id=seller_tenant_id,
+            product_id=req.product_id, variant_id=req.variant_id,
+            require_variant=req.event == "add_to_cart")
+        if content_source_id:
+            signal_meta["content_source_id"] = content_source_id
     if req.event == "begin_checkout":
         checkout_items = _canonical_checkout_items(req)
         signal_meta["product_ids"] = [item["product_id"] for item in checkout_items]
-        signal_meta["checkout_items"] = checkout_items
+        attributed_items = []
+        for item in checkout_items:
+            item = dict(item)
+            token = str(item.pop("content_source_token", "") or "")
+            source_id = _content_source_id(
+                token, seller_tenant_id=seller_tenant_id,
+                product_id=item["product_id"], variant_id=item.get("variant_id", ""),
+                require_variant=bool(item.get("variant_id"))) if token else ""
+            if source_id:
+                item["content_source_id"] = source_id
+            attributed_items.append(item)
+        signal_meta["checkout_items"] = attributed_items
     source_version = (MERCHANT_ATTRIBUTED_EVENT_VERSION if seller_tenant_id
                       else "shopfront:consent-v1")
     event_version = 2 if seller_tenant_id else 1
@@ -636,9 +745,13 @@ def _zone_public(zone: ShippingZone) -> dict:
     transit_min = int(getattr(zone, "transit_min_business_days", 0) or 0)
     transit_max = int(getattr(zone, "transit_max_business_days", 0) or 0)
     return {
+        "id": getattr(zone, "id", "") or "",
         "name": zone.name, "countries": zone.countries or [],
         "base_fee_cents": int(zone.base_fee_cents or 0),
         "addl_item_fee_cents": int(zone.addl_item_fee_cents or 0),
+        "brokerage_fee_cents": (int(zone.brokerage_fee_cents)
+                                if getattr(zone, "brokerage_fee_cents", None) is not None
+                                else None),
         "per_kg_fee_cents": int(getattr(zone, "per_kg_fee_cents", 0) or 0),
         "free_weight_g": int(getattr(zone, "free_weight_g", 0) or 0),
         "free_shipping_threshold_cents": int(getattr(zone, "free_shipping_threshold_cents", 0) or 0),
@@ -669,6 +782,113 @@ def _total_weight(lines) -> int:
             product, n = line
             total += (getattr(product, "weight_g", 0) or 0) * n
     return total
+
+
+def _bundle_weight(bundle_snapshots: dict[str, dict], parent_id: str,
+                   fallback: int) -> int:
+    """Use the expanded child weights for a bundle quote."""
+    snapshot = bundle_snapshots.get(parent_id) or {}
+    expanded = snapshot.get("lines") or []
+    if not expanded:
+        return fallback
+    return sum(int(line.get("weight_g") or 0) * int(line.get("qty") or 0)
+               for line in expanded)
+
+
+def _quote_zone_identity(zone) -> dict:
+    view = _zone_public(zone) if zone else {
+        "id": "", "name": "digital", "warehouse": "",
+        "service_level": "digital",
+    }
+    return {key: view.get(key, "") for key in (
+        "id", "name", "warehouse", "service_level")}
+
+
+def _quote_bundle_entry(parent_id: str, requested_qty: int,
+                        snapshot: dict) -> dict:
+    return {
+        "parent_id": parent_id,
+        "requested_qty": int(requested_qty),
+        "bundle_version": snapshot.get("bundle_version"),
+        "composition_version": snapshot.get("composition_version"),
+        "components": [dict(row) for row in snapshot.get("components", [])],
+        "lines": [dict(row) for row in snapshot.get("lines", [])],
+    }
+
+
+def _quote_snapshot_id(snapshot: dict) -> str:
+    lines = list(snapshot.get("lines") or [])
+    bundles = list(snapshot.get("bundles") or [])
+    return _landed_cost_quote_id(
+        country=str(snapshot.get("country") or ""),
+        currency=str(snapshot.get("currency") or ""),
+        shop_id=str(snapshot.get("shop_id") or ""),
+        lines=[(str(line.get("product_id") or ""),
+                str(line.get("variant_id") or ""),
+                int(line.get("qty") or 0)) for line in lines],
+        subtotal_cents=int(snapshot.get("subtotal_cents") or 0),
+        shipping_fee_cents=int(snapshot.get("shipping_fee_cents") or 0),
+        tax=dict(snapshot.get("tax") or {}),
+        brokerage=dict(snapshot.get("brokerage") or {}),
+        line_snapshots=lines,
+        zone_identity=dict(snapshot.get("shipping_identity") or {}),
+        bundle_snapshots=bundles)
+
+
+def _snapshot_money_is_well_formed(snapshot: dict) -> bool:
+    """Validate client-provided quote money without leaking conversion errors."""
+    try:
+        return _snapshot_money_is_well_formed_impl(snapshot)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        # A malformed JSON snapshot is a stale/unverifiable quote, never a
+        # server error and never permission to continue to checkout.
+        return False
+
+
+def _snapshot_money_is_well_formed_impl(snapshot: dict) -> bool:
+    lines = list(snapshot.get("lines") or [])
+    if not isinstance(snapshot.get("charges"), dict) or not lines:
+        return False
+    if any(int(line.get("qty") or 0) < 1
+           or int(line.get("unit_price_cents") or 0) < 0
+           for line in lines):
+        return False
+    subtotal = sum(int(line.get("unit_price_cents") or 0)
+                   * int(line.get("qty") or 0) for line in lines)
+    if subtotal != int(snapshot.get("subtotal_cents") or 0):
+        return False
+    tax = snapshot.get("tax") or {}
+    brokerage = snapshot.get("brokerage") or {}
+    charges = snapshot.get("charges") or {}
+    currency = str(snapshot.get("currency") or "").upper()
+    if any(not isinstance(charges.get(name), dict) for name in (
+            "item", "shipping", "tax", "duty", "brokerage")):
+        return False
+    if (charges["item"].get("amount_cents") != int(snapshot.get("subtotal_cents") or 0)
+            or charges["shipping"].get("amount_cents") != int(snapshot.get("shipping_fee_cents") or 0)
+            or charges["tax"].get("amount_cents") != tax.get("tax_cents")
+            or charges["duty"].get("amount_cents") != tax.get("duty_cents")
+            or charges["brokerage"].get("amount_cents") != brokerage.get("amount_cents")
+            or any(str(charges[name].get("currency") or "").upper() != currency
+                   for name in ("item", "shipping", "tax", "duty", "brokerage"))):
+        return False
+    if (int(snapshot.get("shipping_fee_cents") or 0) < 0
+            or int(brokerage.get("amount_cents") or 0) < 0):
+        return False
+    payable_tax = int(tax.get("payable_cents") or 0)
+    if any(int(tax.get(key) or 0) < 0 for key in (
+            "tax_cents", "duty_cents", "payable_cents")):
+        return False
+    if (brokerage.get("status") == "confirmed"
+            and brokerage.get("amount_cents") is None):
+        return False
+    brokerage_cents = (int(brokerage.get("amount_cents"))
+                       if brokerage.get("status") == "confirmed" else None)
+    if snapshot.get("brokerage_fee_cents") != brokerage_cents:
+        return False
+    total = (subtotal + int(snapshot.get("shipping_fee_cents") or 0)
+             + payable_tax + (brokerage_cents or 0))
+    return total == int(snapshot.get("total_cents") or 0)
 
 
 def _storefront_route_url(route: str) -> str:
@@ -788,9 +1008,167 @@ def _order_collected_tax(order) -> int:
     DDU 下税费根本不代收，两种情况都不该再向买家收一次。
     从订单总额反推可同时覆盖这三种模式。
     """
+    snapshot = getattr(order, "quote_snapshot", None) or {}
+    tax = snapshot.get("tax") if isinstance(snapshot, dict) else None
+    if isinstance(tax, dict) and tax.get("status") == "confirmed":
+        return max(0, int(tax.get("payable_cents") or 0))
     base = (order.subtotal_cents + order.shipping_fee_cents
             - order.discount_cents)
     return max(0, order.total_cents - base)
+
+
+def _order_charge_breakdown(order) -> dict:
+    """Return the durable money facts without treating unknown import costs as zero."""
+    snapshot = getattr(order, "quote_snapshot", None) or {}
+    snapshot_charges = snapshot.get("charges") if isinstance(snapshot, dict) else None
+    if isinstance(snapshot_charges, dict):
+        return json.loads(json.dumps(snapshot_charges))
+    currency = str(getattr(order, "currency", "") or "").upper()
+    tax_cents = int(getattr(order, "tax_cents", 0) or 0)
+    duty_cents = int(getattr(order, "duty_cents", 0) or 0)
+    incoterm = str(getattr(order, "incoterm", "DDP") or "DDP").upper()
+    tax_status = "confirmed" if incoterm == "DDP" or tax_cents > 0 or duty_cents > 0 else "not_quoted"
+    source = "order_snapshot" if tax_status == "confirmed" else "none"
+    return {
+        "item": {"status": "confirmed", "source": "order_snapshot",
+                 "amount_cents": int(getattr(order, "subtotal_cents", 0) or 0),
+                 "currency": currency},
+        "shipping": {"status": "confirmed", "source": "order_snapshot",
+                      "amount_cents": int(getattr(order, "shipping_fee_cents", 0) or 0),
+                      "currency": currency},
+        "tax": {"status": tax_status, "source": source,
+                "amount_cents": tax_cents if tax_status == "confirmed" else None,
+                "currency": currency, "collected": incoterm == "DDP"},
+        "duty": {"status": tax_status, "source": source,
+                 "amount_cents": duty_cents if tax_status == "confirmed" else None,
+                 "currency": currency, "collected": incoterm == "DDP"},
+        "brokerage": {"status": "not_quoted", "source": "none",
+                      "amount_cents": None, "currency": currency},
+    }
+
+
+def _brokerage_public(zone, currency: str, *, physical: bool) -> dict:
+    """Expose nullable zone brokerage without turning unknown into zero."""
+    if not physical:
+        return {"status": "confirmed", "source": "not_applicable",
+                "amount_cents": 0, "currency": currency}
+    amount = getattr(zone, "brokerage_fee_cents", None) if zone else None
+    if amount is None:
+        return {"status": "not_quoted", "source": "none",
+                "amount_cents": None, "currency": currency}
+    return {"status": "confirmed", "source": "shipping_zone",
+            "amount_cents": int(amount), "currency": currency}
+
+
+def _quote_snapshot(*, country: str, currency: str, shop_id: str,
+                    quoted: list[tuple[Product, object, int]], zone,
+                    subtotal_cents: int, shipping_fee_cents: int,
+                    total_weight_g: int, tax: dict, brokerage: dict,
+                    bundle_snapshots: dict[str, dict] | None = None) -> dict:
+    """Build the immutable money facts shared by quote and create."""
+    lines = [{
+        "product_id": product.id,
+        "variant_id": getattr(variant, "id", "") if variant is not None else "",
+        "qty": int(qty),
+        "product_name": product.name,
+        "unit_price_cents": int(_variant_price(product, variant)),
+        "variant_sku": getattr(variant, "sku", "") if variant is not None else "",
+        "variant_label": (_variant_label(variant) if variant is not None else ""),
+    } for product, variant, qty in quoted]
+    zone_view = (_zone_public(zone) if zone else {
+        "id": "",
+        "service_level": "digital", "eta_min_business_days": 0,
+        "eta_max_business_days": 0,
+    })
+    quote_currency = (currency or "").strip().upper()
+    bundle_snapshots = bundle_snapshots or {}
+    bundles = []
+    for parent_id in sorted(bundle_snapshots):
+        raw = bundle_snapshots[parent_id] or {}
+        bundles.append({
+            "parent_id": parent_id,
+            "requested_qty": next(
+                (int(qty) for product, variant, qty in quoted
+                 if product.id == parent_id and variant is None), 0),
+            "bundle_version": raw.get("bundle_version"),
+            "composition_version": raw.get("composition_version"),
+            "components": [dict(component) for component in raw.get("components", [])],
+            "lines": [dict(line) for line in raw.get("lines", [])],
+        })
+    charges = {
+        "item": {"status": "confirmed", "source": "catalog",
+                  "amount_cents": int(subtotal_cents), "currency": quote_currency},
+        "shipping": {"status": "confirmed", "source": "shipping_zone",
+                      "amount_cents": int(shipping_fee_cents), "currency": quote_currency},
+        "tax": {"status": tax["status"], "source": tax["source"],
+                "amount_cents": tax["tax_cents"], "currency": quote_currency},
+        "duty": {"status": tax["status"], "source": tax["source"],
+                 "amount_cents": tax["duty_cents"], "currency": quote_currency},
+        "brokerage": dict(brokerage),
+    }
+    brokerage_cents = (int(brokerage["amount_cents"])
+                       if brokerage["status"] == "confirmed"
+                       and brokerage["amount_cents"] is not None else None)
+    payable_tax = int(tax.get("payable_cents") or 0)
+    snapshot = {
+        "schema_version": 1,
+        "country": (country or "").strip().upper(),
+        "currency": quote_currency,
+        "shop_id": shop_id,
+        "lines": lines,
+        "subtotal_cents": int(subtotal_cents),
+        "shipping_fee_cents": int(shipping_fee_cents),
+        "brokerage_fee_cents": brokerage_cents,
+        "total_weight_g": int(total_weight_g),
+        "zone": zone.name if zone else "digital",
+        "zone_details": zone_view,
+        "tax": dict(tax),
+        "brokerage": dict(brokerage),
+        "bundles": bundles,
+        # Identity fields are kept inside the snapshot as well as in quote_id
+        # so Order can validate freshness without using mutable values to
+        # recalculate the payable amount.
+        "shipping_identity": {
+            "zone_id": zone_view.get("id", ""),
+            "zone": zone.name if zone else "digital",
+            "warehouse": zone_view.get("warehouse", ""),
+            "service_level": zone_view.get("service_level", "digital"),
+        },
+        "charges": charges,
+        "total_cents": int(subtotal_cents) + int(shipping_fee_cents)
+                       + payable_tax + (brokerage_cents or 0),
+        "fee_quote_complete": all(
+            charges[name]["status"] == "confirmed"
+            and charges[name]["amount_cents"] is not None
+            for name in ("tax", "duty", "brokerage")),
+    }
+    snapshot["fee_quote_block_reason"] = (
+        None if snapshot["fee_quote_complete"] else "fee_quote_incomplete")
+    snapshot["quote_id"] = _landed_cost_quote_id(
+        country=country, currency=quote_currency, shop_id=shop_id,
+        lines=[(line["product_id"], line["variant_id"], line["qty"])
+               for line in lines],
+        subtotal_cents=subtotal_cents, shipping_fee_cents=shipping_fee_cents,
+        tax=tax, brokerage=brokerage, line_snapshots=lines,
+        zone_identity=snapshot["shipping_identity"], bundle_snapshots=bundles)
+    return snapshot
+
+
+def _tax_breakdown_from_snapshot(view: dict):
+    """Rehydrate validated quote tax facts without TaxRule I/O."""
+    from MAPstore.backend.platform_services.shop_tax import TaxBreakdown
+    return TaxBreakdown(
+        tax_cents=int(view.get("tax_cents") or 0),
+        duty_cents=int(view.get("duty_cents") or 0),
+        taxable_base_cents=int(view.get("taxable_base_cents") or 0),
+        rate_bps=int(view.get("rate_bps") or 0),
+        duty_rate_bps=int(view.get("duty_rate_bps") or 0),
+        incoterm=str(view.get("incoterm") or "DDP"),
+        kind=str(view.get("kind") or ""),
+        tax_included_in_price=bool(view.get("tax_included_in_price")),
+        duty_free_under_de_minimis=bool(view.get("duty_free_under_de_minimis")),
+        tax_id=str(view.get("tax_id") or ""),
+    )
 
 
 def _hash_token(token: str) -> str:
@@ -1080,6 +1458,7 @@ async def shipping_quote(country: str = Query(...),
                          qty: int = Query(1, ge=1, le=99),
                          items: str | None = Query(None),
                          shop: str | None = Query(None),
+                         currency: str | None = Query(None),
                          db=Depends(get_db)):
     """运费试算。
 
@@ -1094,6 +1473,7 @@ async def shipping_quote(country: str = Query(...),
     elif product_id:
         lines = [(product_id, (variant_id or "").strip(), qty)]
     if not lines:
+        await _emit_quote_signal(db, "shipping_quote_failure")
         raise HTTPException(422, "product_id or items required")
     # 同「商品+规格」合并
     merged: dict[tuple[str, str], int] = {}
@@ -1105,32 +1485,86 @@ async def shipping_quote(country: str = Query(...),
     for (pid, vid), n in merged.items():
         product = loaded.get(pid)
         if not product or not product.active or product.tenant_id != shop_id:
+            await _emit_quote_signal(db, "shipping_quote_failure",
+                                     tenant_id=shop_id, merchant_id=shop_id)
             raise HTTPException(404, f"product not found: {pid}")
         quoted.append((product, await _resolve_variant(db, product, vid), n))
     from MAPstore.services.sale_policy import validate_sale_policy
     policies = {p.id: validate_sale_policy(vars(p), country=country) for p, _, _ in quoted}
     physical = [(p, v, n) for p, v, n in quoted if policies[p.id].kind not in {"digital", "subscription"}]
     products = [p for p, _, _ in quoted]
+    currencies = {str(p.currency or "").strip().upper() for p in products}
+    if len(currencies) != 1:
+        await _emit_quote_signal(db, "shipping_quote_failure",
+                                 tenant_id=shop_id, merchant_id=shop_id)
+        raise HTTPException(422, "cannot quote products with different currencies")
+    quote_currency = next(iter(currencies))
+    if currency and currency.strip().upper() != quote_currency:
+        await _emit_quote_signal(db, "shipping_quote_failure",
+                                 tenant_id=shop_id, merchant_id=shop_id)
+        raise HTTPException(409, "shipping quote currency is stale")
     zone = await _resolve_zone_for_products(db, [p for p, _, _ in physical], country) if physical else None
     if physical and not zone:
+        await _emit_quote_signal(db, "shipping_quote_failure",
+                                 tenant_id=shop_id, merchant_id=shop_id)
         raise HTTPException(422, "shipping not available for this region")
     total_qty = sum(n for _, _, n in physical)
-    weight_g = _total_weight(physical)
+    bundle_snapshots: dict[str, dict] = {}
+    for product, variant, n in physical:
+        if (variant is None
+                and getattr(product, "product_kind", "simple") == "bundle"):
+            try:
+                bundle_snapshots[product.id] = await catalog_client.bundle_snapshot(
+                    product.id, n, tenant_id=shop_id, db=db)
+            except HTTPException:
+                raise
+            except Exception as exc:  # malformed Catalog snapshot is unsafe
+                raise HTTPException(503, "bundle quote unavailable") from exc
+            bundle = bundle_snapshots[product.id]
+            if (bundle.get("parent_id") != product.id
+                    or not bundle.get("bundle_version")
+                    or not bundle.get("composition_version")
+                    or not bundle.get("lines")):
+                raise HTTPException(409, "bundle quote snapshot unavailable")
+    weight_g = sum(
+        _bundle_weight(bundle_snapshots, product.id,
+                       _variant_weight(product, variant) * n)
+        if product.id in bundle_snapshots
+        else _variant_weight(product, variant) * n
+        for product, variant, n in physical)
     subtotal = sum(_variant_price(p, v) * n for p, v, n in quoted)
     fee = _quote_fee(zone, total_qty, weight_g, subtotal) if physical else 0
     from MAPstore.backend.platform_services.shop_tax import compute_tax
-    rule = await _resolve_tax_rule(db, products[0].tenant_id, country)
-    tax = compute_tax(rule, subtotal, fee)
-    zone_view = _zone_public(zone) if zone else {"service_level": "digital", "eta_min_business_days": 0, "eta_max_business_days": 0}
-    return {"currency": products[0].currency,
-            "shipping_fee_cents": fee, "subtotal_cents": subtotal,
-            "total_cents": subtotal + fee + tax.payable_cents,
-            "zone": zone.name if zone else "digital", "zone_details": zone_view,
+    try:
+        rule = await _resolve_tax_rule(db, products[0].tenant_id, country)
+        tax = compute_tax(rule, subtotal, fee)
+    except Exception:  # noqa: BLE001 - quote failure is safe and retryable
+        await _emit_quote_signal(db, "tax_quote_failure",
+                                 tenant_id=shop_id, merchant_id=shop_id)
+        raise HTTPException(502, "tax quote unavailable; please retry") from None
+    tax_view = _quote_tax_public(tax, rule)
+    brokerage = _brokerage_public(zone, quote_currency,
+                                  physical=bool(physical))
+    snapshot = _quote_snapshot(
+        country=country, currency=quote_currency, shop_id=shop_id,
+        quoted=quoted, zone=zone, subtotal_cents=subtotal,
+        shipping_fee_cents=fee, total_weight_g=weight_g, tax=tax_view,
+        brokerage=brokerage, bundle_snapshots=bundle_snapshots)
+    zone_view = snapshot["zone_details"]
+    return {"currency": quote_currency, "quote_id": snapshot["quote_id"],
+            "shipping_fee_cents": snapshot["shipping_fee_cents"],
+            "subtotal_cents": snapshot["subtotal_cents"],
+            "total_cents": snapshot["total_cents"],
+            "zone": snapshot["zone"], "zone_details": zone_view,
             "service_level": zone_view["service_level"],
             "eta_min_business_days": zone_view["eta_min_business_days"],
             "eta_max_business_days": zone_view["eta_max_business_days"],
-            "total_weight_g": weight_g,
-            "tax": tax.as_dict()}
+            "total_weight_g": snapshot["total_weight_g"],
+            "tax": snapshot["tax"], "brokerage": snapshot["brokerage"],
+            "charges": snapshot["charges"],
+            "quote_snapshot": snapshot,
+            "fee_quote_complete": snapshot["fee_quote_complete"],
+            "fee_quote_block_reason": snapshot["fee_quote_block_reason"]}
 
 
 @router.get("/zones")
@@ -1164,6 +1598,86 @@ def _parse_cart_item_specs(items: str) -> list[tuple[str, str, int]]:
             raise HTTPException(422, "invalid items format")
         lines.append((pid, vid, qty))
     return lines
+
+
+def _quote_tax_public(tax, rule) -> dict:
+    """Expose tax facts without converting an unconfigured destination to zero."""
+    view = tax.as_dict()
+    if rule is None:
+        for key in ("tax_cents", "duty_cents", "payable_cents",
+                    "due_on_delivery_cents", "taxable_base_cents"):
+            view[key] = None
+        view.update(status="not_quoted", source="none")
+    else:
+        view.update(status="confirmed", source="server")
+    return view
+
+
+def _landed_cost_quote_id(*, country: str, currency: str, shop_id: str,
+                          lines: list[tuple[str, str, int]], subtotal_cents: int,
+                          shipping_fee_cents: int, tax: dict,
+                          brokerage: dict | None = None,
+                          line_snapshots: list[dict] | None = None,
+                          zone_identity: dict | None = None,
+                          bundle_snapshots: list[dict] | None = None) -> str:
+    """Hash every commercial identity that can make a quote stale.
+
+    ``lines`` remains a compatibility input for callers that only have the
+    old three-tuples.  Quote responses pass ``line_snapshots`` so a price
+    change cannot collide with an offsetting quantity/subtotal change.
+    """
+    if line_snapshots is None:
+        line_snapshots = []
+        for line in lines:
+            pid, vid, qty = line[:3]
+            snapshot = {"product_id": pid, "variant_id": vid,
+                        "qty": int(qty)}
+            if len(line) > 3:
+                snapshot["unit_price_cents"] = int(line[3])
+            line_snapshots.append(snapshot)
+    canonical_lines = []
+    for line in line_snapshots:
+        canonical_lines.append({key: line.get(key) for key in (
+            "product_id", "variant_id", "qty", "unit_price_cents",
+            "product_name", "variant_sku", "variant_label", "currency")})
+    canonical_bundles = []
+    for bundle in bundle_snapshots or []:
+        canonical_bundles.append({
+            "parent_id": bundle.get("parent_id"),
+            "requested_qty": int(bundle.get("requested_qty") or 0),
+            "bundle_version": bundle.get("bundle_version"),
+            "composition_version": bundle.get("composition_version"),
+            "components": [{key: component.get(key) for key in (
+                "product_id", "variant_id", "sku", "component_qty", "qty",
+                "unit_price_cents", "currency", "weight_g",
+                "zone_id")} for component in bundle.get("components", [])],
+            "lines": [{key: line.get(key) for key in (
+                "product_id", "variant_id", "sku", "component_qty", "qty",
+                "unit_price_cents", "currency", "weight_g", "zone_id")}
+                      for line in bundle.get("lines", [])],
+        })
+    body = {
+        "country": (country or "").strip().upper(),
+        "currency": (currency or "").strip().upper(),
+        "shop_id": shop_id,
+        "lines": sorted(canonical_lines,
+                         key=lambda line: (line.get("product_id") or "",
+                                           line.get("variant_id") or "")),
+        "subtotal_cents": int(subtotal_cents),
+        "shipping_fee_cents": int(shipping_fee_cents),
+        "shipping_identity": dict(zone_identity or {}),
+        "tax": {key: tax.get(key) for key in (
+            "status", "source", "tax_cents", "duty_cents", "payable_cents",
+            "due_on_delivery_cents", "taxable_base_cents", "rate_bps",
+            "duty_rate_bps", "incoterm", "kind", "tax_included_in_price",
+            "duty_free_under_de_minimis", "tax_id")},
+        "brokerage": {key: (brokerage or {}).get(key) for key in (
+            "status", "source", "amount_cents", "currency")},
+        "bundles": sorted(canonical_bundles,
+                           key=lambda bundle: bundle.get("parent_id") or ""),
+    }
+    return hashlib.sha256(json.dumps(body, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
 
 
 async def _waffo_checkout_client_if_ready(product: Product):
@@ -1323,6 +1837,15 @@ class CreateOrderIn(BaseModel):
     shop: str | None = None
     # 访客下单必填：订单凭此邮箱送达与查询（已登录时忽略）
     guest_email: str | None = Field(None, max_length=255)
+    # Server-issued shipping/landed-cost quote identity. Public checkout must
+    # supply it; validation below keeps missing/null/empty values on the same
+    # structured fail-closed contract instead of silently using a fresh quote.
+    quote_id: str | None = Field(default=None)
+    # The quote response is the only source of tax/shipping/brokerage/bundle
+    # money facts for this checkout. The field is optional only for the
+    # pre-snapshot legacy rejection path; a payable checkout must provide it.
+    quote_snapshot: dict | None = Field(default=None)
+    currency: str | None = Field(None, min_length=3, max_length=8)
     # Anonymous acquisition session. Stored on the order so the authoritative
     # payment callback can close the attribution loop.
     session_id: str = Field(default="", max_length=64)
@@ -1439,20 +1962,17 @@ def _is_test_order(guest_email: str) -> bool:
 
 
 @router.post("/orders")
-async def create_order(req: CreateOrderIn,
+async def create_order(req: CreateOrderIn, request: Request,
                        idempotency_key: str | None = Header(
                            None, alias="Idempotency-Key"),
                        auth: AuthContext | None = Depends(get_auth_optional),
                        db=Depends(get_db)):
     """下单：已登录归属其租户；未登录走访客流程，凭邮箱 + 查询令牌访问订单。
     shop 指定目标店铺（缺省平台默认店铺），商品须属于该店铺（单店结算）。"""
-    # Resolve and validate public return URLs before reserving stock or writing
-    # an order. Production must never discover a bad redirect after side
-    # effects have started.
-    success_url, cancel_url = _checkout_return_urls()
-    # The browser must send this key for each user intent.  Preserve a
-    # compatibility fallback for older API clients, but only callers that send
-    # a key receive replay protection across retries.
+    quote_id = req.quote_id
+    # Replay an already materialized checkout before consulting mutable
+    # catalog/tax state.  An exact retry must return the original immutable
+    # order even if a rule changed after the first payment-session creation.
     supplied_key = (idempotency_key or "").strip()
     if supplied_key and len(supplied_key) > 64:
         raise HTTPException(422, "Idempotency-Key must be at most 64 characters")
@@ -1461,7 +1981,25 @@ async def create_order(req: CreateOrderIn,
     replay = await _idempotent_checkout_replay(db, checkout_key, request_hash)
     if replay is not None:
         return replay
-
+    if quote_id is None or not quote_id.strip():
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "quote_required",
+                    "message": "A current server quote is required",
+                    "field": "quote_id"},
+        )
+    if (len(quote_id) != 64
+            or any(char not in "0123456789abcdef" for char in quote_id)):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "quote_invalid",
+                    "message": "quote_id must be a valid server quote",
+                    "field": "quote_id"},
+        )
+    # Resolve and validate public return URLs before reserving stock or writing
+    # an order. Production must never discover a bad redirect after side
+    # effects have started.
+    success_url, cancel_url = _checkout_return_urls()
     shop_id = await resolve_shop_id(db, req.shop)
     guest_email, guest_token = "", ""
     if auth is None:
@@ -1524,6 +2062,117 @@ async def create_order(req: CreateOrderIn,
     if physical_lines and not zone:
         raise HTTPException(422, "shipping not available for this region")
 
+    currency = lines[0][0].currency
+    if req.currency and req.currency.strip().upper() != str(currency or "").upper():
+        raise HTTPException(409, "checkout currency is stale")
+
+    # Read mutable authorities once to verify that the submitted snapshot is
+    # still current. The values produced here are never used as checkout
+    # money; after this comparison the submitted snapshot is authoritative.
+    current_bundle_snapshots: dict[str, dict] = {}
+    for product, variant, n in physical_lines:
+        if (variant is None
+                and getattr(product, "product_kind", "simple") == "bundle"):
+            try:
+                current_bundle_snapshots[product.id] = await catalog_client.bundle_snapshot(
+                    product.id, n, tenant_id=shop_id, db=db)
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(503, "bundle quote unavailable") from exc
+            current_bundle = current_bundle_snapshots[product.id]
+            if (current_bundle.get("parent_id") != product.id
+                    or not current_bundle.get("bundle_version")
+                    or not current_bundle.get("composition_version")
+                    or not current_bundle.get("lines")):
+                raise HTTPException(409, "bundle quote snapshot unavailable")
+
+    quote_subtotal = sum(_variant_price(p, v) * n for p, v, n in lines)
+    quote_weight_g = sum(
+        _bundle_weight(current_bundle_snapshots, p.id,
+                       _variant_weight(p, v) * n)
+        if p.id in current_bundle_snapshots
+        else _variant_weight(p, v) * n
+        for p, v, n in physical_lines)
+    quote_fee = (_quote_fee(zone, sum(n for _, _, n in physical_lines),
+                            quote_weight_g, quote_subtotal)
+                 if physical_lines else 0)
+    from MAPstore.backend.platform_services.shop_tax import compute_tax
+    quote_rule = await _resolve_tax_rule(db, shop_id, req.address.country)
+    quote_tax = compute_tax(quote_rule, quote_subtotal, quote_fee)
+    quote_tax_view = _quote_tax_public(quote_tax, quote_rule)
+    quote_brokerage = _brokerage_public(zone, currency,
+                                       physical=bool(physical_lines))
+    current_quote_snapshot = _quote_snapshot(
+        country=req.address.country, currency=currency, shop_id=shop_id,
+        quoted=lines, zone=zone, subtotal_cents=quote_subtotal,
+        shipping_fee_cents=quote_fee, total_weight_g=quote_weight_g,
+        tax=quote_tax_view, brokerage=quote_brokerage,
+        bundle_snapshots=current_bundle_snapshots)
+    submitted_snapshot = req.quote_snapshot
+    quote_snapshot = (current_quote_snapshot
+                      if submitted_snapshot is None else submitted_snapshot)
+    if not isinstance(quote_snapshot, dict):
+        raise HTTPException(422, "quote_snapshot must be an object")
+    if not secrets.compare_digest(quote_id, str(quote_snapshot.get("quote_id") or "")):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "quote_stale",
+                    "message": "shipping and landed-cost quote is stale",
+                    "field": "quote_id"},
+        )
+    if submitted_snapshot is not None:
+        # The client cannot alter a quote by copying its id: the id must be a
+        # hash of the complete submitted snapshot, including delivery and
+        # bundle identity.
+        if (quote_snapshot.get("schema_version") != 1
+                or quote_snapshot.get("country") != req.address.country.upper()
+                or quote_snapshot.get("currency") != str(currency or "").upper()
+                or quote_snapshot.get("shop_id") != shop_id
+                or not _snapshot_money_is_well_formed(quote_snapshot)
+                or not secrets.compare_digest(
+                    quote_id, _quote_snapshot_id(quote_snapshot))):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "quote_stale",
+                        "message": "quote snapshot is not verifiable",
+                        "field": "quote_snapshot"},
+            )
+        if not secrets.compare_digest(quote_id, current_quote_snapshot["quote_id"]):
+            # Product/variant price, delivery identity, tax facts, brokerage,
+            # or bundle version/composition changed. This is before Saga,
+            # inventory, and payment.
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "quote_stale",
+                        "message": "shipping and landed-cost quote is stale",
+                        "field": "quote_id"},
+            )
+    incomplete = [name for name, fact in quote_snapshot["charges"].items()
+                  if name in {"tax", "duty", "brokerage"}
+                  and (fact.get("status") != "confirmed"
+                       or fact.get("amount_cents") is None)]
+    if incomplete:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "fee_quote_incomplete",
+                    "message": "Tax, duty, and brokerage must be quoted before checkout",
+                    "missing": incomplete,
+                    "action": "refresh_quote"},
+        )
+    if submitted_snapshot is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "quote_snapshot_required",
+                    "message": "The complete server quote snapshot is required",
+                    "field": "quote_snapshot"},
+        )
+
+    # From this point onward all money facts come from this already-validated
+    # snapshot.  In particular, do not re-read TaxRule after this boundary.
+    quote_tax = _tax_breakdown_from_snapshot(quote_snapshot["tax"])
+    quote_brokerage_cents = int(quote_snapshot["brokerage_fee_cents"] or 0)
+
     # Resolve the real acquirer before creating a saga or reserving inventory.
     # A delivery zone alone is not permission to create an unpaid order: when
     # the exact country/currency has no usable online acquirer, returning a
@@ -1532,7 +2181,6 @@ async def create_order(req: CreateOrderIn,
     # provider object for the later checkout call so the preflight and actual
     # payment creation use the same selected route.
     provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
-    currency = lines[0][0].currency
     acquirer = None
     waffo_client = None
     if provider == "waffo":
@@ -1574,27 +2222,51 @@ async def create_order(req: CreateOrderIn,
     adjusted_lines: list[dict] = []
     stock_plan: list[tuple[object, object, int]] = []
     bundle_components_by_parent: dict[str, list[dict]] = {}
+    quoted_bundles = {
+        str(bundle.get("parent_id") or ""): bundle
+        for bundle in (quote_snapshot.get("bundles") or [])
+        if isinstance(bundle, dict)
+    }
     for product, variant, n in physical_lines:
         if variant is None and getattr(product, "product_kind", "simple") == "bundle":
-            try:
-                child_lines = await catalog_client.bundle_lines(
-                    product.id, n, tenant_id=shop_id, db=db)
-            except ValueError as exc:
-                raise HTTPException(409, str(exc)) from exc
+            bundle = quoted_bundles.get(product.id)
+            if (bundle is None or int(bundle.get("requested_qty") or 0) != n
+                    or not bundle.get("bundle_version")
+                    or not bundle.get("composition_version")):
+                # This is a malformed/stale client snapshot, and must remain
+                # before the saga and all remote side effects.
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "quote_stale",
+                            "message": "bundle quote snapshot is stale",
+                            "field": "quote_snapshot"},
+                )
+            child_lines = list(bundle.get("lines") or [])
+            child_ids = list(dict.fromkeys(
+                str(line.get("product_id") or "") for line in child_lines))
             child_products = await _load_products(
-                db, [line["product_id"] for line in child_lines])
-            if len(child_products) != len(child_lines):
+                db, child_ids)
+            if len(child_products) != len(child_ids):
                 raise HTTPException(409, "bundle child product unavailable")
             for child in child_products.values():
                 child_cfg = validate_sale_policy(vars(child), country=req.address.country)
                 if child_cfg.kind != "physical" or child_cfg.regulated_category != "none" or child_cfg.shipping_flags or child_cfg.lot_tracking:
                     raise HTTPException(422, "products with special delivery requirements must be purchased as individual lines")
+            child_variants = await _load_variants(db, child_ids)
             bundle_components_by_parent[product.id] = [
-                {"product_id": line["product_id"], "qty": line["qty"] // n}
+                {"product_id": line["product_id"],
+                 "variant_id": line.get("variant_id", "") or "",
+                 "qty": int(line.get("component_qty") or 0),
+                 "sku": line.get("sku", "") or ""}
                 for line in child_lines]
-            stock_plan.extend(
-                (child_products[line["product_id"]], None, line["qty"])
-                for line in child_lines)
+            for line in child_lines:
+                child = child_products.get(line.get("product_id"))
+                variant_id = str(line.get("variant_id") or "")
+                variant = next((candidate for candidate in child_variants.get(child.id, [])
+                                if candidate.id == variant_id), None) if variant_id else None
+                if child is None or (variant_id and variant is None):
+                    raise HTTPException(409, "bundle child SKU unavailable")
+                stock_plan.append((child, variant, int(line.get("qty") or 0)))
         else:
             stock_plan.append((product, variant, n))
 
@@ -1619,13 +2291,16 @@ async def create_order(req: CreateOrderIn,
     saga_id = await _start_checkout_saga(
         checkout_key=checkout_key, request_hash=request_hash,
         tenant_id=owner_tenant, order_no=order_no)
+    marketing_session_id, marketing_content_source_id = await _checkout_marketing_attribution(
+        db, request, req, shop_id, lines)
     order = Order(
         tenant_id=owner_tenant, user_id=owner_user, seller_tenant_id=shop_id,
         is_test=_is_test_order(guest_email), guest_email=guest_email,
         guest_token_hash=_hash_token(guest_token), order_no=order_no,
         checkout_idempotency_key=checkout_key,
         checkout_request_hash=request_hash,
-        marketing_session_id=(req.session_id or "")[:64],
+        marketing_session_id=marketing_session_id,
+        marketing_content_source_id=marketing_content_source_id,
     )
     # Keep the Order transaction pristine until the durable saga has recorded
     # the complete reservation intent and the hosted checkout outcome.  This
@@ -1672,9 +2347,12 @@ async def create_order(req: CreateOrderIn,
             low_stock_hits.append((name, before - n, threshold))
 
     total_qty = sum(n for _, _, n in lines)
-    subtotal = sum(_variant_price(p, v) * n for p, v, n in lines)
-    total_weight_g = _total_weight(lines)
-    fee = _quote_fee(zone, sum(n for _, _, n in physical_lines), _total_weight(physical_lines), subtotal) if physical_lines else 0
+    # Catalog values were checked before the quote boundary. Use the captured
+    # quote facts from here on, so concurrent mutations cannot change money.
+    quote_line_snapshots = list(quote_snapshot["lines"])
+    subtotal = int(quote_snapshot["subtotal_cents"])
+    total_weight_g = int(quote_snapshot["total_weight_g"])
+    fee = int(quote_snapshot["shipping_fee_cents"])
     await _update_checkout_saga(saga_id, status="inventory_reserved")
     # 促销：自动规则先算，优惠券后算；折扣快照进订单。优惠券仍仅限实体商品。
     discount = 0
@@ -1697,11 +2375,12 @@ async def create_order(req: CreateOrderIn,
             400, "coupons currently support physical products only")
     promo = await apply_promos(
         db, tenant_id=shop_id,
-        lines=[PromoLine(product_id=p.id, qty=n,
-                         unit_price_cents=_variant_price(p, v))
-               for p, v, n in lines],
+        lines=[PromoLine(product_id=line["product_id"], qty=int(line["qty"]),
+                         unit_price_cents=int(line["unit_price_cents"]))
+               for line in quote_line_snapshots],
         coupon_code=(req.coupon_code or "") if provider != "waffo" else "",
-        member_tier=member_tier)
+        member_tier=member_tier, country=req.address.country,
+        authenticated=auth is not None)
     if promo.reason:
         await _release_checkout_stock(
             db, adjusted_lines, stock_operation_key, shop_id)
@@ -1713,13 +2392,11 @@ async def create_order(req: CreateOrderIn,
     discount = 0 if subscription else max(0, min(promo.total_discount_cents, subtotal))
     if req.coupon_code and promo.coupon_discount_cents > 0:
         coupon_code_used = req.coupon_code.strip().upper()
-    # 税费：按目的国税规计算并快照进订单（DDP 计入应付，DDU 仅记录预估）
-    from MAPstore.backend.platform_services.shop_tax import compute_tax
-    tax = compute_tax(await _resolve_tax_rule(db, shop_id,
-                                              req.address.country),
-                      subtotal, fee, discount)
+    # TaxRule was read and verified before the quote boundary; never re-read
+    # it here, otherwise quote validation would have a TOCTOU gap.
+    tax = quote_tax
     _warn_inclusive_price_tax_gap(req.address.country, tax, subtotal)
-    total = subtotal + fee - discount + tax.payable_cents
+    total = subtotal + fee - discount + tax.payable_cents + quote_brokerage_cents
     if total < 50:
         await _release_checkout_stock(
             db, adjusted_lines, stock_operation_key, shop_id)
@@ -1732,7 +2409,10 @@ async def create_order(req: CreateOrderIn,
     order.currency = currency
     order.subtotal_cents = subtotal
     order.shipping_fee_cents = fee
+    order.brokerage_fee_cents = quote_brokerage_cents
     order.total_cents = total
+    order.quote_id = quote_snapshot["quote_id"]
+    order.quote_snapshot = quote_snapshot
     order.discount_cents = discount
     order.coupon_code = coupon_code_used
     order.tax_cents = tax.tax_cents
@@ -1744,8 +2424,8 @@ async def create_order(req: CreateOrderIn,
     order.address = req.address.model_dump()
     # 行级分摊（B3-1）。折扣取的是**向买家收款时用的同一份**分摊结果，
     # 不是事后按比例重算——余数全甩最后一行，重算对不上实收金额。
-    alloc_rows = [(product.name, _variant_price(product, variant), n)
-                  for product, variant, n in lines]
+    alloc_rows = [(line["product_name"], int(line["unit_price_cents"]),
+                   int(line["qty"])) for line in quote_line_snapshots]
     line_discounts = (promo.line_discount_cents if promo is not None and not subscription
                       else allocate_discount(alloc_rows, discount))
     line_taxes = allocate_tax(alloc_rows, line_discounts,
@@ -1759,16 +2439,30 @@ async def create_order(req: CreateOrderIn,
         from MAPstore.backend.platform_services.payment import PaymentError
         assert acquirer is not None  # preflight above selects physical checkout
         stripe_items = _stripe_items_with_discount(
-            [(p.name + (f" — {_variant_label(v)}" if v is not None else ""),
-              _variant_price(p, v), n) for p, v, n in lines], discount)
-        payment_metadata = {"tenant_id": owner_tenant, "kind": "shop"}
+            [(line["product_name"] + (f" — {line['variant_label']}"
+                                      if line["variant_label"] else ""),
+              int(line["unit_price_cents"]), int(line["qty"])
+              ) for line in quote_line_snapshots], discount)
+        if quote_brokerage_cents:
+            stripe_items.append({"name": "Import brokerage",
+                                 "unit_amount": quote_brokerage_cents,
+                                 "quantity": 1})
+        payment_metadata = {
+            "tenant_id": owner_tenant, "kind": "shop",
+            "quote_id": quote_snapshot["quote_id"],
+            "quote_total_cents": str(quote_snapshot["total_cents"]),
+            "brokerage_fee_cents": str(quote_brokerage_cents),
+        }
         if subscription:
             cfg = policies[lines[0][0].id]
             payment_metadata.update(sale_kind="subscription", interval=cfg.interval,
                                     interval_count=str(cfg.interval_count))
         stripe_payload = {
+            "quote_id": quote_snapshot["quote_id"],
+            "quote_snapshot": quote_snapshot,
             "items": stripe_items, "currency": currency,
             "shipping_fee_cents": int(fee), "tax_cents": int(tax.payable_cents),
+            "total_cents": int(total),
             "allowed_countries": [req.address.country.upper()] if physical_lines else [],
             "customer_email": buyer_email or "", "success_url": success_url,
             "cancel_url": cancel_url,
@@ -1816,6 +2510,9 @@ async def create_order(req: CreateOrderIn,
         try:
             waffo_payload = {
                 "product_id": product.waffo_product_id, "currency": currency,
+                "quote_id": quote_snapshot["quote_id"],
+                "quote_snapshot": quote_snapshot,
+                "total_cents": int(total),
                 "customer_email": buyer_email or "", "success_url": success_url,
                 "external_order_id": f"shop:{checkout_key}",
                 "expires_in_seconds": 1800,
@@ -1864,14 +2561,17 @@ async def create_order(req: CreateOrderIn,
             return replay
         raise HTTPException(409, "checkout attempt is in progress, please retry")
     for idx, (product, variant, n) in enumerate(lines):
+        quote_line = quote_line_snapshots[idx]
         db.add(OrderItem(
             tenant_id=owner_tenant, order_id=order.id,
-            product_id=product.id, product_name=product.name,
-            unit_price_cents=_variant_price(product, variant), qty=n,
+            product_id=quote_line["product_id"],
+            product_name=quote_line["product_name"],
+            unit_price_cents=int(quote_line["unit_price_cents"]),
+            qty=int(quote_line["qty"]),
             discount_cents=line_discounts[idx], tax_cents=line_taxes[idx],
-            variant_id=variant.id if variant is not None else "",
-            variant_sku=variant.sku if variant is not None else "",
-            variant_label=_variant_label(variant) if variant is not None else "",
+            variant_id=quote_line["variant_id"],
+            variant_sku=quote_line["variant_sku"],
+            variant_label=quote_line["variant_label"],
             sale_snapshot=policies[product.id].model_dump(mode="json"),
             customization=custom_snapshots[idx],
             bundle_components=bundle_components_by_parent.get(product.id, [])))
@@ -1940,7 +2640,8 @@ def _item_stock_rows(item, quantity: int) -> list[tuple[str, str, int]]:
         return []
     components = getattr(item, "bundle_components", None) or []
     if components:
-        return [(str(row["product_id"]), "", int(row["qty"]) * quantity)
+        return [(str(row["product_id"]), str(row.get("variant_id") or ""),
+                 int(row["qty"]) * quantity)
                 for row in components]
     return [(item.product_id, getattr(item, "variant_id", "") or "", quantity)]
 
@@ -2052,6 +2753,9 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         session = await acquirer.retrieve(
             order.stripe_session_id)
     except PaymentError:
+        await _emit_quote_signal(db, "payment_status_unknown",
+                                 tenant_id=order.tenant_id,
+                                 merchant_id=(order.seller_tenant_id or order.tenant_id))
         raise HTTPException(502, "payment status unavailable; please retry") from None
     if session.get("payment_status") == "paid":
         # Stripe 已收款但 webhook 未落地 → 直接对账确认
@@ -2158,6 +2862,7 @@ def _order_public(o: Order) -> dict:
     return {"id": o.id, "order_no": o.order_no, "status": o.status,
             "currency": o.currency, "subtotal_cents": o.subtotal_cents,
             "shipping_fee_cents": o.shipping_fee_cents,
+            "brokerage_fee_cents": getattr(o, "brokerage_fee_cents", 0) or 0,
             "discount_cents": o.discount_cents,
             "coupon_code": o.coupon_code,
             "total_cents": o.total_cents, "address": o.address,
@@ -2165,6 +2870,9 @@ def _order_public(o: Order) -> dict:
             "tax_cents": getattr(o, "tax_cents", 0) or 0,
             "duty_cents": getattr(o, "duty_cents", 0) or 0,
             "incoterm": getattr(o, "incoterm", "DDP") or "DDP",
+            "quote_id": getattr(o, "quote_id", "") or "",
+            "quote_snapshot": getattr(o, "quote_snapshot", None) or {},
+            "charges": _order_charge_breakdown(o),
             "tax_collected_cents": _order_collected_tax(o),
             "paid_at": o.paid_at.isoformat() if o.paid_at else None,
             "created_at": o.created_at.isoformat()}
@@ -2176,8 +2884,9 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
                              .order_by(Order.created_at.desc()))).all()
     order_ids = [o.id for o in rows]
     items_by_order: dict[str, list] = {}
-    refund_by_order: dict[str, str] = {}
-    shipment_by_order: dict[str, Shipment] = {}
+    refund_by_order: dict[str, RefundRequest] = {}
+    receipts_by_order: dict[str, list] = {}
+    shipments_by_order: dict[str, list[Shipment]] = {}
     if order_ids:
         for it in (await db.scalars(select(OrderItem).where(
                 OrderItem.order_id.in_(order_ids)))).all():
@@ -2186,17 +2895,29 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
         for rr in (await db.scalars(select(RefundRequest).where(
                 RefundRequest.order_id.in_(order_ids))
                 .order_by(RefundRequest.created_at.asc()))).all():
-            refund_by_order[rr.order_id] = rr.status
-        shipment_by_order = {s.order_id: s for s in (await db.scalars(
-            select(Shipment).where(Shipment.order_id.in_(order_ids)))).all()}
+            refund_by_order[rr.order_id] = rr
+        from MAPstore.backend.domain.commerce_order_models import PaymentRefundReceipt
+        for receipt in (await db.scalars(select(PaymentRefundReceipt).where(
+                PaymentRefundReceipt.order_id.in_(order_ids)))).all():
+            receipts_by_order.setdefault(receipt.order_id, []).append(receipt)
+        for shipment in (await db.scalars(
+                select(Shipment).where(Shipment.order_id.in_(order_ids)))).all():
+            shipments_by_order.setdefault(shipment.order_id, []).append(shipment)
     out = []
     for o in rows:
         d = _order_public(o)
         d["items"] = [_order_item_public(i)
                       for i in items_by_order.get(o.id, [])]
-        d["refund_request"] = refund_by_order.get(o.id)
-        shipment = shipment_by_order.get(o.id)
-        d["shipment_status"] = shipment.status if shipment else None
+        refund_request = refund_by_order.get(o.id)
+        d["refund_request"] = refund_request.status if refund_request else None
+        from MAPstore.services.shop_order.refund_summary import summarize_refunds
+        d["refund_summary"] = summarize_refunds(
+            o, refund_request, receipts_by_order.get(o.id, []))
+        from MAPstore.services.shop_order.transaction_status import summarize_fulfillment
+        fulfillment = summarize_fulfillment(shipments_by_order.get(o.id, []))
+        d["fulfillment_summary"] = fulfillment
+        # Compatibility field for clients that predate the package aggregate.
+        d["shipment_status"] = fulfillment["status"]
         out.append(d)
     return {"orders": out}
 
@@ -2220,7 +2941,14 @@ async def _order_detail_payload(db, order) -> dict:
         RefundRequest.order_id == order.id)
         .order_by(RefundRequest.created_at.desc()))
     d["refund_request"] = rr.status if rr else None
+    from MAPstore.backend.domain.commerce_order_models import PaymentRefundReceipt
+    receipts = (await db.scalars(select(PaymentRefundReceipt).where(
+        PaymentRefundReceipt.order_id == order.id))).all()
+    from MAPstore.services.shop_order.refund_summary import summarize_refunds
+    d["refund_summary"] = summarize_refunds(order, rr, receipts)
     d["shipments"] = await _shipments_public(db, order, items)
+    from MAPstore.services.shop_order.transaction_status import summarize_fulfillment
+    d["fulfillment_summary"] = summarize_fulfillment(d["shipments"])
     # 兼容字段：外部对接方可能仍在读单数 shipment。取**最近**一条而不是任意
     # 一条——B2-1 去掉 order_id 唯一约束后，原来的 scalar() 会在多运单下静默
     # 返回任取的一行，页面上就会出现「运单号时有时无、刷新一次换一个」。
@@ -2906,7 +3634,8 @@ async def _record_authoritative_conversion(db, order) -> dict:
                     AnalyticsEvent.tenant_id == attribution_tenant,
                     AnalyticsEvent.source == "shopfront",
                     AnalyticsEvent.event == "payment_success",
-                    AnalyticsEvent.session_id == session_id)
+                    AnalyticsEvent.session_id == session_id,
+                    AnalyticsEvent.idempotency_key == f"shopfront:payment_success:{order.id}")
                 .order_by(AnalyticsEvent.created_at.desc()).limit(50)
             )).all()
             if any(str((event.meta or {}).get("order_id") or "") == order.id
@@ -2920,14 +3649,20 @@ async def _record_authoritative_conversion(db, order) -> dict:
             meta = {
                 "order_id": order.id,
                 "order_no": order.order_no,
-                "revenue_cents": int(order.total_cents or 0),
                 "currency": order.currency,
                 "source": "server_payment",
             }
+            if order.marketing_content_source_id:
+                meta["content_source_id"] = order.marketing_content_source_id
             db.add(AnalyticsEvent(
                 tenant_id=attribution_tenant, source="shopfront",
                 event="payment_success", actor=order.user_id or "",
-                session_id=session_id, path="/checkout/success", meta=meta))
+                seller_tenant_id=order.seller_tenant_id or "",
+                session_id=session_id, path="/checkout/success", meta=meta,
+                env=getattr(settings, "ENV", "prod"),
+                consent="granted", source_version=MERCHANT_ATTRIBUTED_EVENT_VERSION,
+                event_version=2,
+                idempotency_key=f"shopfront:payment_success:{order.id}"))
             db.add(ShopFunnelEvent(
                 tenant_id=attribution_tenant, event="payment_success",
                 session_id=session_id, order_id=order.id,
@@ -2972,6 +3707,7 @@ async def _publish_paid_marketing_event(db, order, attribution: dict) -> None:
                 "revenue_cents": int(order.total_cents or 0),
                 "currency": order.currency,
                 "country": str(address.get("country") or ""),
+                "content_source_id": order.marketing_content_source_id or "",
                 "utm_source": str(attribution.get("utm_source") or ""),
                 "utm_medium": str(attribution.get("utm_medium") or ""),
                 "utm_campaign": str(attribution.get("utm_campaign") or ""),

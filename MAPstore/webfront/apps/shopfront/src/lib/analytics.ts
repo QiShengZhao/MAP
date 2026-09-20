@@ -9,10 +9,16 @@ const ANALYTICS_CONTEXT_KEYS = new Set(["page", "device", "country", "placement"
 const ANALYTICS_META_KEYS = new Set([
   "query", "results_count", "product_id", "product_ids", "compare_product_ids",
   "order_id", "reason_code", "category_id", "variant_id", "placement",
+  "content_source_id",
 ]);
 
 export function analyticsSessionId(): string {
-  if (analyticsConsentStore.getSnapshot().consent !== "granted") {
+  // A full page navigation briefly starts the cookie-authority refresh in the
+  // `unknown` state. Keep the opaque SID during that fail-closed interval so
+  // a later explicit grant can continue the same session; only an authority
+  // confirmed denial/revocation must erase it. No event is sent unless the
+  // current snapshot is granted.
+  if (analyticsConsentStore.getSnapshot().consent === "denied") {
     try { localStorage.removeItem(SID_KEY); } catch { /* storage is not required for shopping */ }
     return "";
   }
@@ -102,7 +108,7 @@ export interface ShopfrontSignalOptions {
   product_ids?: string[];
   order_id?: string;
   variant_id?: string;
-  checkoutItems?: Array<{ product_id: string; variant_id?: string }>;
+  checkoutItems?: Array<{ product_id: string; variant_id?: string; content_source_token?: string }>;
   placement?: string;
   meta?: Record<string, unknown>;
   context?: Record<string, unknown>;
@@ -110,6 +116,8 @@ export interface ShopfrontSignalOptions {
   analyticsRedirectToken?: string | null;
   /** Opaque Hume-issued request key; accepted only for payment_redirect. */
   analyticsRedirectIdempotencyKey?: string | null;
+  /** Catalog-issued journal source capability; never persisted as raw metadata. */
+  contentSourceToken?: string | null;
 }
 
 function boundedIdentifier(value: unknown, max = 128): string {
@@ -122,7 +130,9 @@ function checkoutProductReferences(options: ShopfrontSignalOptions) {
   const checkout_items = (options.checkoutItems ?? []).flatMap((item) => {
     const product_id = boundedIdentifier(item?.product_id, 128);
     const variant_id = boundedIdentifier(item?.variant_id, 128);
-    return product_id ? [{ product_id, ...(variant_id ? { variant_id } : {}) }] : [];
+    const content_source_token = boundedIdentifier(item?.content_source_token, 2048);
+    return product_id ? [{ product_id, ...(variant_id ? { variant_id } : {}),
+      ...(content_source_token ? { content_source_token } : {}) }] : [];
   }).slice(0, 50);
   // Checkout lines establish the authoritative client-side collection. This
   // prevents a caller from pairing a product_ids set with unrelated variants.
@@ -194,6 +204,7 @@ export function sendShopfrontSignal(event: string, options: ShopfrontSignalOptio
     ...(checkout_items.length ? { checkout_items } : {}),
     ...(order_id ? { order_id } : {}),
     ...(redirectToken ? { analytics_redirect_token: redirectToken } : {}),
+    ...(options.contentSourceToken ? { content_source_token: options.contentSourceToken } : {}),
   });
   try {
     fetch("/v1/shop/track", {

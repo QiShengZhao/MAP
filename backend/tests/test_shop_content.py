@@ -322,8 +322,12 @@ async def test_blog_product_links_validate_exact_sku_and_reflect_live_stock(
             response = await catalog.get("/v1/shop/blog/kettle-guide/products")
             item = response.json()["products"][0]
             assert item["availability"] == "out_of_stock"
-            assert item["price_cents"] == 5200
-            assert item["stock"] == 0
+            assert item["purchasable"] is False
+            assert "price_cents" not in item
+            assert "stock" not in item
+            assert "selected_variant" in item
+            assert "price_cents" not in item["selected_variant"]
+            assert "stock" not in item["selected_variant"]
     finally:
         catalog_app.dependency_overrides.pop(content_api.get_db, None)
 

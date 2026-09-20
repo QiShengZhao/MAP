@@ -111,7 +111,8 @@ async def test_stripe_provider_forwards_checkout_idempotency_key(monkeypatch):
 
     async def create(self, *args, **kwargs):
         captured.update(kwargs)
-        return {"id": "cs_idempotent", "url": "https://checkout.test/c"}
+        return {"id": "cs_idempotent",
+                "url": "https://checkout.stripe.com/c/pay/cs_test_idempotent"}
 
     monkeypatch.setattr(stripe_shop.StripeShopClient,
                         "create_checkout_session", create)
@@ -120,6 +121,91 @@ async def test_stripe_provider_forwards_checkout_idempotency_key(monkeypatch):
         success_url="https://example.test/ok", idempotency_key="checkout-123")
 
     assert result.ok and captured["idempotency_key"] == "checkout-123"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", [
+    {},
+    {"id": "cs_missing_url"},
+    {"url": "https://checkout.stripe.com/c/pay/cs_test_missing_id"},
+    {"id": "cs_empty_url", "url": ""},
+    {"id": "cs_evil_host", "url": "https://evil.example/c/pay/cs_test_evil"},
+    {"id": "cs_similar_host",
+     "url": "https://checkout.stripe.com.evil/c/pay/cs_test_evil"},
+    {"id": "cs_userinfo",
+     "url": "https://attacker:secret@checkout.stripe.com/c/pay/cs_test_userinfo"},
+    {"id": "cs_port",
+     "url": "https://checkout.stripe.com:443/c/pay/cs_test_port"},
+    {"id": "cs_query",
+     "url": "https://checkout.stripe.com/c/pay/cs_test_query?session=1"},
+    {"id": "cs_empty_query",
+     "url": "https://checkout.stripe.com/c/pay/cs_test_query?"},
+    {"id": "cs_bad_path", "url": "https://checkout.stripe.com/c/cs_test_bad_path"},
+    {"id": "cs_bad_path_suffix",
+     "url": "https://checkout.stripe.com/c/pay/cs_test_bad_path/extra"},
+    {"id": "cs_bad_scheme", "url": "http://checkout.stripe.com/c/pay/cs_test_http"},
+])
+async def test_stripe_checkout_malformed_success_response_fails_closed(
+        monkeypatch, session):
+    from MAPstore.backend.platform_services import stripe_shop
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__",
+                        lambda self: None)
+
+    async def create(self, *args, **kwargs):
+        return session
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient,
+                        "create_checkout_session", create)
+    with pytest.raises(PaymentError, match="checkout response"):
+        await instantiate_provider("stripe").create_checkout(
+            order_no="SHOP-MALFORMED", currency="EUR", items=_ITEMS,
+            success_url="https://example.test/ok")
+
+
+@pytest.mark.asyncio
+async def test_stripe_checkout_accepts_official_hosted_test_url_shape(monkeypatch):
+    from MAPstore.backend.platform_services import stripe_shop
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__",
+                        lambda self: None)
+
+    async def create(self, *args, **kwargs):
+        return {
+            "id": "cs_test_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u",
+            "url": "https://checkout.stripe.com/c/pay/"
+                   "cs_test_a11YYufWQzNY63zpQ6QSNRQhkUpVph4WRmzW0zWJO2znZKdVujZ0N0S22u"
+                   "#fidkdWxOYHwnPyd1blpxYHZxWjA0SDdPUW5JbmFMck1wMmx9",
+        }
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient,
+                        "create_checkout_session", create)
+    result = await instantiate_provider("stripe").create_checkout(
+        order_no="SHOP-OFFICIAL", currency="USD", items=_ITEMS,
+        success_url="https://example.test/ok")
+
+    assert result.ok
+    assert result.checkout_url.startswith("https://checkout.stripe.com/c/pay/cs_test_")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refund", [{}, {"id": "re_1"},
+                                     {"id": "re_1", "status": "unknown"}])
+async def test_stripe_refund_malformed_success_response_fails_closed(
+        monkeypatch, refund):
+    from MAPstore.backend.platform_services import stripe_shop
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__",
+                        lambda self: None)
+
+    async def create(self, *args, **kwargs):
+        return refund
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund", create)
+    with pytest.raises(PaymentError, match="refund response"):
+        await instantiate_provider("stripe").refund(
+            "pi_malformed", amount_cents=100,
+            idempotency_key="refund-malformed")
 
 
 @pytest.mark.asyncio
@@ -264,7 +350,7 @@ async def test_stripe_provider_forwards_refund_idempotency_key(monkeypatch):
 
     async def create_refund(self, *args, **kwargs):
         captured.update(kwargs)
-        return {"id": "re_provider"}
+        return {"id": "re_provider", "status": "succeeded"}
 
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         create_refund)

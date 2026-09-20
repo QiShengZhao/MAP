@@ -40,6 +40,8 @@ const id: Record<string, string> = {
 
   "cart.mixedCurrency": "Selesaikan pembayaran keranjang saat ini sebelum menambahkan produk dengan mata uang lain.",
   "market.currency": "Mata uang produk",
+  "market.attribute": "Atribut",
+  "market.value": "Nilai",
   "market.merchants": "Jelajahi toko",
   "market.merchantsHint": "Temukan penjual aktif dan jelajahi produknya.",
   "compare.title": "Bandingkan produk",

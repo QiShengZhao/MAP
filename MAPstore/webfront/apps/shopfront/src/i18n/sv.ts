@@ -40,6 +40,8 @@ const sv: Record<string, string> = {
 
   "cart.mixedCurrency": "Slutför köpet innan du lägger till varor i en annan valuta.",
   "market.currency": "Produktvaluta",
+  "market.attribute": "Attribut",
+  "market.value": "Värde",
   "market.merchants": "Utforska butiker",
   "market.merchantsHint": "Upptäck aktiva säljare och deras produkter.",
   "compare.title": "Jämför produkter",

@@ -17,10 +17,36 @@ export interface ErpProduct {
   hs_code?: string | null;
   country_of_origin?: string | null;
 }
+export interface ContentGovernancePost {
+  id: string; tenant_id: string; slug: string; title: string; excerpt: string; body: string;
+  cover_url: string; author: string; tag: string; status: string;
+  published_at: string | null; created_at: string; updated_at: string;
+  source: { model: string; content_type: string; owner_tenant_id: string; author: string; created_at: string; updated_at: string };
+  links: Array<Record<string, unknown>>; link_refs: Array<{ product_id: string; merchant_tenant_id: string; variant_id: string }>;
+  titles: Record<string, string>; excerpts: Record<string, string>; bodies: Record<string, string>;
+}
+export interface ContentGovernancePage { items: ContentGovernancePost[]; page: number; page_size: number; total: number; has_more: boolean }
+export interface ContentGovernanceAudit { events: Array<{ id: string; actor_id: string; action: string; entity_id: string; created_at: string; after_json?: Record<string, unknown>; metadata_json?: Record<string, unknown> }> }
 export interface ErpVariant {
   id: string; sku: string; barcode?: string; options: Record<string, string>;
   price_cents: number; stock: number; reserved_stock: number; safety_stock: number;
   weight_g: number; image_url: string; active: boolean;
+}
+export interface IdentityLinkMaster { id: string; title: string; brand: string; model: string; specification: string; active: boolean }
+export interface IdentityLinkOffer {
+  id: string; catalog_product_id: string; seller_tenant_id: string; product_id: string;
+  variant_id: string; condition: string; active: boolean; reviewed_by: string;
+  match_basis: "gtin" | "brand_mpn" | "platform_binding" | "";
+  match_evidence: Record<string, unknown>; version: number;
+  master?: IdentityLinkMaster | null; shop: string; seller_name: string;
+}
+export interface IdentityLinkHistory {
+  id: string; offer_id: string; action: "merged" | "unmerged"; reason: string;
+  match_basis: string; match_evidence: Record<string, unknown>;
+  catalog_product_id: string; previous_catalog_product_id: string;
+  seller_tenant_id: string; product_id: string; variant_id: string;
+  before_snapshot: Record<string, unknown>; after_snapshot: Record<string, unknown>;
+  expected_version: number; resulting_version: number; reviewed_by: string; created_at: string;
 }
 export interface ErpImageRow { id: string; url: string; sort_order: number; is_primary: boolean; source?: "erp" | "catalog" }
 export interface ErpProductDetail {
@@ -70,19 +96,22 @@ export interface MerchantFunnelAmount {
 }
 export interface MerchantFunnel {
   tenant_id: string;
-  window: { days: number; start: string; end: string; timezone: "UTC"; end_exclusive: boolean };
+  window: { days: number; start: string; end: string; timezone: "UTC"; end_exclusive: boolean; market?: string };
   stages: MerchantFunnelStage[];
   money: {
     payment_fact: string;
     gmv_by_currency: MerchantFunnelAmount[];
     refund_fact: string;
     refunds_by_currency: MerchantFunnelAmount[];
+    net_by_currency: MerchantFunnelAmount[];
+    dedupe_note: string;
     currency_note: string;
   };
   attribution: {
     basis: string;
     unknown_label: "unknown";
     paid_orders_by_source: Array<{ source: string; count: number }>;
+    paid_orders_by_content: Array<{ source_id: string; count: number }>;
   };
   limitations: string[];
 }
@@ -323,6 +352,37 @@ export interface ShopRefundRequest {
   buyer_email: string; reason: string; status: string; partial: boolean;
   refund_id: string; reviewed_at: string | null; created_at: string;
 }
+export interface ShopReturnRequest {
+  id: string; rma_no: string; order_id: string; order_no: string;
+  buyer_email: string; order_status: string; status: string; reason: string;
+  items: Array<Record<string, unknown>>; refund_amount_cents: number;
+  restock: boolean; return_address: Record<string, string>;
+  carrier: string; tracking_no: string; note: string; refund_id: string;
+  created_at: string; received_at: string | null; refunded_at: string | null;
+  reviewed_by: string; approved_at: string | null; updated_at: string | null;
+  audit: { decision: string; actor_id: string; decided_at: string | null };
+}
+export interface PlatformRefundRequest {
+  id: string; tenant_id: string; order_id: string; order_no: string;
+  reason: string; amount_cents: number; status: string;
+  reviewed_by: string; reviewed_at: string | null; refund_id: string;
+  created_at: string; updated_at: string | null;
+}
+export interface PlatformReturnRequest extends ShopReturnRequest {
+  tenant_id: string;
+}
+export interface PlatformAuditEvent {
+  id: string; tenant_id: string; actor_id: string; actor_kind: string;
+  action: string; entity_type: string; entity_id: string;
+  before_json: Record<string, unknown>; after_json: Record<string, unknown>;
+  created_at: string;
+}
+export interface PlatformReview {
+  id: string; tenant_id: string; product_id: string; rating: number;
+  title: string; body: string; display_name: string; status: "pending" | "published" | "rejected";
+  reply: string; photos: string[]; created_at: string; reviewed_by: string; reviewed_at: string | null;
+  verified_purchase: boolean; verification_state: "verified" | "unverified" | "unavailable";
+}
 export interface ShopCoupon {
   id: string; code: string; kind: "percent" | "fixed"; value: number;
   min_subtotal_cents: number; max_uses: number; used_count: number;
@@ -364,6 +424,7 @@ export interface MarketingTemplate { id: string; name: string; channel?: string;
 export interface MarketingTemplateRevision { id: string; tenant_id?: string; template_id: string; version: number; channel: string; subject: string; content: string; source?: string; created_by?: string; created_at?: string }
 export interface MarketingCampaignVariant { id: string; name: string; weight_bps: number; subject?: string; content?: string }
 export interface MarketingCampaign { id: string; name: string; status?: string; goal?: string; segment_id?: string | null; exclude_segment_ids?: string[]; audience_version?: number; template_id?: string | null; template_revision_id?: string | null; variants?: MarketingCampaignVariant[]; holdout_bps?: number; frequency_cap_hours?: number; budget_cents?: number; spent_cents?: number; starts_at?: string | null; ends_at?: string | null; channel?: string; utm?: Record<string, string>; coupon_code?: string | null; created_at?: string; updated_at?: string }
+export interface StorefrontActivity { id: string; name: string; kind: string; version: number; starts_at: string; ends_at: string; collection_handle: string; market_countries: string[]; eligibility: { requires_login?: boolean; member_tiers?: string[] }; discount_payload: Record<string, unknown>; active?: boolean }
 export interface MarketingCampaignMetrics { planned?: number; suppressed?: number; holdout?: number; frequency_capped?: number; delivery_attempts?: number; sent?: number; delivered?: number; hard_bounce?: number; soft_bounce?: number; complaint?: number; open?: number; click?: number; conversion?: number; revenue_cents?: number; open_rate?: number; click_rate?: number; conversion_rate?: number; hard_bounce_rate?: number; soft_bounce_rate?: number; bounce_rate?: number; complaint_rate?: number; cpa_cents?: number; roas?: number; holdout_bps?: number; delivery_mode?: string; [key: string]: unknown }
 export interface MarketingVariantMetrics { variant_id?: string; id?: string; name?: string; planned?: number; suppressed?: number; holdout?: number; frequency_capped?: number; delivery_attempts?: number; sent?: number; delivered?: number; hard_bounce?: number; soft_bounce?: number; complaint?: number; bounce_rate?: number; complaint_rate?: number; open?: number; click?: number; conversion?: number; revenue_cents?: number; [key: string]: unknown }
 export interface MarketingCampaignPreflight { ready: boolean; errors: string[]; warnings: string[]; audience: number; eligible: number; suppressed: number; missing_route: number; holdout: number; frequency_cap: number }
@@ -590,6 +651,19 @@ export function erpApi(api: ApiClient) {
     products: (p: { keyword?: string; category_id?: string; supplier_id?: string; active?: boolean; low_stock_only?: boolean; page?: number; page_size?: number }) =>
       api.get<{ total: number; items: ErpProduct[] }>("/v1/erp/products", q(p)),
     product: (id: string) => api.get<ErpProductDetail>(`/v1/erp/products/${id}`),
+    merchantContent: (p: { status?: string; page?: number; page_size?: number } = {}) =>
+      api.get<ContentGovernancePage>("/v1/erp/content-governance", q(p)),
+    merchantContentDetail: (id: string) => api.get<ContentGovernancePost>(`/v1/erp/content-governance/${id}`),
+    createMerchantContent: (body: Record<string, unknown>) => api.post<ContentGovernancePost>("/v1/erp/content-governance", body),
+    updateMerchantContent: (id: string, body: Record<string, unknown>) => api.put<ContentGovernancePost>(`/v1/erp/content-governance/${id}`, body),
+    submitMerchantContent: (id: string) => api.post<ContentGovernancePost>(`/v1/erp/content-governance/${id}/submit`, {}),
+    deleteMerchantContent: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/content-governance/${id}`),
+    platformContentGovernance: (p: { status?: string; tenant_id?: string; page?: number; page_size?: number } = {}) =>
+      api.get<ContentGovernancePage>("/v1/platform/content-governance", q(p)),
+    platformContentDetail: (id: string) => api.get<ContentGovernancePost>(`/v1/platform/content-governance/${id}`),
+    decidePlatformContent: (id: string, action: "publish" | "reject" | "withdraw", reason: string) =>
+      api.post<ContentGovernancePost & { decision_reason: string }>(`/v1/platform/content-governance/${id}/${action}`, { reason }),
+    platformContentAudit: (id?: string) => api.get<ContentGovernanceAudit>("/v1/platform/content-governance/audit", id ? { post_id: id } : undefined),
     createProduct: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string }>("/v1/erp/products", body),
     updateProduct: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/products/${id}`, body),
     updateProductExtra: (id: string, body: Record<string, unknown>) => api.put(`/v1/erp/products/${id}/extra`, body),
@@ -772,6 +846,33 @@ export function erpApi(api: ApiClient) {
     shopRefundRequests: (status?: string) => api.get<{ refund_requests: ShopRefundRequest[] }>("/v1/erp/shop/refund-requests", q(status ? { status } : undefined)),
     approveShopRefund: (id: string) => api.post<{ ok: boolean; status: string; refund_id: string }>(`/v1/erp/shop/refund-requests/${id}/approve`, {}),
     rejectShopRefund: (id: string) => api.post<{ ok: boolean; status: string }>(`/v1/erp/shop/refund-requests/${id}/reject`, {}),
+    shopReturnRequests: (p?: { status?: string; page?: number; page_size?: number }) =>
+      api.get<{ returns: ShopReturnRequest[]; page: number; page_size: number; total: number; has_more: boolean }>("/v1/erp/shop/return-requests", q(p)),
+    approveShopReturn: (id: string, body?: { return_address?: Record<string, string>; note?: string }) =>
+      api.post<ShopReturnRequest>(`/v1/erp/shop/return-requests/${id}/approve`, body ?? {}),
+    rejectShopReturn: (id: string, body?: { note?: string }) =>
+      api.post<ShopReturnRequest>(`/v1/erp/shop/return-requests/${id}/reject`, body ?? {}),
+    platformRefundRequests: (status?: string) =>
+      api.get<{ refund_requests: PlatformRefundRequest[] }>("/v1/platform/refund-requests", q(status ? { status } : undefined)),
+    platformReturnRequests: (status?: string) =>
+      api.get<{ returns: PlatformReturnRequest[] }>("/v1/platform/returns", q(status ? { status } : undefined)),
+    approvePlatformRefund: (id: string, body?: { reason?: string }) =>
+      api.post<PlatformRefundRequest & { ok: boolean; refund_id?: string; decision_reason?: string }>(`/v1/platform/refund-requests/${id}/approve`, body ?? {}),
+    rejectPlatformRefund: (id: string, body?: { reason?: string }) =>
+      api.post<PlatformRefundRequest & { ok: boolean; decision_reason?: string }>(`/v1/platform/refund-requests/${id}/reject`, body ?? {}),
+    approvePlatformReturn: (id: string, body?: { return_address?: Record<string, string>; note?: string }) =>
+      api.post<PlatformReturnRequest>(`/v1/platform/returns/${id}/approve`, body ?? {}),
+    rejectPlatformReturn: (id: string, body?: { note?: string }) =>
+      api.post<PlatformReturnRequest>(`/v1/platform/returns/${id}/reject`, body ?? {}),
+    platformAfterSalesAudit: () =>
+      api.get<{ events: PlatformAuditEvent[] }>("/v1/platform/after-sales/audit"),
+    platformReviews: (p?: { status?: string; page?: number; page_size?: number }) =>
+      api.get<{ reviews: PlatformReview[]; page: number; page_size: number; total: number; has_more: boolean }>("/v1/platform/reviews", q(p)),
+    platformReview: (id: string) => api.get<PlatformReview>(`/v1/platform/reviews/${id}`),
+    moderatePlatformReview: (id: string, body: { status: "published" | "rejected"; reason: string }) =>
+      api.post<PlatformReview & { ok: boolean; decision_reason: string }>(`/v1/platform/reviews/${id}/moderate`, body),
+    platformReviewAudit: (id?: string) =>
+      api.get<{ events: PlatformAuditEvent[] }>("/v1/platform/reviews/audit", q(id ? { review_id: id } : undefined)),
     shopCoupons: () => api.get<{ coupons: ShopCoupon[] }>("/v1/erp/shop/coupons"),
     createShopCoupon: (body: Record<string, unknown>) => api.post<ShopCoupon>("/v1/erp/shop/coupons", body),
     updateShopCoupon: (id: string, body: Record<string, unknown>) => api.put<ShopCoupon>(`/v1/erp/shop/coupons/${id}`, body),
@@ -792,7 +893,7 @@ export function erpApi(api: ApiClient) {
       api.get<{ total: number; page: number; page_size: number; events: ErpAuditRecord[] }>("/v1/erp/audit", q(p)),
     statsTrend: (days = 7) => api.get<{ trend: TrendPoint[] }>("/v1/erp/stats/trend", q({ days })),
     analyticsOverview: (days = 7) => api.get<AnalyticsOverview>("/v1/erp/analytics/overview", q({ days })),
-    merchantFunnel: (days = 7) => api.get<MerchantFunnel>("/v1/erp/analytics/merchant-funnel", q({ days })),
+    merchantFunnel: (days = 7, market = "") => api.get<MerchantFunnel>("/v1/erp/analytics/merchant-funnel", q({ days, ...(market ? { market } : {}) })),
     statsAsk: (question: string) => api.post<{ question: string; answer: string; insights: string[] }>("/v1/erp/stats/ask", { question }),
     commerceOverview: () => api.get<CommerceOverview>("/v1/erp/commerce/overview"),
     // 3I 数据中台：目录、DQ 与标准商家报表统一走 Data API
@@ -967,6 +1068,13 @@ export function erpApi(api: ApiClient) {
     transitionMarketingCampaign: (id: string, action: string, acknowledge_warnings = false) => api.post<MarketingCampaign>(`/v1/erp/marketing/campaigns/${id}/transition`, { action, acknowledge_warnings }),
     cloneMarketingCampaign: (id: string) => api.post<MarketingCampaign>(`/v1/erp/marketing/campaigns/${id}/clone`, {}),
     marketingCampaignPreflight: (id: string) => api.get<MarketingCampaignPreflight>(`/v1/erp/marketing/campaigns/${id}/preflight`),
+    identityLinks: () => api.get<{ masters: IdentityLinkMaster[]; offers: IdentityLinkOffer[] }>("/v1/shop/marketplace/admin/identity-links"),
+    mergeIdentityLink: (body: Record<string, unknown>) => api.post<Record<string, unknown>>("/v1/shop/marketplace/admin/identity-links/merge", body),
+    unmergeIdentityLink: (id: string, body: Record<string, unknown>) => api.post<Record<string, unknown>>(`/v1/shop/marketplace/admin/identity-links/${id}/unmerge`, body),
+    identityLinkHistory: (id: string) => api.get<{ history: IdentityLinkHistory[] }>(`/v1/shop/marketplace/admin/identity-links/${id}/history`),
+    storefrontActivities: () => api.get<{ activities: StorefrontActivity[] }>("/v1/erp/shop/promo-rules/activities"),
+    createStorefrontActivity: (body: Record<string, unknown>) => api.post<StorefrontActivity>("/v1/erp/shop/promo-rules/activities", body),
+    updateStorefrontActivity: (id: string, version: number, body: Record<string, unknown>) => api.put<StorefrontActivity>(`/v1/erp/shop/promo-rules/activities/${id}?expected_version=${version}`, body),
     marketingFlows: (p?: { page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; flows: MarketingFlow[] }>("/v1/erp/marketing/flows", q(p)),
     marketingTrends: (campaignId?: string) => api.get<{ trend: MarketingTrend[] }>("/v1/erp/marketing/trends", campaignId ? { campaign_id: campaignId } : undefined),
     marketingFlowEnrollments: (id: string, p?: { page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; enrollments: MarketingEnrollment[] }>(`/v1/erp/marketing/flows/${id}/enrollments`, q(p)),

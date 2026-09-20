@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import {
   PENDING_CHECKOUT_SCHEMA_VERSION,
   checkoutIntentFingerprint,
+  normalizePendingOrderStatus,
+  pendingVerificationState,
   readPendingCheckout,
   serializePendingCheckout,
 } from "../state/pendingCheckout.ts";
@@ -31,6 +33,15 @@ if ("checkout_url" in valid) throw new Error("pending parser must discard provid
 const sameCart = [{ product_id: "p-1", variant_id: "v-1", qty: 2, shop: "" }];
 if (checkoutIntentFingerprint(sameCart) !== checkoutIntentFingerprint([...sameCart])) throw new Error("same cart must restore its intent fingerprint");
 if (checkoutIntentFingerprint(sameCart) === checkoutIntentFingerprint([{ ...sameCart[0], qty: 1 }])) throw new Error("changed basket must invalidate its intent fingerprint");
+if (pendingVerificationState({hasOrder: false, isLoading: true, isFetching: true, isError: false, confirmed: false, timedOut: false}) !== "checking") throw new Error("pending verification must expose checking state");
+if (pendingVerificationState({hasOrder: true, isLoading: false, isFetching: false, isError: false, confirmed: false, timedOut: false}) !== "pending") throw new Error("pending order must remain unconfirmed");
+if (pendingVerificationState({hasOrder: true, isLoading: false, isFetching: false, isError: true, confirmed: false, timedOut: false}) !== "unknown") throw new Error("verification errors must expose unknown state");
+if (pendingVerificationState({hasOrder: true, isLoading: false, isFetching: true, isError: true, confirmed: false, timedOut: false}) !== "checking") throw new Error("retry fetch must return to checking state");
+if (pendingVerificationState({hasOrder: true, isLoading: false, isFetching: true, isError: false, confirmed: false, timedOut: true}) !== "unknown") throw new Error("verification timeout must expose unknown state");
+if (pendingVerificationState({hasOrder: true, isLoading: false, isFetching: false, isError: false, confirmed: true, timedOut: false}) !== "confirmed") throw new Error("only confirmed order state may complete checkout");
+if (normalizePendingOrderStatus({order_status: "paid", status: "pending"}) !== "paid") throw new Error("guest order_status must take precedence over status");
+if (normalizePendingOrderStatus({status: "paid"}) !== "paid") throw new Error("member status must remain supported");
+if (normalizePendingOrderStatus({order_status: null, status: null}) !== "") throw new Error("missing payment status must fail closed");
 
 const pagesPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../pages/shop.tsx");
 const pagesSource = fs.readFileSync(pagesPath, "utf8");
@@ -43,7 +54,10 @@ if (checkoutSource.includes("clear();\n        window.location.assign")) {
 }
 if (checkoutSource.includes("pending.checkout_url")) throw new Error("CheckoutPage must not navigate from local pending checkout URL");
 if (!checkoutSource.includes("checkoutFingerprint") || !checkoutSource.includes("pending.destination_country === country") || !checkoutSource.includes("pendingMatches")) throw new Error("CheckoutPage must gate pending restore on cart and destination identity");
-if (!checkoutSource.includes("PAYMENT_CONFIRMED_STATUSES.has(verifiedOrder.status)")) throw new Error("CheckoutPage must require a real confirmed payment status");
+if (!checkoutSource.includes("normalizePendingOrderStatus(verifiedOrder)") || !checkoutSource.includes("PAYMENT_CONFIRMED_STATUSES.has(verifiedOrderStatus)")) throw new Error("CheckoutPage must normalize and require a real confirmed payment status");
+if (!checkoutSource.includes("data-status={verificationState === \"unknown\"")) throw new Error("unknown payment status must be explicit in the checkout UI");
+if (!checkoutSource.includes("retry-payment-verification")) throw new Error("unknown payment status must offer retry verification");
+if (!checkoutSource.includes("data-payment-confirmation=\"unconfirmed\"")) throw new Error("pending checkout must be marked unconfirmed");
 if (!checkoutSource.includes("window.location.assign(created.checkout_url)")) throw new Error("hosted checkout must navigate only from the fresh create response");
 if (!checkoutSource.includes("if (pendingOrderNo)")) throw new Error("existing pending order must block a second createOrder");
 if (!checkoutSource.includes("startFreshCheckout")) throw new Error("existing pending order must expose a fresh-checkout recovery action");

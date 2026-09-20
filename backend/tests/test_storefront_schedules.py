@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, func, inspect, select
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
@@ -65,6 +65,36 @@ async def test_cancel_linked_jobs_is_atomic_audited_and_tenant_scoped(db_session
         await service.cancel_schedule(db_session, tenant_id="schedule-owner", page_id=page_id,
                                        schedule_id=job["schedule_id"], actor_id="second")
     assert repeated.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_schedule_retry_is_idempotent_without_duplicate_release_or_restore(db_session):
+    page_id, scheduled, start = await campaign(db_session)
+    retry = await service.schedule_release(
+        db_session, tenant_id="schedule-owner", page_id=page_id,
+        release_revision=None, draft_revision=2,
+        expected_published_revision=1, publish_at=start,
+        restore_at=start + timedelta(seconds=600), restore_release_revision=1,
+        actor_id="retry", context="merchant")
+    assert retry == scheduled
+    from MAPstore.backend.domain.c5_storefront_models import ErpStorefrontPageRelease
+    assert await db_session.scalar(select(func.count()).select_from(Job).where(
+        Job.page_id == page_id)) == 2
+    assert await db_session.scalar(select(func.count()).select_from(ErpStorefrontPageRelease).where(
+        ErpStorefrontPageRelease.page_id == page_id)) == 2
+
+
+@pytest.mark.asyncio
+async def test_schedule_operation_key_keeps_semantically_different_requests_separate(db_session):
+    page_id, scheduled, start = await campaign(db_session)
+    different = await service.schedule_release(
+        db_session, tenant_id="schedule-owner", page_id=page_id,
+        release_revision=scheduled["release_revision"], expected_published_revision=1,
+        publish_at=start + timedelta(seconds=1), actor_id="different")
+    assert different["schedule_id"] != scheduled["schedule_id"]
+    assert different["publish_at"] != scheduled["publish_at"]
+    assert await db_session.scalar(select(func.count()).select_from(Job).where(
+        Job.page_id == page_id)) == 3
 
 
 @pytest.mark.asyncio
@@ -140,6 +170,36 @@ def test_0196_upgrade_idempotence_and_downgrade_preserves_audit(tmp_path):
         assert conn.exec_driver_sql("SELECT parent_schedule_id, cancelled_at, cancelled_by FROM erp_storefront_publication_schedules").one() == (None, None, None)
         assert {"parent_schedule_id", "cancelled_by", "cancelled_at"}.issubset(
             {column["name"] for column in inspect(conn).get_columns("erp_storefront_publication_schedules")})
+    engine.dispose()
+
+
+def test_0205_upgrade_backfills_legacy_operation_keys_and_replays(tmp_path):
+    source = Path(__file__).resolve().parents[1] / "alembic/versions/20260911_0205_storefront_schedule_operation_key.py"
+    spec = importlib.util.spec_from_file_location("storefront_0205", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    engine = create_engine(f"sqlite:///{tmp_path}/operation-key.db")
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE erp_storefront_publication_schedules "
+            "(id VARCHAR(36) PRIMARY KEY, status VARCHAR(24))")
+        conn.exec_driver_sql(
+            "INSERT INTO erp_storefront_publication_schedules VALUES "
+            "('legacy-row', 'scheduled')")
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+            module.upgrade()
+        assert conn.exec_driver_sql(
+            "SELECT operation_key FROM erp_storefront_publication_schedules").one() == (
+                "legacy:legacy-row",)
+        operation_column = next(column for column in inspect(conn).get_columns(
+            "erp_storefront_publication_schedules") if column["name"] == "operation_key")
+        assert operation_column["nullable"] is False
+        with pytest.raises(Exception):
+            conn.exec_driver_sql(
+                "INSERT INTO erp_storefront_publication_schedules "
+                "(id, status, operation_key) VALUES "
+                "('duplicate', 'scheduled', 'legacy:legacy-row')")
     engine.dispose()
 
 

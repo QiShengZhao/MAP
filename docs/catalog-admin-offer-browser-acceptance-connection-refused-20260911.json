@@ -1,0 +1,9 @@
+{
+  "base": "http://127.0.0.1:5898",
+  "command": "T11_OFFER_EVIDENCE=/private/tmp/map-t11-catalog-admin-offer/evidence.json node backend/tests/catalog_admin_offer_playwright.mjs",
+  "exit_code": 1,
+  "assertions": [],
+  "responses": [],
+  "failure": "page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:5898/store/account",
+  "scope": "Recorded before the dedicated isolated API and Shopfront harness were started. No route interception or synthetic success was used."
+}

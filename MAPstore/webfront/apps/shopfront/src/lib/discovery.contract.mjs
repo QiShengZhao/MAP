@@ -21,6 +21,8 @@ if (restoreDiscoveryCondition(withoutBudget, budget) !== `${withoutBudget} under
 }
 
 const pagesSource = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../pages/shop.tsx"), "utf8");
+const enSource = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../i18n/en.ts"), "utf8");
+const zhSource = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../i18n/zh-CN.ts"), "utf8");
 const searchPageSource = pagesSource.slice(pagesSource.indexOf("export function SearchPage()"), pagesSource.indexOf("export function AccountPage()"));
 const errorStateSource = pagesSource.slice(pagesSource.indexOf("function SearchErrorState"), pagesSource.indexOf("export function SearchPage()"));
 if (!searchPageSource.includes("<SearchErrorState") || !errorStateSource.includes('data-status="error"') || !errorStateSource.includes('role="alert"')) {
@@ -28,6 +30,37 @@ if (!searchPageSource.includes("<SearchErrorState") || !errorStateSource.include
 }
 if (searchPageSource.includes('<EmptyState title={t("common.loadError")}')) {
   throw new Error("SearchPage load errors must not use the empty-state component");
+}
+if (!searchPageSource.includes('data-search-region="results"') || !searchPageSource.includes('data-result-count={data?.total ?? 0}')) {
+  throw new Error("SearchPage must expose the real result region and zero result count separately");
+}
+if (!searchPageSource.includes('data-search-region="recommendations"') || !searchPageSource.includes('showEvidence={false}') || !searchPageSource.includes('query=""')) {
+  throw new Error("Recommendations must be visibly separate and must not reuse search evidence or tracking");
+}
+if (searchPageSource.includes('{ ...catalogParams(params), q: undefined')) {
+  throw new Error("Recommendations must not retain the search page filters");
+}
+if (!searchPageSource.includes('data-search-state="empty"') || !searchPageSource.includes('data-search-state="suggestions"')) {
+  throw new Error("Empty results and suggestions must remain distinguishable states");
+}
+for (const source of [searchPageSource, enSource, zhSource]) {
+  if (source.includes("MAP AI SHOPPING") || source.includes("That is the end of these live suggestions.")) {
+    throw new Error("Search recovery must not expose demo-style AI or suggestion-ending copy");
+  }
+}
+for (const marker of [
+  'search.scopeLabel',
+  'search.scopeDescription',
+  'search.recoveryActions',
+  'search.clearFilters',
+  'search.browseCategories',
+  'search.catalogBrowseSub',
+  'search.serverSuggestions',
+]) {
+  if (!searchPageSource.includes(marker) && !enSource.includes(marker)) throw new Error(`Search recovery copy/action missing: ${marker}`);
+}
+if (!searchPageSource.includes('onClick={clearSearchFilters}') || !searchPageSource.includes('to="/shop"') || !searchPageSource.includes('to="/shops"')) {
+  throw new Error("Search recovery must expose clear-filter, category, and merchant actions");
 }
 
 console.log("phase4B discovery contract: ok");

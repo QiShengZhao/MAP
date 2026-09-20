@@ -40,6 +40,8 @@ const ar: Record<string, string> = {
 
   "cart.mixedCurrency": "يرجى إتمام شراء السلة الحالية قبل إضافة منتجات بعملة أخرى.",
   "market.currency": "عملة المنتجات",
+  "market.attribute": "السمة",
+  "market.value": "القيمة",
   "market.merchants": "تصفح المتاجر",
   "market.merchantsHint": "اكتشف البائعين النشطين وتصفح منتجاتهم.",
   "compare.title": "مقارنة المنتجات",
@@ -53,6 +55,7 @@ const ar: Record<string, string> = {
   "market.removeSearch": "حذف البحث",
   "market.localOnly": "محفوظ على هذا الجهاز.",
   "market.destination": "اختر الوجهة",
+  "market.destinationUnavailable": "لا يتوفر شحن هذا المنتج إلى هذه الوجهة.",
   "market.deliveryHint": "اختر بلد التوصيل لتقدير الشحن.",
   "market.quoteError": "تعذر تأكيد تكلفة التوصيل.",
   "market.eta": "التوصيل المتوقع: {min}–{max} أيام عمل",
@@ -257,6 +260,11 @@ const ar: Record<string, string> = {
   "checkout.country": "الدولة",
   "checkout.city": "المدينة",
   "checkout.address": "العنوان",
+  "checkout.state": "الولاية",
+  "checkout.province": "المقاطعة",
+  "checkout.stateProvince": "الولاية / المقاطعة",
+  "checkout.postalCode": "الرمز البريدي",
+  "checkout.zipCode": "الرمز البريدي",
   "about.eyebrow": "قصتنا",
   "about.seoDesc": "MAP Shop — تسوق دولي بمعلومات واضحة.",
   "about.para1": "اكتشف المنتجات وقارن المواصفات والأسعار وخيارات التوصيل.",
@@ -344,6 +352,9 @@ const ar: Record<string, string> = {
   "emailPrefs.nonEnumeration": "يعرض هذا النموذج الاستجابة نفسها سواء كان العنوان مشتركًا سابقًا أم لا.",
   "emailPrefs.footerLink": "تفضيلات البريد الإلكتروني",
   "emailPrefs.privacyControl": "التحكم بالخصوصية",
+  "order.trackingUnavailable": "لم يتم توفير معلومات التتبع",
+  "order.exceptionReason": "سبب الاستثناء",
+  "order.eventTimeUnavailable": "لم يتم توفير الوقت",
 };
 
 export default ar;

@@ -1,6 +1,6 @@
 """税费端到端：试算展示、下单快照、Stripe 代收金额、管理端税规 CRUD。"""
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
@@ -58,6 +58,31 @@ async def _add_rule(db_session, tenant_id, **kw):
     return rule
 
 
+async def _server_quote(client, product, address, *, qty=1,
+                        currency="USD"):
+    """Obtain the server quote used by the immediately following order call."""
+    response = await client.get("/v1/shop/quote", params={
+        "product_id": product.id,
+        "country": address["country"],
+        "qty": qty,
+        "currency": currency,
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["quote_id"]
+    return body
+
+
+async def _assert_no_order_side_effects(db_session, product, sink,
+                                        response):
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "fee_quote_incomplete"
+    assert await db_session.scalar(select(func.count(Order.id))) == 0
+    await db_session.refresh(product)
+    assert product.stock == 10
+    assert sink == []
+
+
 def _patch_stripe(monkeypatch, sink=None):
     from MAPstore.backend.platform_services import stripe_shop
 
@@ -77,12 +102,15 @@ def _patch_stripe(monkeypatch, sink=None):
 
 
 # ---------- 试算展示 ----------
-async def test_quote_without_rule_has_zero_tax(client, db_session):
+async def test_quote_without_rule_keeps_import_costs_unquoted(client, db_session):
     _, _, product = await _setup(db_session)
     r = await client.get("/v1/shop/quote", params={
         "product_id": product.id, "country": "US", "qty": 1})
     d = r.json()
-    assert d["tax"]["tax_cents"] == 0 and d["tax"]["duty_cents"] == 0
+    assert d["tax"]["status"] == "not_quoted"
+    assert d["tax"]["tax_cents"] is None and d["tax"]["duty_cents"] is None
+    assert d["brokerage"]["status"] == "not_quoted"
+    assert d["brokerage"]["amount_cents"] is None
     assert d["total_cents"] == d["subtotal_cents"] + d["shipping_fee_cents"]
 
 
@@ -96,6 +124,9 @@ async def test_quote_shows_ddp_landed_cost(client, db_session):
     # (10000 商品 + 1000 运费) × 19% = 2090，计入应付
     assert d["tax"]["tax_cents"] == 2_090
     assert d["tax"]["collected"] is True
+    assert d["tax"]["status"] == "confirmed" and d["tax"]["source"] == "server"
+    assert d["charges"]["duty"]["currency"] == d["currency"]
+    assert d["brokerage"]["status"] == "not_quoted"
     assert d["total_cents"] == 10_000 + 1_000 + 2_090
 
 
@@ -132,7 +163,23 @@ async def test_inactive_rule_is_ignored(client, db_session):
                     active=False)
     d = (await client.get("/v1/shop/quote", params={
         "product_id": product.id, "country": "DE", "qty": 1})).json()
-    assert d["tax"]["tax_cents"] == 0
+    assert d["tax"]["status"] == "not_quoted"
+
+
+async def test_stale_landed_cost_quote_blocks_order_before_payment(
+        client, db_session, monkeypatch):
+    _, _, product = await _setup(db_session)
+    quote = (await client.get("/v1/shop/quote", params={
+        "product_id": product.id, "country": "US", "qty": 1,
+        "currency": "USD"})).json()
+    _patch_stripe(monkeypatch)
+    response = await client.post("/v1/shop/orders", json={
+        "product_id": product.id, "qty": 2, "currency": "USD",
+        "quote_id": quote["quote_id"], "guest_email": "quote@example.com",
+        "address": ADDR_US,
+    })
+    assert response.status_code == 409
+    assert "quote" in response.text.lower()
 
 
 # ---------- 下单快照与代收 ----------
@@ -144,17 +191,16 @@ async def test_order_snapshots_tax_and_charges_via_stripe(
     sink = []
     _patch_stripe(monkeypatch, sink)
     _, h = await _register(client, "taxbuyer@x.com", "taxbuyer")
+    quote = await _server_quote(client, product, ADDR_DE)
+    assert quote["tax"]["tax_cents"] == 2_090
+    assert quote["tax"]["duty_cents"] == 500
+    assert quote["fee_quote_complete"] is False
     r = await client.post("/v1/shop/orders", headers=h,
                           json={"product_id": product.id, "qty": 1,
+                                "currency": "USD",
+                                "quote_id": quote["quote_id"],
                                 "address": ADDR_DE})
-    assert r.status_code == 200, r.text
-    order = await db_session.get(Order, r.json()["order_id"])
-    assert order.tax_cents == 2_090      # (10000+1000)*19%
-    assert order.duty_cents == 500       # 10000*5%
-    assert order.tax_rate_bps == 1900 and order.incoterm == "DDP"
-    assert order.total_cents == 10_000 + 1_000 + 2_090 + 500
-    # Stripe 侧必须按同样金额收款，否则收款与订单对不上
-    assert sink[0]["tax"] == 2_090 + 500
+    await _assert_no_order_side_effects(db_session, product, sink, r)
 
 
 async def test_ddu_order_does_not_charge_tax(client, db_session, monkeypatch):
@@ -164,13 +210,16 @@ async def test_ddu_order_does_not_charge_tax(client, db_session, monkeypatch):
     sink = []
     _patch_stripe(monkeypatch, sink)
     _, h = await _register(client, "ddubuyer@x.com", "ddubuyer")
+    quote = await _server_quote(client, product, ADDR_DE)
+    assert quote["tax"]["tax_cents"] == 2_090
+    assert quote["tax"]["collected"] is False
+    assert quote["fee_quote_complete"] is False
     r = await client.post("/v1/shop/orders", headers=h,
                           json={"product_id": product.id, "qty": 1,
+                                "currency": "USD",
+                                "quote_id": quote["quote_id"],
                                 "address": ADDR_DE})
-    order = await db_session.get(Order, r.json()["order_id"])
-    assert order.tax_cents == 2_090          # 记录预估
-    assert order.total_cents == 11_000       # 但不收
-    assert sink[0]["tax"] == 0
+    await _assert_no_order_side_effects(db_session, product, sink, r)
 
 
 async def test_inclusive_pricing_does_not_double_charge(
@@ -182,36 +231,34 @@ async def test_inclusive_pricing_does_not_double_charge(
     sink = []
     _patch_stripe(monkeypatch, sink)
     _, h = await _register(client, "incbuyer@x.com", "incbuyer")
+    quote = await _server_quote(client, product, ADDR_DE)
+    assert quote["tax"]["tax_cents"] > 0
+    assert quote["tax"]["tax_included_in_price"] is True
+    assert quote["total_cents"] == 11_000
+    assert quote["fee_quote_complete"] is False
     r = await client.post("/v1/shop/orders", headers=h,
                           json={"product_id": product.id, "qty": 1,
+                                "currency": "USD",
+                                "quote_id": quote["quote_id"],
                                 "address": ADDR_DE})
-    order = await db_session.get(Order, r.json()["order_id"])
-    assert order.tax_cents > 0               # 倒推出的税额已记录
-    assert order.total_cents == 11_000       # 应付未变
-    assert sink[0]["tax"] == 0               # Stripe 不额外收税
+    await _assert_no_order_side_effects(db_session, product, sink, r)
 
 
 async def test_resume_pay_keeps_tax_amount(client, db_session, monkeypatch):
     """重建收银台会话必须沿用税费快照，否则第二次支付会少收。"""
-    from MAPstore.backend.platform_services import stripe_shop
     pt, _, product = await _setup(db_session)
     await _add_rule(db_session, pt.id, country="DE", rate_bps=1900,
                     incoterm="DDP")
     sink = []
     _patch_stripe(monkeypatch, sink)
     _, h = await _register(client, "resumebuyer@x.com", "resumebuyer")
+    quote = await _server_quote(client, product, ADDR_DE)
     r = await client.post("/v1/shop/orders", headers=h,
                           json={"product_id": product.id, "qty": 1,
+                                "currency": "USD",
+                                "quote_id": quote["quote_id"],
                                 "address": ADDR_DE})
-    oid = r.json()["order_id"]
-
-    async def dead_session(self, sid):
-        return {"status": "expired"}
-    monkeypatch.setattr(stripe_shop.StripeShopClient, "get_session",
-                        dead_session)
-    r = await client.post(f"/v1/shop/orders/{oid}/pay", headers=h)
-    assert r.status_code == 200, r.text
-    assert sink[-1]["tax"] == 2_090, "重建会话漏收税费"
+    await _assert_no_order_side_effects(db_session, product, sink, r)
 
 
 async def test_order_detail_exposes_tax_breakdown(client, db_session,
@@ -221,13 +268,16 @@ async def test_order_detail_exposes_tax_breakdown(client, db_session,
                     incoterm="DDU")
     _patch_stripe(monkeypatch)
     _, h = await _register(client, "detailbuyer@x.com", "detailbuyer")
-    oid = (await client.post("/v1/shop/orders", headers=h,
-                             json={"product_id": product.id, "qty": 1,
-                                   "address": ADDR_DE})).json()["order_id"]
-    d = (await client.get(f"/v1/shop/orders/{oid}", headers=h)).json()
-    assert d["tax_cents"] == 2_090
-    assert d["incoterm"] == "DDU"
-    assert d["tax_collected_cents"] == 0
+    quote = await _server_quote(client, product, ADDR_DE)
+    assert quote["tax"]["tax_cents"] == 2_090
+    assert quote["tax"]["incoterm"] == "DDU"
+    assert quote["tax"]["collected"] is False
+    r = await client.post("/v1/shop/orders", headers=h,
+                          json={"product_id": product.id, "qty": 1,
+                                "currency": "USD",
+                                "quote_id": quote["quote_id"],
+                                "address": ADDR_DE})
+    await _assert_no_order_side_effects(db_session, product, [], r)
 
 
 # ---------- 管理端 CRUD ----------

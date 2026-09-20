@@ -57,7 +57,7 @@ def _validate_channel_body(body: dict) -> str:
 
 
 _SHIPPING_ZONE_INT_FIELDS = (
-    "base_fee_cents", "addl_item_fee_cents", "per_kg_fee_cents",
+    "base_fee_cents", "addl_item_fee_cents", "brokerage_fee_cents", "per_kg_fee_cents",
     "free_weight_g", "free_shipping_threshold_cents",
     "free_shipping_max_weight_g", "handling_business_days",
     "transit_min_business_days", "transit_max_business_days",
@@ -68,6 +68,7 @@ def _shipping_zone_values(body: dict) -> dict:
     """Normalize and validate the admin shipping-zone write contract."""
     values = {k: body[k] for k in (
         "name", "countries", "base_fee_cents", "addl_item_fee_cents",
+        "brokerage_fee_cents",
         "per_kg_fee_cents", "free_weight_g", "free_shipping_threshold_cents",
         "free_shipping_max_weight_g", "handling_business_days",
         "transit_min_business_days", "transit_max_business_days",
@@ -99,6 +100,11 @@ def _shipping_zone_values(body: dict) -> dict:
         if key not in values:
             continue
         value = values[key]
+        # Nullable is intentional: it retracts a prior brokerage rule and
+        # makes the destination not-quoted again.  Other numeric zone inputs
+        # remain non-null and non-negative.
+        if key == "brokerage_fee_cents" and value is None:
+            continue
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise HTTPException(422, f"{key} must be a non-negative integer")
     minimum = values.get("transit_min_business_days")
@@ -116,6 +122,9 @@ def _shipping_zone_public(row) -> dict:
         "id": row.id, "name": row.name, "countries": row.countries or [],
         "base_fee_cents": int(row.base_fee_cents or 0),
         "addl_item_fee_cents": int(row.addl_item_fee_cents or 0),
+        "brokerage_fee_cents": (
+            int(row.brokerage_fee_cents)
+            if row.brokerage_fee_cents is not None else None),
         "per_kg_fee_cents": int(getattr(row, "per_kg_fee_cents", 0) or 0),
         "free_weight_g": int(getattr(row, "free_weight_g", 0) or 0),
         "free_shipping_threshold_cents": int(getattr(row, "free_shipping_threshold_cents", 0) or 0),
@@ -369,8 +378,13 @@ def _return_admin(row, order=None, buyer_email: str = "") -> dict:
     resolve by return id rather than by the platform-operated shop tenant.  The
     Order service remains the sole owner of both the RMA and its order rows.
     """
+    decided_at = (
+        row.approved_at if row.status == "approved"
+        else (row.updated_at or row.created_at)
+    ) if row.status in {"approved", "rejected"} else None
     return {
-        "id": row.id, "rma_no": row.rma_no, "order_id": row.order_id,
+        "id": row.id, "tenant_id": row.tenant_id, "rma_no": row.rma_no,
+        "order_id": row.order_id,
         "order_no": getattr(order, "order_no", "") or "",
         "buyer_email": buyer_email or getattr(order, "guest_email", "") or "",
         "status": row.status, "reason": row.reason, "items": row.items or [],
@@ -381,6 +395,14 @@ def _return_admin(row, order=None, buyer_email: str = "") -> dict:
         "created_at": row.created_at.isoformat(),
         "received_at": row.received_at.isoformat() if row.received_at else None,
         "refunded_at": row.refunded_at.isoformat() if row.refunded_at else None,
+        "reviewed_by": row.reviewed_by or "",
+        "approved_at": row.approved_at.isoformat() if row.approved_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "audit": {
+            "decision": row.status if row.status in {"approved", "rejected"} else "",
+            "actor_id": row.reviewed_by or "",
+            "decided_at": decided_at.isoformat() if decided_at else None,
+        },
     }
 
 
@@ -665,10 +687,19 @@ async def order_admin_dispatch(path: str, request: Request,
             return await create_shipment(req, tenant_id=owner_tenant_id, db=db)
 
     if parts[:1] == ["refund-requests"]:
-        from MAPstore.services.shop_order.erp_internal_api import list_refund_requests
+        from MAPstore.services.shop_order.erp_internal_api import _refund_snapshot
         if len(parts) == 1:
-            return await list_refund_requests(tenant_id=tid,
-                status=request.query_params.get("status", ""), limit=200, db=db)
+            stmt = select(RefundRequest, Order.order_no).join(
+                Order, Order.id == RefundRequest.order_id)
+            status = request.query_params.get("status", "")
+            if status:
+                stmt = stmt.where(RefundRequest.status == status)
+            rows = (await db.execute(stmt.order_by(
+                RefundRequest.created_at.desc()).limit(200))).all()
+            return {"refund_requests": [
+                _refund_snapshot(row, order_no=order_no)
+                for row, order_no in rows
+            ]}
         if len(parts) == 3 and parts[2] in {"approve", "reject"} and method == "POST":
             rr = await db.scalar(select(RefundRequest).join(
                 Order, Order.id == RefundRequest.order_id).where(
@@ -679,25 +710,38 @@ async def order_admin_dispatch(path: str, request: Request,
                 raise HTTPException(409, f"request already {rr.status}")
             order = await db.get(Order, rr.order_id)
             approved = parts[2] == "approve"
+            decision_reason = str(
+                body.get("reason") or body.get("note") or ""
+            ).strip()
             if approved:
                 # Reuse the same Order-owned money workflow that powers ERP.
                 # The helper re-locks the row; releasing this first read avoids
                 # a false assurance from a legacy local-only approval path.
                 owner_tenant_id = order.seller_tenant_id or order.tenant_id
-                return await approve_refund_request(
-                    parts[1], RefundApprovalIn(actor_id=request.headers.get(
-                        "x-platform-admin-id", "platform-admin")),
+                result = await approve_refund_request(
+                    parts[1], RefundApprovalIn(
+                        actor_id=request.headers.get(
+                            "x-platform-admin-id", "platform-admin"),
+                        decision_reason=decision_reason,
+                        operation_key=f"platform:refund:{parts[1]}:approved"),
                     owner_tenant_id, db=db)
             else:
+                if not decision_reason:
+                    raise HTTPException(422, "decision_reason must not be blank")
                 rr.status = "rejected"
+                rr.decision_reason = decision_reason
+                rr.decision_operation_key = f"platform:refund:{parts[1]}:rejected"
             rr.reviewed_by = request.headers.get(
                 "x-platform-admin-id", "platform-admin")
             rr.reviewed_at = datetime.utcnow()
             await db.commit()
             from MAPstore.backend.platform_services.shop_mail import notify_refund_result
             await notify_refund_result(db, order, approved)
-            return {"ok": True, "status": rr.status,
-                    "refund_id": rr.refund_id or ""}
+            return {**_refund_snapshot(rr, order_no=order.order_no),
+                    "ok": True,
+                    "refund_id": (result.get("refund_id") if approved else
+                                  rr.refund_id or ""),
+                    "decision_reason": decision_reason}
 
     if parts[:1] == ["returns"]:
         # A platform admin is global; tenant_id here is only the caller's
@@ -719,6 +763,7 @@ async def order_admin_dispatch(path: str, request: Request,
         if len(parts) == 3 and parts[2] in {"approve", "reject", "receive", "refund"}:
             row = await db.get(ReturnRequest, parts[1])
             if not row: raise HTTPException(404, "return not found")
+            order = await db.get(Order, row.order_id)
             action = parts[2]
             target = {"approve": "approved", "reject": "rejected",
                       "receive": "received", "refund": "refunded"}[action]
@@ -789,8 +834,11 @@ async def order_admin_dispatch(path: str, request: Request,
                 row.refund_id = refund.get("id", "")
                 row.refunded_at = datetime.utcnow()
             row.status = target
+            row.reviewed_by = request.headers.get(
+                "x-platform-admin-id", "platform-admin")
+            row.updated_at = datetime.utcnow()
             await db.commit()
-            return _return_admin(row)
+            return _return_admin(row, order=order)
 
     if parts[:1] == ["coupons"]:
         if len(parts) == 1 and method == "GET":

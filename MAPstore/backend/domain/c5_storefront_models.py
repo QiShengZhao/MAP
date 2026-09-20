@@ -74,6 +74,7 @@ class ErpStorefrontPublicationSchedule(Base):
     """A conditional future pointer switch to one immutable release."""
     __tablename__ = "erp_storefront_publication_schedules"
     __table_args__ = (
+        UniqueConstraint("operation_key", name="uq_erp_storefront_schedule_operation_key"),
         Index("ix_erp_storefront_schedule_due", "status", "publish_at"),
         Index("ix_erp_storefront_schedule_tenant_page", "tenant_id", "page_id"),
     )
@@ -83,6 +84,11 @@ class ErpStorefrontPublicationSchedule(Base):
     release_revision: Mapped[int] = mapped_column(Integer)
     expected_published_revision: Mapped[int] = mapped_column(Integer, default=0)
     publish_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    # New service-created rows provide a canonical hash. The legacy fallback
+    # keeps direct historical imports insertable while migration backfills old
+    # rows without guessing their semantic identity.
+    operation_key: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=lambda: "legacy:" + uid())
     status: Mapped[str] = mapped_column(String(24), default="scheduled", index=True)
     created_by: Mapped[str] = mapped_column(String(36), default="")
     executed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

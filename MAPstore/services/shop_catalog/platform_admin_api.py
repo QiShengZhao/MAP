@@ -13,6 +13,11 @@ from MAPstore.backend.domain.catalog_models import (FxRate, OpsAutomationRun,
     PlatformContent, Product, ProductVariant, ShopCategory, ProductReview,
     ShopBlogPost, ShopNewsletterSubscriber, ShopReferral, ShopImage,
     ProductZonePrice, PurchaseOrder, PurchaseOrderLine)
+from MAPstore.backend.domain.content_product_models import ShopBlogProductLink
+from MAPstore.services.shop_catalog.content_products_api import (
+    _public_links, _reference_public)
+from MAPstore.services.shop_catalog.content_governance_api import (
+    next_platform_content_status)
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
 from app.infra.service_client import order_client
@@ -218,10 +223,34 @@ def _category_public(row) -> dict:
 
 def _review_public(row) -> dict:
     return {"id": row.id, "product_id": row.product_id,
+            "tenant_id": row.tenant_id,
             "rating": row.rating, "title": row.title, "body": row.body,
             "display_name": row.display_name or "Anonymous",
             "status": row.status, "reply": row.reply,
-            "photos": row.photos or [], "created_at": row.created_at.isoformat()}
+            "photos": row.photos or [], "created_at": row.created_at.isoformat(),
+            "reviewed_by": row.reviewed_by or "",
+            "reviewed_at": (row.updated_at.isoformat()
+                            if row.status != "pending" and row.updated_at else None)}
+
+
+async def _review_snapshot(row) -> dict:
+    """Add a fail-closed purchase fact from Order's verified RPC response."""
+    snapshot = _review_public(row)
+    snapshot["verified_purchase"] = False
+    snapshot["verification_state"] = "unverified"
+    try:
+        purchase = await order_client.review_item(row.order_item_id, row.user_id)
+    except Exception:
+        # A missing Order response is not evidence of a purchase.
+        snapshot["verification_state"] = "unavailable"
+        return snapshot
+    if (purchase and purchase.get("verified_purchase")
+            and purchase.get("order_id") == row.order_id
+            and purchase.get("product_id") == row.product_id
+            and purchase.get("seller_tenant_id") == row.tenant_id):
+        snapshot["verified_purchase"] = True
+        snapshot["verification_state"] = "verified"
+    return snapshot
 
 
 @router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"],
@@ -433,6 +462,69 @@ async def catalog_admin_dispatch(path: str, request: Request,
                         setattr(row, key, value)
                 await db.commit()
                 return public(row)
+
+    if parts[:1] == ["content-governance"]:
+        async def governance(row: ShopBlogPost) -> dict:
+            links = list((await db.scalars(select(ShopBlogProductLink).where(
+                ShopBlogProductLink.tenant_id == row.tenant_id,
+                ShopBlogProductLink.post_id == row.id).order_by(
+                    ShopBlogProductLink.created_at, ShopBlogProductLink.id))).all())
+            return {**_blog_public(row), "tenant_id": row.tenant_id,
+                    "source": {"model": "ShopBlogPost",
+                               "content_type": "journal_article",
+                               "owner_tenant_id": row.tenant_id,
+                               "author": row.author or "",
+                               "created_at": row.created_at.isoformat(),
+                               "updated_at": row.updated_at.isoformat()},
+                    "link_refs": [_reference_public(link) for link in links],
+                    "links": await _public_links(db, links, lang="en",
+                                                  country=None, zone_id=None)}
+
+        if len(parts) == 1 and method == "GET":
+            page = min(max(int(request.query_params.get("page", 1)), 1), 100000)
+            page_size = min(max(int(request.query_params.get("page_size", 20)), 1), 100)
+            status = request.query_params.get("status", "")
+            tenant = request.query_params.get("tenant_id", "")
+            stmt = select(ShopBlogPost)
+            count_stmt = select(func.count()).select_from(ShopBlogPost)
+            if status:
+                if status not in {"draft", "submitted", "published", "rejected", "withdrawn"}:
+                    raise HTTPException(422, "invalid content status")
+                stmt = stmt.where(ShopBlogPost.status == status)
+                count_stmt = count_stmt.where(ShopBlogPost.status == status)
+            if tenant:
+                stmt = stmt.where(ShopBlogPost.tenant_id == tenant)
+                count_stmt = count_stmt.where(ShopBlogPost.tenant_id == tenant)
+            total = int(await db.scalar(count_stmt) or 0)
+            offset = (page - 1) * page_size
+            rows = (await db.scalars(stmt.order_by(
+                ShopBlogPost.updated_at.desc(), ShopBlogPost.id.desc()).offset(offset).limit(page_size))).all()
+            return {"items": [await governance(row) for row in rows],
+                    "page": page, "page_size": page_size, "total": total,
+                    "has_more": offset + len(rows) < total}
+        if len(parts) == 2 and method == "GET":
+            row = await db.scalar(select(ShopBlogPost).where(
+                ShopBlogPost.id == parts[1]))
+            if not row:
+                raise HTTPException(404, "content not found")
+            return await governance(row)
+        if len(parts) == 3 and method == "POST":
+            row = await db.scalar(select(ShopBlogPost).where(
+                ShopBlogPost.id == parts[1]).with_for_update())
+            if not row:
+                raise HTTPException(404, "content not found")
+            action = parts[2]
+            reason = str(body.get("reason") or "").strip()
+            if not reason:
+                raise HTTPException(422, "content decision reason is required")
+            before = row.status
+            row.status = next_platform_content_status(row.status, action)
+            target = row.status
+            if target == "published":
+                row.published_at = datetime.utcnow()
+            await db.commit()
+            return {**(await governance(row)), "decision_reason": reason,
+                    "previous_status": before}
 
     if parts[:1] == ["products"]:
         if (len(parts) == 3 and parts[2] == "zone-prices"
@@ -718,23 +810,64 @@ async def catalog_admin_dispatch(path: str, request: Request,
             return _category_public(row)
 
     if parts[:1] == ["reviews"]:
-        if method == "GET":
+        if len(parts) == 1 and method == "GET":
+            status = request.query_params.get("status") or ""
+            if status and status not in {"pending", "published", "rejected"}:
+                raise HTTPException(422, "unsupported review status")
+            try:
+                page = int(request.query_params.get("page", "1"))
+                page_size = int(request.query_params.get("page_size", "20"))
+            except ValueError as exc:
+                raise HTTPException(422, "page and page_size must be integers") from exc
+            if page < 1 or page_size < 1 or page_size > 100:
+                raise HTTPException(422, "page must be >= 1 and page_size must be 1..100")
             stmt = select(ProductReview)
-            status = request.query_params.get("status")
-            if status: stmt = stmt.where(ProductReview.status == status)
-            rows = (await db.scalars(stmt.order_by(ProductReview.created_at.desc()).limit(200))).all()
-            return {"reviews": [_review_public(r) for r in rows]}
-        if len(parts) in {2, 3} and (len(parts) == 2 or parts[2] == "moderate"):
+            count_stmt = select(func.count()).select_from(ProductReview)
+            if status:
+                stmt = stmt.where(ProductReview.status == status)
+                count_stmt = count_stmt.where(ProductReview.status == status)
+            total = int(await db.scalar(count_stmt) or 0)
+            offset = (page - 1) * page_size
+            rows = (await db.scalars(stmt.order_by(
+                ProductReview.created_at.desc(), ProductReview.id.desc()
+            ).offset(offset).limit(page_size))).all()
+            return {"reviews": [await _review_snapshot(r) for r in rows],
+                    "page": page, "page_size": page_size, "total": total,
+                    "has_more": offset + len(rows) < total}
+        if len(parts) == 2 and method == "GET":
             row = await db.scalar(select(ProductReview).where(
                 ProductReview.id == parts[1]))
-            if not row: raise HTTPException(404, "review not found")
-            if method == "DELETE": await db.delete(row)
-            else:
-                row.status = body.get("status", body.get("action", row.status))
-                row.reply = body.get("reply", row.reply)
+            if not row:
+                raise HTTPException(404, "review not found")
+            return await _review_snapshot(row)
+        if len(parts) == 2 and method == "DELETE":
+            row = await db.scalar(select(ProductReview).where(
+                ProductReview.id == parts[1]))
+            if not row:
+                raise HTTPException(404, "review not found")
+            await db.delete(row)
             await db.commit()
-            return {"ok": True, "id": row.id, "status": row.status,
-                    "reply": row.reply}
+            return {"ok": True, "id": row.id}
+        if len(parts) == 3 and parts[2] == "moderate" and method == "POST":
+            row = await db.scalar(select(ProductReview).where(
+                ProductReview.id == parts[1]))
+            if not row:
+                raise HTTPException(404, "review not found")
+            target = str(body.get("status") or body.get("action") or "").strip()
+            if target not in {"published", "rejected"}:
+                raise HTTPException(422, "review status must be published or rejected")
+            reason = str(body.get("reason") or "").strip()
+            if not reason:
+                raise HTTPException(422, "review decision reason is required")
+            if row.status != "pending":
+                raise HTTPException(409, "review has already been moderated")
+            row.status = target
+            row.reviewed_by = request.headers.get(
+                "x-platform-admin-id", "platform-admin")
+            row.updated_at = datetime.utcnow()
+            await db.commit()
+            return {**(await _review_snapshot(row)), "ok": True,
+                    "decision_reason": reason}
 
     if parts[:2] == ["shop", "blog"]:
         if len(parts) == 2 and method == "GET":

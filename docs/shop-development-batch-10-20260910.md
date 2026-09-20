@@ -63,3 +63,11 @@ window.BroadcastChannel 来源修复后统一前端回归退出 0，15/15 组通
 ## 商家归属断言修正后的结果
 
 用户确认后，脚本使用 afterRedirectA.tenant_id 作为已认证商家归属依据；真实服务重新启动并签发新凭据。Playwright 前 12 项通过，退出 1，失败在过期 proof 用例。诊断确认过期 proof 与先前有效 proof 的 order_id、幂等键均相同，因此“该键无行”的断言与前置成功提交冲突。拟将过期检查前移至有效 proof 首次提交之前，保持无行及计数不变断言，待用户确认后修正。未宣称过期边界通过，后续撤回和 ERP 页面验收仍未完成。
+
+## 本轮最终本地验收（替代上文阶段性失败状态）
+
+过期 proof 在任何有效 proof 提交前执行，先确认键无记录，保留 204、无行、漏斗计数不变断言。ERP 展示检查的第二处错误 tenant_id 来源同样改为已认证漏斗返回值。
+
+完整真实隔离服务 Playwright 退出 0，16/16 项通过。证据 `/tmp/map-merchant-checkout-acceptance/evidence.json`，日志 `/tmp/map-merchant-checkout-final.log`。截图 `/tmp/map-merchant-checkout-acceptance/merchant-a-checkout-stages.png` 已查看，ERP 为桌面网页版，支付已确认保持 0。该结果包含实际买家开始结账、服务层 proof 安全边界与商家 ERP 展示；不包含真实 provider 下单/托管支付/回调，不能宣称整个交易或 T15 完成。
+
+统一前端 runner 已补齐五个分析及结账契约，实际 `npm run verify:shop-development` 20/20 组通过，退出 0。源码契约及构建证据与上述真实服务证据分别记录，未相互替代。本轮无新增提交、推送或部署。

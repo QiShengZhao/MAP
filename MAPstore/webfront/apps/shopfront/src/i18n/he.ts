@@ -40,6 +40,8 @@ const he: Record<string, string> = {
 
   "cart.mixedCurrency": "יש להשלים את הרכישה הנוכחית לפני הוספת מוצרים במטבע אחר.",
   "market.currency": "מטבע המוצרים",
+  "market.attribute": "מאפיין",
+  "market.value": "ערך",
   "market.merchants": "גלו חנויות",
   "market.merchantsHint": "גלו מוכרים פעילים ועיינו במוצרים שלהם.",
   "compare.title": "השוואת מוצרים",

@@ -20,12 +20,14 @@ export function useShippingQuote({
   shop,
   lines,
   revision,
+  currency,
   enabled = true,
 }: {
   country: string;
   shop?: string;
   lines: ShippingQuoteLine[];
   revision?: string | number;
+  currency?: string;
   enabled?: boolean;
 }) {
   const [destination, merchant, items, quoteRevision] = shippingQuoteIdentity({ country, shop, lines, revision });
@@ -33,7 +35,7 @@ export function useShippingQuote({
     queryKey: ["shipping-quote", destination, merchant, items, quoteRevision],
     queryFn: ({ signal }) => resolveShippingQuote(
       signal,
-      () => shopApi.getShippingQuote(destination, items, merchant || undefined, signal),
+      () => shopApi.getShippingQuote(destination, items, merchant || undefined, signal, currency),
     ),
     enabled: Boolean(enabled && destination && items),
     retry: false,

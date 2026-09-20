@@ -33,7 +33,8 @@ import httpx
 from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      UploadFile)
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, ValidationError,
+                      field_validator, model_validator)
 from sqlalchemy import String, and_, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from MAPstore.services.product_edit_version import edit_version
@@ -5358,11 +5359,15 @@ async def analytics_overview(days: int = Query(7, ge=3, le=90),
 
 @router.get("/analytics/merchant-funnel")
 async def merchant_funnel(days: int = Query(7, ge=1, le=90),
+                          market: str = Query("", max_length=2),
+                          since: str = Query("", max_length=64),
+                          until: str = Query("", max_length=64),
                           auth: AuthContext = Depends(get_auth),
                           db=Depends(get_db_erp)):
     """Merchant-scoped storefront funnel backed by Order-owned facts only."""
     return await erp_order_client.merchant_funnel(
-        auth.tenant_id, days=days, db=db)
+        auth.tenant_id, days=days, market=market, since=since, until=until,
+        db=db)
 
 
 # ============================================================
@@ -5773,6 +5778,56 @@ class ShopOrderRefundIn(BaseModel):
     amount_cents: int | None = Field(None, ge=1)
 
 
+class ShopAfterSalesDecisionIn(BaseModel):
+    # Identity is issued by the authenticated ERP request and signed by the
+    # Order client. Browser JSON cannot supply or override actor/tenant data.
+    model_config = ConfigDict(extra="forbid")
+    decision_reason: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("decision_reason")
+    @classmethod
+    def validate_decision_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("decision_reason must not be blank")
+        return value
+
+
+class ShopReturnDecisionIn(ShopAfterSalesDecisionIn):
+    return_address: dict = Field(default_factory=dict)
+    note: str = Field(default="", max_length=2000)
+
+
+def _shop_decision_operation_key(kind: str, request_id: str, action: str) -> str:
+    return f"erp:{kind}:{request_id}:{action}"
+
+
+async def _erp_audit_for_operation(db, *, tenant_id: str, action: str,
+                                   entity_id: str, operation_key: str):
+    rows = (await db.scalars(select(ErpAuditEvent).where(
+        ErpAuditEvent.tenant_id == tenant_id,
+        ErpAuditEvent.action == action,
+        ErpAuditEvent.entity_id == entity_id).limit(50))).all()
+    return next((row for row in rows
+                 if (row.metadata_json or {}).get("operation_key") == operation_key),
+                None)
+
+
+async def _commit_shop_after_sales_audit(
+        db, auth: AuthContext, *, action: str, entity_id: str,
+        before: dict, after: dict, metadata: dict) -> None:
+    """Commit only the narrow ERP audit fact, with a retryable failure edge."""
+    try:
+        record_audit(db, auth, action=action, entity_type="refund_request"
+                     if "refund" in action else "return_request",
+                     entity_id=entity_id, before=before, after=after,
+                     metadata=metadata)
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        await db.rollback()
+        raise HTTPException(503, "ERP audit persistence failed") from exc
+
+
 @router.post("/shop/orders/{order_id}/refund")
 async def refund_shop_order(order_id: str, req: ShopOrderRefundIn | None = None,
                             auth: AuthContext = Depends(_erp_operator)):
@@ -5798,7 +5853,14 @@ def _shop_refund_public(rr: dict, order: dict, buyer) -> dict:
             "partial": bool(rr.get("amount_cents", 0)
                              and rr["amount_cents"] < order.get("total_cents", 0)),
             "refund_id": rr.get("refund_id", ""),
+            "reviewed_by": rr.get("reviewed_by", ""),
             "reviewed_at": rr.get("reviewed_at"),
+            "updated_at": rr.get("updated_at"),
+            "audit": rr.get("audit", {
+                "decision": rr.get("status", "") if rr.get("reviewed_at") else "",
+                "actor_id": rr.get("reviewed_by", ""),
+                "decided_at": rr.get("reviewed_at"),
+            }),
             "created_at": rr.get("created_at")}
 
 
@@ -5830,6 +5892,7 @@ async def list_shop_refund_requests(status: str = "",
 
 @router.post("/shop/refund-requests/{request_id}/approve")
 async def approve_shop_refund(request_id: str,
+                              body: ShopAfterSalesDecisionIn,
                               auth: AuthContext = Depends(_erp_admin)):
     async with session_for(ERP) as db:
         rr = await _shop_refund_for_tenant(db, auth.tenant_id, request_id)
@@ -5838,19 +5901,196 @@ async def approve_shop_refund(request_id: str,
         # Order owns the payment provider and validates terminal refund
         # success before it marks the request approved.  ERP must never turn
         # an operator click into a local-only "approved" status.
-        return await erp_order_client.approve_refund(
-            request_id, auth.tenant_id, actor_id=auth.user_id, db=db)
+        operation_key = _shop_decision_operation_key(
+            "refund", request_id, "approved")
+        result = await erp_order_client.approve_refund(
+            request_id, auth.tenant_id, actor_id=auth.user_id,
+            decision_reason=body.decision_reason,
+            operation_key=operation_key, db=db)
+        audit_action = "shop_refund.approved"
+        existing_audit = await _erp_audit_for_operation(
+            db, tenant_id=auth.tenant_id, action=audit_action,
+            entity_id=request_id, operation_key=operation_key)
+        if existing_audit and (
+                (existing_audit.after_json or {}).get("decision_reason") !=
+                body.decision_reason):
+            raise HTTPException(409, "operation key has a different decision reason")
+        if not existing_audit:
+            await _commit_shop_after_sales_audit(
+                db, auth, action=audit_action, entity_id=request_id,
+                before={"status": rr.get("status"),
+                        "reason": rr.get("reason", "")},
+                after={"status": result.get("status"),
+                       "refund_id": result.get("refund_id", ""),
+                       "reviewed_by": auth.user_id,
+                       "reviewed_at": result.get("reviewed_at", ""),
+                       "decision_reason": body.decision_reason},
+                metadata={"order_id": rr.get("order_id", ""),
+                          "request_reason": rr.get("reason", ""),
+                          "decision_reason": body.decision_reason,
+                          "operation_key": operation_key})
+        return result
 
 
 @router.post("/shop/refund-requests/{request_id}/reject")
 async def reject_shop_refund(request_id: str,
+                             body: ShopAfterSalesDecisionIn,
                              auth: AuthContext = Depends(_erp_admin)):
     async with session_for(ERP) as db:
         rr = await _shop_refund_for_tenant(db, auth.tenant_id, request_id)
         if not rr:
             raise HTTPException(404, "refund request not found")
-        return await erp_order_client.decide_refund(
-            request_id, auth.tenant_id, "rejected", actor_id=auth.user_id, db=db)
+        operation_key = _shop_decision_operation_key(
+            "refund", request_id, "rejected")
+        result = await erp_order_client.decide_refund(
+            request_id, auth.tenant_id, "rejected", actor_id=auth.user_id,
+            decision_reason=body.decision_reason,
+            operation_key=operation_key, db=db)
+        audit_action = "shop_refund.rejected"
+        existing_audit = await _erp_audit_for_operation(
+            db, tenant_id=auth.tenant_id, action=audit_action,
+            entity_id=request_id, operation_key=operation_key)
+        if existing_audit and (
+                (existing_audit.after_json or {}).get("decision_reason") !=
+                body.decision_reason):
+            raise HTTPException(409, "operation key has a different decision reason")
+        if not existing_audit:
+            await _commit_shop_after_sales_audit(
+                db, auth, action=audit_action, entity_id=request_id,
+                before={"status": rr.get("status"),
+                        "reason": rr.get("reason", "")},
+                after={"status": result.get("status"),
+                       "reviewed_by": auth.user_id,
+                       "reviewed_at": result.get("reviewed_at", ""),
+                       "decision_reason": body.decision_reason},
+                metadata={"order_id": rr.get("order_id", ""),
+                          "request_reason": rr.get("reason", ""),
+                          "decision_reason": body.decision_reason,
+                          "operation_key": operation_key})
+        return result
+
+
+def _shop_return_public(row: dict, order: dict, buyer) -> dict:
+    return {
+        **row,
+        "order_no": order.get("order_no", row.get("order_no", "")),
+        "buyer_email": (getattr(buyer, "email", "") if buyer else "")
+                       or order.get("guest_email", ""),
+        "order_status": order.get("status", ""),
+        "currency": order.get("currency", "USD"),
+    }
+
+
+async def _shop_return_for_tenant(db, tid: str, request_id: str):
+    try:
+        return await erp_order_client.return_detail(request_id, tid, db=db)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return None
+        raise
+
+
+@router.get("/shop/return-requests")
+async def list_shop_return_requests(
+        status: str = "", page: int = Query(1, ge=1),
+        page_size: int = Query(50, ge=1, le=200),
+        auth: AuthContext = Depends(get_auth)):
+    async with session_for(ERP) as db:
+        result = await erp_order_client.return_requests(
+            auth.tenant_id, status=status, page=page, page_size=page_size, db=db)
+        output = []
+        for row in result.get("returns", []):
+            order = await erp_order_client.order_detail(
+                row["order_id"], auth.tenant_id, db=db)
+            buyer = ns(await platform_client.user_brief(
+                order.get("user_id", ""), db=db))
+            output.append(_shop_return_public(row, order, buyer))
+        return {**result, "returns": output}
+
+
+@router.post("/shop/return-requests/{request_id}/approve")
+async def approve_shop_return(
+        request_id: str, body: ShopReturnDecisionIn,
+        auth: AuthContext = Depends(_erp_admin)):
+    async with session_for(ERP) as db:
+        before = await _shop_return_for_tenant(db, auth.tenant_id, request_id)
+        if not before:
+            raise HTTPException(404, "return request not found")
+        operation_key = _shop_decision_operation_key(
+            "return", request_id, "approved")
+        result = await erp_order_client.decide_return(
+            request_id, auth.tenant_id, "approve", actor_id=auth.user_id,
+            return_address=body.return_address or before.get("return_address") or {},
+            note=body.note, decision_reason=body.decision_reason,
+            operation_key=operation_key, db=db)
+        audit_action = "shop_return.approved"
+        existing_audit = await _erp_audit_for_operation(
+            db, tenant_id=auth.tenant_id, action=audit_action,
+            entity_id=request_id, operation_key=operation_key)
+        if existing_audit and (
+                (existing_audit.after_json or {}).get("decision_reason") !=
+                body.decision_reason):
+            raise HTTPException(409, "operation key has a different decision reason")
+        if not existing_audit:
+            try:
+                record_audit(db, auth, action=audit_action,
+                             entity_type="return_request", entity_id=request_id,
+                             before={"status": before.get("status")},
+                             after={"status": result.get("status"),
+                                    "reason": result.get("reason", ""),
+                                    "note": result.get("note", ""),
+                                    "decision_reason": body.decision_reason,
+                                    "audit": result.get("audit")},
+                             metadata={"order_id": result.get("order_id", ""),
+                                       "decision_reason": body.decision_reason,
+                                       "operation_key": operation_key})
+                await db.commit()
+            except Exception as exc:  # noqa: BLE001
+                await db.rollback()
+                raise HTTPException(503, "ERP audit persistence failed") from exc
+        return result
+
+
+@router.post("/shop/return-requests/{request_id}/reject")
+async def reject_shop_return(
+        request_id: str, body: ShopAfterSalesDecisionIn,
+        auth: AuthContext = Depends(_erp_admin)):
+    async with session_for(ERP) as db:
+        before = await _shop_return_for_tenant(db, auth.tenant_id, request_id)
+        if not before:
+            raise HTTPException(404, "return request not found")
+        operation_key = _shop_decision_operation_key(
+            "return", request_id, "rejected")
+        result = await erp_order_client.decide_return(
+            request_id, auth.tenant_id, "reject", actor_id=auth.user_id,
+            decision_reason=body.decision_reason,
+            operation_key=operation_key, db=db)
+        audit_action = "shop_return.rejected"
+        existing_audit = await _erp_audit_for_operation(
+            db, tenant_id=auth.tenant_id, action=audit_action,
+            entity_id=request_id, operation_key=operation_key)
+        if existing_audit and (
+                (existing_audit.after_json or {}).get("decision_reason") !=
+                body.decision_reason):
+            raise HTTPException(409, "operation key has a different decision reason")
+        if not existing_audit:
+            try:
+                record_audit(db, auth, action=audit_action,
+                             entity_type="return_request", entity_id=request_id,
+                             before={"status": before.get("status")},
+                             after={"status": result.get("status"),
+                                    "reason": result.get("reason", ""),
+                                    "note": result.get("note", ""),
+                                    "decision_reason": body.decision_reason,
+                                    "audit": result.get("audit")},
+                             metadata={"order_id": result.get("order_id", ""),
+                                       "decision_reason": body.decision_reason,
+                                       "operation_key": operation_key})
+                await db.commit()
+            except Exception as exc:  # noqa: BLE001
+                await db.rollback()
+                raise HTTPException(503, "ERP audit persistence failed") from exc
+        return result
 
 
 class ShopCouponIn(BaseModel):

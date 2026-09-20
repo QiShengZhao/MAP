@@ -140,7 +140,8 @@ async def _replacement_snapshot(db, *, tenant_id: str,
 def _stock_rows(item: OrderItem, qty: int) -> list[dict]:
     components = list(getattr(item, "bundle_components", None) or [])
     if components:
-        return [{"product_id": str(row["product_id"]), "variant_id": "",
+        return [{"product_id": str(row["product_id"]),
+                 "variant_id": str(row.get("variant_id") or ""),
                  "qty": int(row["qty"]) * qty} for row in components]
     return [{"product_id": item.product_id,
              "variant_id": getattr(item, "variant_id", "") or "", "qty": qty}]

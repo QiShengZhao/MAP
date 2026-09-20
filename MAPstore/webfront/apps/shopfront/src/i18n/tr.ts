@@ -40,6 +40,8 @@ const tr: Record<string, string> = {
 
   "cart.mixedCurrency": "Başka bir para birimindeki ürünleri eklemeden önce mevcut sepeti ödeyin.",
   "market.currency": "Ürün para birimi",
+  "market.attribute": "Öznitelik",
+  "market.value": "Değer",
   "market.merchants": "Mağazaları keşfet",
   "market.merchantsHint": "Aktif satıcıları ve ürünlerini keşfedin.",
   "compare.title": "Ürünleri karşılaştır",

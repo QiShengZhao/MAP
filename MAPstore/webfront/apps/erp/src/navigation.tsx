@@ -73,6 +73,22 @@ export const ERP_WORKSPACE_TABS: Record<string, ErpWorkspaceTab[]> = {
       "permission": "platform.commerce",
       "platformOnly": true,
       "secondary": true
+    },
+    {
+      "key": "review-feedback",
+      "label": "评价审核",
+      "description": "审核买家评价并查看平台审计",
+      "permission": "platform.commerce",
+      "platformOnly": true,
+      "secondary": true
+    },
+    {
+      "key": "identity-links",
+      "label": "同款归并治理",
+      "description": "使用可审计证据维护平台主档与精确卖家 SKU 的同款关联",
+      "permission": "platform.commerce",
+      "platformOnly": true,
+      "secondary": true
     }
   ],
   "/sourcing": [
@@ -113,6 +129,14 @@ export const ERP_WORKSPACE_TABS: Record<string, ErpWorkspaceTab[]> = {
       "key": "platform",
       "label": "全平台订单 · 只读",
       "description": "跨商家订单汇总，不在此执行履约",
+      "permission": "platform.commerce",
+      "platformOnly": true,
+      "secondary": true
+    },
+    {
+      "key": "platform-after-sale",
+      "label": "平台售后审核",
+      "description": "跨商家真实退款与退货申请审核",
       "permission": "platform.commerce",
       "platformOnly": true,
       "secondary": true
@@ -214,9 +238,14 @@ export const ERP_WORKSPACE_TABS: Record<string, ErpWorkspaceTab[]> = {
       "secondary": true
     },
     {
+      "key": "merchant-articles",
+      "label": "商家文章",
+      "description": "创建文章、关联商品并提交平台审核"
+    },
+    {
       "key": "articles",
-      "label": "商城文章",
-      "description": "维护购物指南与公共资讯",
+      "label": "平台文章审核",
+      "description": "审核商家 journal 文章并追溯来源",
       "permission": "platform.commerce",
       "platformOnly": true,
       "secondary": true

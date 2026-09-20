@@ -9,6 +9,7 @@
 """
 import asyncio
 import json
+from uuid import uuid4
 from types import SimpleNamespace
 
 import pytest
@@ -22,16 +23,18 @@ from sqlalchemy import func, select
 from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain.models import SellerShop
 from MAPstore.backend.domain.commerce_order_models import (
+    Order,
     OrderItem,
     PaymentRefundReceipt,
     SellerLedgerEntry,
+    ShippingZone,
     TaxRule,
 )
 from MAPstore.backend.platform_services.shop_settlement import (COMMISSION,
                                                    COMMISSION_REFUND, REFUND,
                                                    SALE)
 
-from test_shop_round6 import (ADDR, _make_admin, _paid_order, _register,
+from test_shop_round6 import (ADDR, _make_admin, _patch_stripe, _register,
                               _setup_shop)
 
 pytestmark = pytest.mark.asyncio
@@ -96,6 +99,64 @@ async def _as_seller_shop(db_session, product, rate_bps=1000):
     db_session.add(shop)
     await db_session.commit()
     return shop
+
+
+async def _paid_order(client, db_session, monkeypatch, headers, product,
+                      qty=1, status="paid"):
+    """Build an Order-owned refund fixture without bypassing provider checks.
+
+    The public checkout path now correctly requires a complete T12 landed-cost
+    quote; its current brokerage contract intentionally rejects this legacy
+    fixture.  Refund safety starts after payment, so seed the authoritative
+    Order and line snapshot directly, while still exercising the strict T04
+    Stripe Checkout adapter against the provider-shaped fixture.
+    """
+    _patch_stripe(monkeypatch)
+    from app.security.jwt_keys import verify
+    from MAPstore.backend.platform_services.payment import instantiate_provider
+    from MAPstore.backend.platform_services.shop_tax import compute_tax
+    from MAPstore.services.shop_order.api import _quote_fee
+
+    claims = verify(headers["Authorization"].split(" ", 1)[1])
+    checkout = await instantiate_provider("stripe").create_checkout(
+        order_no=f"SHOP-REFUND-{uuid4().hex[:8]}", currency="USD",
+        items=[{"name": product.name, "unit_amount": product.price_cents,
+                 "quantity": qty}],
+        success_url="https://shop.example.test/store/orders")
+    assert checkout.ok
+    assert checkout.provider_ref == "cs_test_shop_round6"
+    assert checkout.checkout_url == (
+        "https://checkout.stripe.com/c/pay/cs_test_shop_round6")
+
+    zone = await db_session.get(ShippingZone, product.zone_id)
+    subtotal = int(product.price_cents) * qty
+    shipping = _quote_fee(zone, qty, getattr(product, "weight_g", 0) or 0,
+                           subtotal)
+    tax_rule = await db_session.scalar(select(TaxRule).where(
+        TaxRule.tenant_id == product.tenant_id,
+        TaxRule.country == "US"))
+    tax = compute_tax(tax_rule, subtotal, shipping)
+    order = Order(
+        tenant_id=claims["tid"], seller_tenant_id=product.tenant_id,
+        user_id=claims["sub"], order_no=f"SHOP-REFUND-{uuid4().hex[:16]}",
+        status=status, currency="USD", subtotal_cents=subtotal,
+        shipping_fee_cents=shipping,
+        total_cents=subtotal + shipping + tax.payable_cents,
+        address=ADDR, payment_provider="stripe", payment_ref="pi_r6",
+        stripe_session_id=checkout.provider_ref,
+        checkout_url=checkout.checkout_url, waffo_order_id="pi_r6",
+        tax_cents=tax.tax_cents, duty_cents=tax.duty_cents,
+        tax_rate_bps=tax.rate_bps, incoterm=tax.incoterm)
+    db_session.add(order)
+    await db_session.flush()
+    db_session.add(OrderItem(
+        tenant_id=claims["tid"], order_id=order.id,
+        product_id=product.id, product_name=product.name,
+        unit_price_cents=product.price_cents, qty=qty,
+        shipped_qty=qty if status == "shipped" else 0,
+        tax_cents=0 if tax.tax_included_in_price else tax.tax_cents))
+    await db_session.commit()
+    return order
 
 
 async def _ledger(db_session, tenant_id: str) -> dict:
@@ -401,6 +462,7 @@ async def test_erp_refund_approval_executes_provider_refund_before_approval(
     from MAPstore.services.shop_order.erp_internal_api import (
         RefundApprovalIn, approve_refund_request,
     )
+    from app.infra.internal_service_auth import InternalServiceContext
 
     _, product = await _setup_shop(db_session)
     _, buyer = await _register(client, "erp-refund@x.com", "erp-refund")
@@ -426,11 +488,26 @@ async def test_erp_refund_approval_executes_provider_refund_before_approval(
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund", refund)
     monkeypatch.setattr(shop_mail, "notify_refund_result", no_mail)
     result = await approve_refund_request(
-        request_id, RefundApprovalIn(actor_id="erp-admin"), product.tenant_id,
-        db=db_session)
+        request_id, RefundApprovalIn(actor_id="erp-admin",
+                                     decision_reason="买家符合退款政策",
+                                     operation_key="refund-approval-r6"), product.tenant_id,
+        db=db_session,
+        internal=InternalServiceContext(
+            service="shop-erp", tenant_id=product.tenant_id,
+            operator_id="erp-admin", issued_at=0, nonce="direct-test-r6"))
 
-    assert result == {"ok": True, "status": "approved",
-                      "refund_id": "re_erp_authority"}
+    assert result["ok"] is True
+    assert result["status"] == "approved"
+    assert result["refund_id"] == "re_erp_authority"
+    assert result["reviewed_by"] == "erp-admin"
+    assert result["reviewed_at"]
+    assert result["audit"] == {
+        "decision": "approved",
+        "actor_id": "erp-admin",
+        "decided_at": result["reviewed_at"],
+        "decision_reason": "买家符合退款政策",
+        "operation_key": "refund-approval-r6",
+    }
     assert calls and calls[0][0] == "pi_r6"
     assert calls[0][1] == 0 and calls[0][2].startswith("map-refund-")
     await db_session.refresh(order)
@@ -450,6 +527,7 @@ async def test_erp_refund_approval_keeps_request_pending_when_provider_fails(
     from MAPstore.services.shop_order.erp_internal_api import (
         RefundApprovalIn, approve_refund_request,
     )
+    from app.infra.internal_service_auth import InternalServiceContext
 
     _, product = await _setup_shop(db_session)
     _, buyer = await _register(client, "erp-refund-fail@x.com", "erp-refund-fail")
@@ -470,13 +548,124 @@ async def test_erp_refund_approval_keeps_request_pending_when_provider_fails(
     monkeypatch.setattr(shop_mail, "notify_refund_result", no_mail)
     with pytest.raises(HTTPException) as exc:
         await approve_refund_request(
-            request_id, RefundApprovalIn(actor_id="erp-admin"), product.tenant_id,
-            db=db_session)
+            request_id, RefundApprovalIn(actor_id="erp-admin",
+                                         decision_reason="支付已确认且应退款",
+                                         operation_key="refund-approval-fail"), product.tenant_id,
+            db=db_session,
+            internal=InternalServiceContext(
+                service="shop-erp", tenant_id=product.tenant_id,
+                operator_id="erp-admin", issued_at=0,
+                nonce="direct-test-fail"))
     assert exc.value.status_code == 502
     await db_session.refresh(order)
     request_row = await db_session.get(RefundRequest, request_id)
     assert request_row.status == "pending" and not request_row.refund_id
     assert order.status == "paid" and int(order.refunded_cents or 0) == 0
+
+
+async def test_erp_audit_failure_returns_retryable_503_without_duplicate_refund(
+        client, db_session, monkeypatch):
+    """A real decision is committed once; an audit outage is retryable.
+
+    The Order owner remains the authority for provider money movement and
+    decision state.  The ERP request must expose a structured 503 when its
+    audit commit fails, then a same-key retry must reuse the committed
+    decision, create exactly one audit row, and never issue another refund.
+    """
+    from MAPstore.backend.domain.erp_models import ErpAuditEvent
+    from MAPstore.backend.platform_services import shop_mail, stripe_shop
+    from MAPstore.services.shop_erp import api as erp_api
+
+    _, product = await _setup_shop(db_session)
+    _, buyer = await _register(client, "erp-audit-retry@x.com", "erp-audit-retry")
+    order = await _paid_order(client, db_session, monkeypatch, buyer, product)
+    request = await client.post(
+        f"/v1/shop/orders/{order.id}/refund-request", headers=buyer,
+        json={"reason": "审计失败重试"})
+    assert request.status_code == 200, request.text
+    request_id = request.json()["refund_request_id"]
+
+    calls = []
+
+    async def refund(self, payment_intent, reason="requested_by_customer",
+                     amount_cents=0, **kwargs):
+        calls.append(kwargs.get("idempotency_key"))
+        return {"id": "re_t14_audit_retry", "status": "succeeded",
+                "amount": order.total_cents, "currency": order.currency,
+                "payment_intent": payment_intent}
+
+    async def no_mail(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund", refund)
+    monkeypatch.setattr(shop_mail, "notify_refund_result", no_mail)
+
+    endpoint = f"/v1/erp/shop/refund-requests/{request_id}/approve"
+    payload = {"decision_reason": "审计失败后继续处理"}
+
+    original_record_audit = erp_api.record_audit
+    audit_attempts = 0
+
+    def fail_once(*args, **kwargs):
+        nonlocal audit_attempts
+        audit_attempts += 1
+        if audit_attempts == 1:
+            raise RuntimeError("audit database unavailable")
+        return original_record_audit(*args, **kwargs)
+
+    monkeypatch.setattr(erp_api, "record_audit", fail_once)
+    from MAPstore.runtime.auth import AuthContext
+    from MAPstore.services.shop_erp.main import app as erp_app
+    erp_app.dependency_overrides[erp_api._erp_admin] = lambda: AuthContext(
+        user_id="erp-audit-operator", tenant_id=product.tenant_id,
+        role="owner")
+    try:
+        first = await client.post(endpoint, json=payload)
+        assert first.status_code == 503
+        first_body = first.json()
+        assert first_body["detail"] == "ERP audit persistence failed"
+        assert first_body["error"] == {
+            "code": "service_unavailable",
+            "message": "ERP audit persistence failed",
+            "request_id": first_body["request_id"],
+        }
+
+        from MAPstore.backend.domain.commerce_order_models import RefundRequest
+
+        await db_session.refresh(order)
+        request_row = await db_session.get(RefundRequest, request_id)
+        assert request_row.status == "approved"
+        assert request_row.refund_id == "re_t14_audit_retry"
+        assert order.status == "refunded"
+        assert len(calls) == 1
+        assert await db_session.scalar(select(func.count()).select_from(
+            ErpAuditEvent).where(
+                ErpAuditEvent.tenant_id == product.tenant_id,
+                ErpAuditEvent.action == "shop_refund.approved",
+                ErpAuditEvent.entity_id == request_id)) == 0
+
+        second = await client.post(endpoint, json=payload)
+        assert second.status_code == 200, second.text
+        assert second.json()["status"] == "approved"
+        assert len(calls) == 1
+        audit_rows = (await db_session.scalars(select(ErpAuditEvent).where(
+            ErpAuditEvent.tenant_id == product.tenant_id,
+            ErpAuditEvent.action == "shop_refund.approved",
+            ErpAuditEvent.entity_id == request_id))).all()
+        assert len(audit_rows) == 1
+        assert audit_rows[0].metadata_json["operation_key"] == (
+            f"erp:refund:{request_id}:approved")
+        assert audit_rows[0].metadata_json["decision_reason"] == payload[
+            "decision_reason"]
+
+        third = await client.post(endpoint, json=payload)
+        assert third.status_code == 200, third.text
+        assert len((await db_session.scalars(select(ErpAuditEvent).where(
+            ErpAuditEvent.tenant_id == product.tenant_id,
+            ErpAuditEvent.action == "shop_refund.approved",
+            ErpAuditEvent.entity_id == request_id))).all()) == 1
+    finally:
+        erp_app.dependency_overrides.pop(erp_api._erp_admin, None)
 
 
 async def test_line_allocation_closes_with_the_order_totals(

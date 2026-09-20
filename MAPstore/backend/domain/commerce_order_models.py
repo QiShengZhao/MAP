@@ -94,6 +94,11 @@ class ShippingZone(Base):
     countries: Mapped[list] = mapped_column(JSON, default=list)  # ISO 二字码列表
     base_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
     addl_item_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # ``NULL`` means brokerage has not been quoted for this destination.  It
+    # must not have a server/default of 0: a configured zero is a confirmed
+    # buyer-facing fact, while an absent rule remains fail-closed.
+    brokerage_fee_cents: Mapped[int | None] = mapped_column(Integer,
+                                                              nullable=True)
     # 计重运费：首重克数内只收 base_fee，超出部分按每千克费率加收（0 = 不计重）
     per_kg_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
     free_weight_g: Mapped[int] = mapped_column(Integer, default=0)
@@ -136,10 +141,12 @@ class ShippingZone(Base):
     def processing_business_days(self, value: int) -> None:
         self.handling_business_days = value
 
-    @validates("free_shipping_threshold_cents", "free_shipping_max_weight_g",
+    @validates("brokerage_fee_cents", "free_shipping_threshold_cents", "free_shipping_max_weight_g",
                "handling_business_days",
                "transit_min_business_days", "transit_max_business_days")
-    def _validate_sla_integer(self, key: str, value: object) -> int:
+    def _validate_sla_integer(self, key: str, value: object) -> int | None:
+        if key == "brokerage_fee_cents" and value is None:
+            return None
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"{key} must be a non-negative integer")
         if key == "transit_max_business_days" and value < int(self.transit_min_business_days or 0):
@@ -179,7 +186,15 @@ class Order(Base):
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     subtotal_cents: Mapped[int] = mapped_column(Integer, default=0)
     shipping_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # A configured zero is a confirmed brokerage fact; legacy orders keep the
+    # durable integer fallback while the quote snapshot preserves the public
+    # status/source distinction.
+    brokerage_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # The public quote is the immutable money boundary for a checkout.  Keep
+    # both its identity and the exact server facts used to create the Order.
+    quote_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    quote_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     address: Mapped[dict] = mapped_column(JSON, default=dict)        # 收货地址快照
     # 访客下单：无账号时 user_id 为空，靠邮箱 + 查询令牌访问订单
     guest_email: Mapped[str] = mapped_column(String(255), default="",
@@ -214,6 +229,10 @@ class Order(Base):
     # client-reported conversion event.
     marketing_session_id: Mapped[str] = mapped_column(String(64), default="",
                                                        index=True)
+    # Server-verified editorial source captured only while the buyer's
+    # consent receipt is granted.  The browser never supplies this value.
+    marketing_content_source_id: Mapped[str] = mapped_column(String(128), default="",
+                                                               index=True)
     # The original hosted-checkout URL is part of the replay response.  Without
     # persisting it, a network retry would create another payment session.
     checkout_url: Mapped[str] = mapped_column(String(2048), default="")
@@ -570,6 +589,10 @@ class RefundRequest(Base):
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     reviewed_by: Mapped[str] = mapped_column(String(36), default="")
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Order-owned immutable decision facts.  Legacy rows may be blank; every
+    # new internal decision is validated before these fields are written.
+    decision_reason: Mapped[str] = mapped_column(String(1000), default="")
+    decision_operation_key: Mapped[str] = mapped_column(String(128), default="")
     refund_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
@@ -817,6 +840,11 @@ class ReturnRequest(Base):
     note: Mapped[str] = mapped_column(Text, default="")       # 管理端备注
     refund_id: Mapped[str] = mapped_column(String(64), default="")
     reviewed_by: Mapped[str] = mapped_column(String(36), default="")
+    # The approval/rejection explanation and cross-service operation identity
+    # are Order-owned facts.  They are set once when a terminal decision is
+    # made and never overwritten by a retry.
+    decision_reason: Mapped[str] = mapped_column(String(1000), default="")
+    decision_operation_key: Mapped[str] = mapped_column(String(128), default="")
     approved_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                          nullable=True)
     shipped_at: Mapped[datetime | None] = mapped_column(DateTime,
@@ -848,6 +876,8 @@ class ShopPromoRule(Base):
     ends_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     priority: Mapped[int] = mapped_column(Integer, default=100)
     active: Mapped[bool] = mapped_column(default=True)
+    # Optimistic concurrency boundary for ERP activity orchestration.
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 

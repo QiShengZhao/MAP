@@ -40,6 +40,8 @@ const ms: Record<string, string> = {
 
   "cart.mixedCurrency": "Selesaikan pembayaran troli semasa sebelum menambah produk dalam mata wang lain.",
   "market.currency": "Mata wang produk",
+  "market.attribute": "Atribut",
+  "market.value": "Nilai",
   "market.merchants": "Terokai kedai",
   "market.merchantsHint": "Temui penjual aktif dan terokai produk mereka.",
   "compare.title": "Bandingkan produk",

@@ -21,12 +21,18 @@ if (!page.includes("export function OrderDetailPage()")) throw new Error("missin
 for (const method of ["shopApi.getOrder", "shopApi.payOrder", "shopApi.cancelOrder", "shopApi.requestRefund", "shopApi.cancelRefund", "shopApi.confirmReceipt", "shopApi.createReturn", "shopApi.getReturns"]) {
   if (!page.includes(method)) throw new Error(`order detail does not consume ${method}`);
 }
-for (const gate of ["pending_payment", "REFUNDABLE_ORDER_STATUSES", "partially_refunded", "RETURNABLE_ORDER_STATUSES", "tax_collected_cents", "dduDisclosure"]) {
+for (const gate of ["pending_payment", "REFUNDABLE_ORDER_STATUSES", "partially_refunded", "RETURNABLE_ORDER_STATUSES", "detail.charges?.[key]", "data-charge-status", "data-charge-source", "data-charge-currency", "Not quoted"]) {
   if (!page.includes(gate)) throw new Error(`missing server-state gate ${gate}`);
 }
+if (page.includes("dduDisclosure")) throw new Error("order detail must not render legacy dduDisclosure");
 if (!page.includes("isLoggedIn") || !page.includes("guest")) throw new Error("order detail must distinguish member and guest authority");
 if (!app.includes('path="/orders/:orderId"')) throw new Error("member order detail route missing");
 if (!preload.includes('"orders-detail"')) throw new Error("order detail preload missing");
 if (page.includes("guestOrder.*shopApi.cancel") || page.includes("guestOrder.*shopApi.request")) throw new Error("guest lookup must not expose mutation authority");
+for (const marker of ["detail.shipments", "data-testid=\"order-shipment\"", "data-tracking-present=\"false\"", "shipment.events", "data-testid=\"shipment-events\"", "data-testid=\"shipment-exception\""]) {
+  if (!page.includes(marker)) throw new Error(`buyer order detail missing package projection marker: ${marker}`);
+}
+if (page.includes("detail.status} · {shipment.status") || page.includes("detail.status === shipment.status")) throw new Error("package status must not be inferred from Order.status");
+if (!page.includes('localized("order.trackingUnavailable"') || !page.includes('localized("order.exceptionReason"')) throw new Error("package detail must provide explicit missing-tracking and exception translation keys");
 
 console.log("phase4C member order detail contract: ok");

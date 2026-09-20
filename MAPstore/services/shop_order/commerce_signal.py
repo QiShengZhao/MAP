@@ -32,12 +32,12 @@ SENSITIVE_KEYS = frozenset({
 SAFE_PAYLOAD_KEYS = frozenset({
     "query", "results_count", "product_id", "product_ids",
     "compare_product_ids", "order_id", "reason_code", "category_id",
-    "variant_id", "placement", "checkout_items",
+    "variant_id", "placement", "checkout_items", "content_source_id",
 })
 SAFE_CONTEXT_KEYS = frozenset({"page", "device", "country", "placement", "experiment"})
 SINGLE_VALUE_LIMITS = {
     "product_id": 36, "order_id": 36, "category_id": 64,
-    "variant_id": 64, "placement": 64,
+    "variant_id": 64, "placement": 64, "content_source_id": 128,
 }
 RETURN_REASON_CODES = frozenset({
     "damaged", "wrong_item", "not_as_described", "changed_mind", "late", "other",
@@ -125,13 +125,15 @@ def _payload(meta: Any, event: str) -> dict[str, Any]:
                 raise CommerceSignalError("checkout_items must contain 1 to 50 items")
             items = []
             for item in value:
-                if not isinstance(item, dict) or set(item) - {"product_id", "variant_id"}:
+                if not isinstance(item, dict) or set(item) - {"product_id", "variant_id", "content_source_id"}:
                     raise CommerceSignalError("checkout_items must contain product/variant pairs")
                 product_id = _bounded_scalar(item.get("product_id"), 36, "product_id")
                 variant_id = _bounded_scalar(item.get("variant_id", ""), 64, "variant_id")
                 if not product_id:
                     raise CommerceSignalError("checkout item product_id is required")
-                items.append({"product_id": product_id, "variant_id": variant_id})
+                source_id = _bounded_scalar(item.get("content_source_id", ""), 128, "content_source_id")
+                items.append({"product_id": product_id, "variant_id": variant_id,
+                              **({"content_source_id": source_id} if source_id else {})})
             result[key] = items
         elif key == "results_count":
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 1_000_000:

@@ -73,6 +73,8 @@ const zh_TW: Record<string, string> = {
   "offers.refurbished": "翻新",
   "cart.mixedCurrency": "請先結算目前購物車，再加入其他幣別的商品。",
   "market.currency": "商品幣別",
+  "market.attribute": "類別屬性",
+  "market.value": "屬性值",
   "market.merchants": "逛商家店舖",
   "market.merchantsHint": "探索營業中的商家，按店舖選購商品。",
   "compare.title": "商品比較",

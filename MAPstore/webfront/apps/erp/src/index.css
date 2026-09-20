@@ -113,4 +113,9 @@ textarea:focus {
   outline: 2px solid #007aff;
   outline-offset: 3px;
 }
+.erp-t02-touch-targets button {
+  min-width: 44px;
+  min-height: 44px;
+  box-sizing: border-box;
+}
 .erp-shell ::-webkit-scrollbar { width: 8px; height: 8px; }

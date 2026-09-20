@@ -663,6 +663,12 @@ class Ali1688SupplyConnector(ChannelConnector):
                                    error="limit must be between 1 and 100")
         adapter = get_source_adapter(self.channel)
         if self._offer_fetcher is not None:
+            if not self._test_mode:
+                return ConnectorResult(
+                    False, self.provider, "fetch_offers",
+                    data={"offers": [], "channel": self.channel,
+                          "injected": False},
+                    error="injected offer provider requires explicit test/dev mode")
             try:
                 fetched = self._offer_fetcher(limit=limit)
                 raw_offers = await fetched if inspect.isawaitable(fetched) else fetched

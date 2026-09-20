@@ -20,6 +20,7 @@ try {
       "import.meta.env.VITE_USE_MOCK": '"1"',
     },
     resolve: { alias: { "@": resolve(appRoot, "src") } },
+    ssr: { noExternal: true },
     build: {
       ssr: resolve(appRoot, "src/api/client.ts"),
       outDir: bundleDir,
@@ -55,6 +56,38 @@ try {
   assert.deepEqual(empty, { items: [], total: 0, fallback: false, suggestions: [], did_you_mean: null, facets: undefined, currencies: undefined },
     "a real empty catalog remains an empty result");
   assert.equal(mockState.active, false, "empty result never activates demo data");
+
+  globalThis.fetch = async () => response(200, { products: [] });
+  const storefrontEmpty = await shopApi.getStorefrontProducts({ shop: "real-shop" });
+  assert.deepEqual(storefrontEmpty.items, [], "a real empty storefront catalog remains empty");
+  globalThis.fetch = async () => response(200, {});
+  await assert.rejects(() => shopApi.getStorefrontProducts({ shop: "real-shop" }), (error) =>
+    error instanceof ShopApiError && error.message === "Invalid storefront products response",
+    "a malformed storefront catalog response is an error, not an empty shop");
+  globalThis.fetch = async () => response(200, { products: [], fallback: true });
+  await assert.rejects(() => shopApi.getStorefrontProducts({ shop: "real-shop" }), (error) =>
+    error instanceof ShopApiError && error.message === "Invalid storefront products response",
+    "a server fallback marker never becomes published storefront stock");
+
+  globalThis.fetch = async () => response(200, { items: [] });
+  assert.deepEqual(await shopApi.getContent("announcement"), [],
+    "a real empty content response remains an empty result");
+  globalThis.fetch = async () => response(200, {});
+  await assert.rejects(() => shopApi.getContent("announcement"), (error) =>
+    error instanceof ShopApiError && error.message === "Invalid content response",
+    "a malformed content response is an error, not an implicit empty fallback");
+
+  globalThis.fetch = async () => response(200, { reviews: [], summary: { average: 5, count: 0 }, histogram: { 5: 0 } });
+  const emptyReviews = await shopApi.getReviews("real-product");
+  assert.deepEqual(emptyReviews.reviews, [], "a real empty review feed remains empty");
+  assert.equal(emptyReviews.summary, undefined, "zero published reviews never expose a high default score");
+  globalThis.fetch = async () => response(200, { reviews: [{ id: "review-1", rating: 4, display_name: "Buyer" }], summary: { average: 4, count: 1 } });
+  const publishedReviews = await shopApi.getReviews("real-product");
+  assert.equal(publishedReviews.summary?.count, 1, "published review evidence carries the real summary count");
+  globalThis.fetch = async () => response(200, {});
+  await assert.rejects(() => shopApi.getReviews("real-product"), (error) =>
+    error instanceof ShopApiError && error.message === "Invalid reviews response",
+    "a malformed review feed is an error, not an implicit empty result");
 
   let marketplaceRequest = "";
   globalThis.fetch = async (url) => {
@@ -101,12 +134,38 @@ try {
     error instanceof ShopApiError && error.status === 503,
   );
 
+  const productionBundleDir = join(testCacheDir, "production-bundle");
+  const productionBundlePath = join(productionBundleDir, "client.mjs");
+  await build({
+    root: appRoot,
+    configFile: false,
+    cacheDir: join(testCacheDir, "production-vite-cache"),
+    define: {
+      "import.meta.env.DEV": "false",
+      "import.meta.env.VITE_USE_MOCK": '"1"',
+    },
+    resolve: { alias: { "@": resolve(appRoot, "src") } },
+    ssr: { noExternal: true },
+    build: {
+      ssr: resolve(appRoot, "src/api/client.ts"),
+      outDir: productionBundleDir,
+      emptyOutDir: true,
+      rollupOptions: { output: { entryFileNames: "client.mjs" } },
+    },
+  });
+  const productionClient = await import(pathToFileURL(productionBundlePath).href);
+  globalThis.fetch = async () => { throw new TypeError("network unreachable"); };
+  await assert.rejects(() => productionClient.shopApi.getProducts(), TypeError,
+    "VITE_USE_MOCK cannot turn production transport failures into fixture products");
+  assert.equal(productionClient.mockState.active, false,
+    "a production VITE_USE_MOCK value never activates the demo-data badge");
+
   const appSource = readFileSync(resolve(appRoot, "src/App.tsx"), "utf8");
   assert(appSource.includes("useStorefrontTheme"), "theme application is driven by the observable query hook");
-  assert(appSource.includes('t("common.loadError")') && appSource.includes('t("common.retry")') && appSource.includes('t("common.close")') && appSource.includes("refetch()") && !appSource.includes('className="fixed'),
-    "theme failure is visible, dismissible, retryable, and never overlays shopping controls");
+  assert(!appSource.includes('data-status="theme-error"') && !appSource.includes('data-status="theme-base"'),
+    "a transient optional theme failure must fall back silently and never present a storefront-wide page error");
 
-  console.log("PASS: demo fixtures are transport-only; HTTP, empty, cart inventory, order, and theme states stay real");
+  console.log("PASS: demo fixtures are transport-only; production ignores VITE_USE_MOCK; HTTP, empty, cart inventory, order, and theme states stay real");
 } finally {
   rmSync(testCacheDir, { recursive: true, force: true });
 }

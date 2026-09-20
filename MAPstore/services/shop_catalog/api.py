@@ -6,16 +6,21 @@ import logging
 import re
 import uuid
 from datetime import datetime
+from urllib.parse import parse_qsl, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import String, func, or_, select, text, update
+from sqlalchemy import String, func, or_, select, text, tuple_, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from MAPstore.runtime.auth import AuthContext, get_auth
 from app.config import settings
-from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopBlogPost, ShopCategory, ShopImage, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem
+from MAPstore.backend.domain.catalog_models import PlatformCategoryMapping, Product, ProductReview, ProductVariant, ShopBlogPost, ShopCategory, ShopImage, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem, ShopSavedSearch
+from MAPstore.backend.domain.c4_product_model import ProductAttribute, ShopAttributeDef
 from app.infra.db import get_db_for, set_tenant_context
 from app.infra.db_bindings import CATALOG
+from app.infra.trace import get_trace_id
+from app.observability.shop_t15_signals import emit_persisted_t15_exception
 from app.infra.service_client import order_client, platform_client
 from app.infra.simple_cache import cached as _cached
 from MAPstore.services.shop_common import (
@@ -40,6 +45,80 @@ async def _catalog_zone_price(db, product, zone):
         Product.tenant_id == product.tenant_id,
         ProductZonePrice.product_id == product.id,
         ProductZonePrice.zone_id == zone.id))
+
+
+def _brand_filter(brand: str):
+    value = ProductAttribute.value_json["value"].as_string()
+    return select(ProductAttribute.id).join(
+        ShopAttributeDef,
+        (ShopAttributeDef.id == ProductAttribute.attribute_def_id)
+        & (ShopAttributeDef.tenant_id == ProductAttribute.tenant_id),
+    ).where(
+        ProductAttribute.product_id == Product.id,
+        ProductAttribute.tenant_id == Product.tenant_id,
+        ShopAttributeDef.key == "brand",
+        func.lower(func.trim(value)) == brand.strip().casefold(),
+    ).exists()
+
+
+async def _brand_options(db, stmt) -> list[str]:
+    """Return real brand attributes from the current pre-search catalog scope."""
+    scoped = stmt.subquery()
+    value = ProductAttribute.value_json["value"].as_string()
+    rows = await db.scalars(select(value).join(
+        ShopAttributeDef,
+        (ShopAttributeDef.id == ProductAttribute.attribute_def_id)
+        & (ShopAttributeDef.tenant_id == ProductAttribute.tenant_id),
+    ).where(
+        ProductAttribute.product_id.in_(select(scoped.c.id)),
+        ProductAttribute.tenant_id.in_(select(scoped.c.tenant_id)),
+        ShopAttributeDef.key == "brand",
+    ))
+    return sorted({str(item).strip() for item in rows if item and str(item).strip()}, key=str.casefold)
+
+
+def _attribute_filter(attribute_key: str, attribute_value: str):
+    value = ProductAttribute.value_json["value"].as_string()
+    return select(ProductAttribute.id).join(
+        ShopAttributeDef,
+        (ShopAttributeDef.id == ProductAttribute.attribute_def_id)
+        & (ShopAttributeDef.tenant_id == ProductAttribute.tenant_id),
+    ).where(
+        ProductAttribute.product_id == Product.id,
+        ProductAttribute.tenant_id == Product.tenant_id,
+        ShopAttributeDef.key == attribute_key.strip(),
+        ShopAttributeDef.active.is_(True),
+        func.lower(func.trim(value)) == attribute_value.strip().casefold(),
+    ).exists()
+
+
+async def _attribute_options(db, stmt) -> list[dict]:
+    """Aggregate real attribute definitions and values before search/pagination."""
+    scoped = stmt.subquery()
+    value = ProductAttribute.value_json["value"].as_string()
+    rows = (await db.execute(select(
+        ShopAttributeDef.key, ShopAttributeDef.label, value,
+    ).join(
+        ProductAttribute,
+        (ProductAttribute.attribute_def_id == ShopAttributeDef.id)
+        & (ProductAttribute.tenant_id == ShopAttributeDef.tenant_id),
+    ).where(
+        ProductAttribute.product_id.in_(select(scoped.c.id)),
+        ProductAttribute.tenant_id.in_(select(scoped.c.tenant_id)),
+        ShopAttributeDef.active.is_(True),
+        value.is_not(None),
+    ))).all()
+    grouped: dict[str, dict] = {}
+    for key, label, raw_value in rows:
+        if not key or raw_value is None or not str(raw_value).strip():
+            continue
+        item = grouped.setdefault(key, {"key": key, "label": label or key, "values": set()})
+        item["values"].add(str(raw_value).strip())
+    return [
+        {"key": item["key"], "label": item["label"],
+         "values": sorted(item["values"], key=str.casefold)}
+        for item in sorted(grouped.values(), key=lambda entry: str(entry["key"]).casefold())
+    ]
 
 # 只读热点数据 TTL：商品/分类/列表页由前台高频拉取，Neon 跨洋往返单次
 # 数百毫秒，进程内缓存可把 3~5s 的列表页降到毫秒级。商品变更后最多
@@ -75,6 +154,29 @@ async def allocate_product_slug(db, tenant_id: str, name: str, *,
 async def _cached_list(key: str, ttl: float, fn):
     """缓存包装：序列化为可缓存结果（列表需包一层避免与 None 混淆）。"""
     return await _cached(key, ttl, fn)
+
+
+def _search_market(country: str | None, zone_id: str | None) -> str:
+    """Return only a bounded market label; never include query text in signals."""
+    raw = (zone_id or country or "global").strip()
+    return raw if zone_id else raw.upper()
+
+
+async def _emit_catalog_search_failure(db, request: Request, *, tenant_id: str,
+                                       country: str | None,
+                                       zone_id: str | None) -> None:
+    request_id = get_trace_id()
+    correlation_id = request.headers.get("X-Correlation-Id") or request_id
+    await emit_persisted_t15_exception(
+        db, "search_error",
+        request_id=request_id,
+        correlation_id=correlation_id,
+        tenant_id=tenant_id,
+        merchant_id=tenant_id,
+        market=_search_market(country, zone_id),
+        source_db=CATALOG,
+        trusted_tenant_id=tenant_id,
+    )
 
 
 async def _load_variants(db, product_ids: list[str]) -> dict[str, list[ProductVariant]]:
@@ -156,6 +258,9 @@ async def list_products(category: str | None = Query(None),
                         limit: int | None = Query(None, ge=1, le=500),
                         country: str | None = Query(None),
                         zone_id: str | None = Query(None),
+                        brand: str | None = Query(None, max_length=128),
+                        attribute_key: str | None = Query(None, max_length=64),
+                        attribute_value: str | None = Query(None, max_length=128),
                         request: Request = None,
                         db=Depends(get_db)):
     """商品列表；category 可传分类 id 或 slug，含其下子分类的商品。
@@ -180,7 +285,8 @@ async def list_products(category: str | None = Query(None),
         shop_id, category or "", (q or "").strip().lower(), (sort or "").strip(),
         (tag or "").strip(), (collection or "").strip(),
         on_sale or False, page, page_size, country or "", zone_id or "",
-        _resolve_lang(request, lang),
+        (brand or "").strip().casefold(), _resolve_lang(request, lang),
+        (attribute_key or "").strip(), (attribute_value or "").strip(),
     ]
     key = "cat:list:" + "|".join(str(x) for x in cache_parts)
 
@@ -191,6 +297,8 @@ async def list_products(category: str | None = Query(None),
             "categories": [],
             "price_buckets": [],
             "tags": [],
+            "brands": [],
+            "attributes": [],
         }
         empty = {"products": [], "total": 0, "page": page, "page_size": page_size,
                  "facets": empty_facets, "fallback": False,
@@ -205,8 +313,20 @@ async def list_products(category: str | None = Query(None),
         wanted_tag = (collection or tag or "").strip()
         if wanted_tag:
             stmt = stmt.where(_tag_filter(wanted_tag))
+        if brand and brand.strip():
+            stmt = stmt.where(_brand_filter(brand))
+        attribute_scope = stmt
+        if attribute_key and attribute_key.strip() and attribute_value and attribute_value.strip():
+            stmt = stmt.where(_attribute_filter(attribute_key, attribute_value))
+        brand_options = await _brand_options(db, stmt)
+        attribute_options = await _attribute_options(db, attribute_scope)
 
         outcome = await apply_search(db, stmt, q, sort, tenant_id=shop_id, lang=_resolve_lang(request, lang))
+        facets = {
+            **outcome.facets,
+            "brands": brand_options,
+            "attributes": attribute_options,
+        }
 
         async def _public_list(rows):
             variants = await _load_variants(db, [p.id for p in rows])
@@ -227,7 +347,7 @@ async def list_products(category: str | None = Query(None),
             suggestions = await _public_list(outcome.suggestion_rows)
             return {
                 "products": [], "total": 0, "page": page, "page_size": page_size,
-                "facets": outcome.facets, "fallback": True,
+                "facets": facets, "fallback": True,
                 "suggestions": suggestions,
                 "did_you_mean": outcome.did_you_mean,
             }
@@ -269,10 +389,23 @@ async def list_products(category: str | None = Query(None),
                                  .limit(page_size))).all()
         out = await _public_list(rows)
         return {"products": out, "total": outcome.total, "page": page,
-                "page_size": page_size, "facets": outcome.facets,
+                "page_size": page_size, "facets": facets,
                 "fallback": False, "suggestions": [], "did_you_mean": None}
 
-    return await _cached(key, _CACHE_TTL, _load)
+    try:
+        return await _cached(key, _CACHE_TTL, _load)
+    except HTTPException:
+        # Validation, not-found shops/categories and other user-visible 4xx
+        # responses are not service failures and must not page operations.
+        raise
+    except SQLAlchemyError:
+        await _emit_catalog_search_failure(
+            db, request, tenant_id=shop_id, country=country, zone_id=zone_id)
+        raise HTTPException(503, "search unavailable; please retry") from None
+    except Exception:  # noqa: BLE001 - unexpected Catalog search failure
+        await _emit_catalog_search_failure(
+            db, request, tenant_id=shop_id, country=country, zone_id=zone_id)
+        raise HTTPException(503, "search unavailable; please retry") from None
 
 
 def _tag_filter(tag: str):
@@ -563,14 +696,136 @@ async def shop_detail(slug: str, lang: str | None = Query(None),
     return {"shop": _public_shop(data, lng)}
 
 
+class PlatformCategoryMappingIn(BaseModel):
+    platform_category_id: str = Field(min_length=1, max_length=36)
+    merchant_shop: str = Field(min_length=1, max_length=128)
+    merchant_category_id: str = Field(min_length=1, max_length=36)
+
+
+def _platform_category_mapping_public(row: PlatformCategoryMapping) -> dict:
+    return {
+        "id": row.id,
+        "platform_category_id": row.platform_category_id,
+        "merchant_tenant_id": row.merchant_tenant_id,
+        "merchant_category_id": row.merchant_category_id,
+    }
+
+
+async def _platform_category_curator(
+    auth: AuthContext = Depends(get_auth), db=Depends(get_db),
+) -> tuple[AuthContext, str]:
+    if not auth.is_platform_admin:
+        raise HTTPException(403, "platform category curator required")
+    platform_id = await platform_tenant_id(db)
+    if auth.tenant_id != platform_id:
+        raise HTTPException(403, "platform tenant identity required")
+    return auth, platform_id
+
+
+@router.put("/marketplace/platform-category-mappings")
+async def upsert_platform_category_mapping(
+    body: PlatformCategoryMappingIn,
+    curator: tuple[AuthContext, str] = Depends(_platform_category_curator),
+    db=Depends(get_db),
+):
+    """Platform-only approval of a platform category to a merchant category."""
+    auth, platform_id = curator
+    merchant_id = await resolve_shop_id(db, body.merchant_shop)
+    await set_tenant_context(db, platform_id)
+    platform_category = await db.scalar(select(ShopCategory).where(
+        ShopCategory.id == body.platform_category_id,
+        ShopCategory.tenant_id == platform_id,
+        ShopCategory.active.is_(True),
+    ))
+    if platform_category is None:
+        raise HTTPException(404, "active platform category not found")
+    await set_tenant_context(db, merchant_id)
+    merchant_category = await db.scalar(select(ShopCategory).where(
+        ShopCategory.id == body.merchant_category_id,
+        ShopCategory.tenant_id == merchant_id,
+        ShopCategory.active.is_(True),
+    ))
+    if merchant_category is None:
+        raise HTTPException(404, "active merchant category not found")
+    from app.infra.db import set_platform_mapping_write_context
+    await set_platform_mapping_write_context(db, platform_id)
+    row = await db.scalar(select(PlatformCategoryMapping).where(
+        PlatformCategoryMapping.tenant_id == platform_id,
+        PlatformCategoryMapping.merchant_tenant_id == merchant_id,
+        PlatformCategoryMapping.platform_category_id == platform_category.id,
+    ).with_for_update())
+    if row is None:
+        row = PlatformCategoryMapping(
+            tenant_id=platform_id,
+            platform_category_id=platform_category.id,
+            merchant_tenant_id=merchant_id,
+            merchant_category_id=merchant_category.id,
+            created_by=auth.user_id,
+        )
+        db.add(row)
+    else:
+        row.platform_category_id = platform_category.id
+        row.merchant_category_id = merchant_category.id
+    await db.commit()
+    return _platform_category_mapping_public(row)
+
+
+@router.get("/marketplace/platform-category-mappings")
+async def list_platform_category_mappings(
+    platform_category_id: str | None = Query(None, max_length=36),
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100),
+    curator: tuple[AuthContext, str] = Depends(_platform_category_curator),
+    db=Depends(get_db),
+):
+    _, platform_id = curator
+    await set_tenant_context(db, platform_id)
+    stmt = select(PlatformCategoryMapping).where(
+        PlatformCategoryMapping.tenant_id == platform_id)
+    if platform_category_id:
+        stmt = stmt.where(
+            PlatformCategoryMapping.platform_category_id == platform_category_id)
+    total = int(await db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+    rows = list((await db.scalars(stmt.order_by(
+        PlatformCategoryMapping.platform_category_id,
+        PlatformCategoryMapping.merchant_tenant_id,
+        PlatformCategoryMapping.id,
+    ).offset((page - 1) * page_size).limit(page_size))).all())
+    return {"mappings": [_platform_category_mapping_public(row) for row in rows],
+            "total": total, "page": page, "page_size": page_size}
+
+
+@router.delete("/marketplace/platform-category-mappings/{mapping_id}")
+async def delete_platform_category_mapping(
+    mapping_id: str,
+    curator: tuple[AuthContext, str] = Depends(_platform_category_curator),
+    db=Depends(get_db),
+):
+    _, platform_id = curator
+    from app.infra.db import set_platform_mapping_write_context
+    await set_platform_mapping_write_context(db, platform_id)
+    row = await db.scalar(select(PlatformCategoryMapping).where(
+        PlatformCategoryMapping.id == mapping_id,
+        PlatformCategoryMapping.tenant_id == platform_id,
+    ).with_for_update())
+    if row is None:
+        raise HTTPException(404, "platform category mapping not found")
+    await db.delete(row)
+    await db.commit()
+    return {"ok": True}
+
+
 @router.get("/marketplace/products")
 async def marketplace_products(
     q: str = Query("", max_length=128),
     sort: str = Query("new", pattern="^(new|rating|price_asc|price_desc)$"),
     currency: str = Query("USD", pattern="^[A-Z]{3}$"),
     category: str | None = Query(None, max_length=128),
+    platform_category_id: str | None = Query(None, max_length=36),
     min_price_cents: int | None = Query(None, ge=0),
     max_price_cents: int | None = Query(None, ge=0),
+    brand: str | None = Query(None, max_length=128),
+    attribute_key: str | None = Query(None, max_length=64),
+    attribute_value: str | None = Query(None, max_length=128),
     page: int = Query(1, ge=1), page_size: int = Query(24, ge=1, le=48),
     on_sale: bool = Query(False),
     in_stock: bool = Query(False),
@@ -589,12 +844,34 @@ async def marketplace_products(
     sellers = {s["tenant_id"]: s for s in rows
                if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")}
     empty = {"products": [], "total": 0, "page": page, "page_size": page_size,
-             "currency": currency, "currencies": [], "fallback": False, "suggestions": []}
+             "currency": currency, "currencies": [], "fallback": False, "suggestions": [],
+             "facets": {"brands": [], "attributes": []}}
     if not sellers:
         return empty
     if (min_price_cents is not None and max_price_cents is not None
             and min_price_cents > max_price_cents):
         raise HTTPException(422, "min_price_cents must not exceed max_price_cents")
+    mapped_categories: list[tuple[str, str]] | None = None
+    if platform_category_id:
+        platform_id = await platform_tenant_id(db)
+        await set_tenant_context(db, platform_id)
+        platform_category = await db.scalar(select(ShopCategory.id).where(
+            ShopCategory.id == platform_category_id,
+            ShopCategory.tenant_id == platform_id,
+            ShopCategory.active.is_(True),
+        ))
+        if platform_category is None:
+            return empty
+        mapped_categories = list((await db.execute(select(
+            PlatformCategoryMapping.merchant_tenant_id,
+            PlatformCategoryMapping.merchant_category_id,
+        ).where(
+            PlatformCategoryMapping.tenant_id == platform_id,
+            PlatformCategoryMapping.platform_category_id == platform_category_id,
+            PlatformCategoryMapping.merchant_tenant_id.in_(sellers),
+        ))).all())
+        if not mapped_categories:
+            return empty
     async with public_catalog_scope(db, sellers):
         base = select(Product).where(Product.active.is_(True), Product.tenant_id.in_(sellers))
         currencies = list((await db.scalars(select(Product.currency).where(
@@ -613,12 +890,24 @@ async def marketplace_products(
         price = func.coalesce(variant_min, Product.price_cents)
         if category:
             stmt = stmt.where(Product.category_id == category)
+        if mapped_categories is not None:
+            # Avoid tuple-IN bind expansion: SQLite cannot reliably bind a
+            # list of composite tuples here, while PostgreSQL gains the same
+            # hard condition through a portable disjunction.
+            stmt = stmt.where(or_(*(
+                (Product.tenant_id == tenant_id)
+                & (Product.category_id == category_id)
+                for tenant_id, category_id in mapped_categories
+            )))
         if min_price_cents is not None:
             stmt = stmt.where(price >= min_price_cents)
         if max_price_cents is not None:
             stmt = stmt.where(price <= max_price_cents)
         if on_sale:
             stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
+        if brand and brand.strip():
+            stmt = stmt.where(_brand_filter(brand))
+        brand_options = await _brand_options(db, stmt)
         ratings = select(
             ProductReview.product_id, ProductReview.tenant_id,
             func.avg(ProductReview.rating).label("average"),
@@ -640,6 +929,10 @@ async def marketplace_products(
                 (ratings.c.product_id == Product.id) & (ratings.c.tenant_id == Product.tenant_id))
         if min_rating is not None:
             stmt = stmt.where(ratings.c.average >= min_rating)
+        attribute_scope = stmt
+        if attribute_key and attribute_key.strip() and attribute_value and attribute_value.strip():
+            stmt = stmt.where(_attribute_filter(attribute_key, attribute_value))
+        attribute_options = await _attribute_options(db, attribute_scope)
         # All hard filters precede search, count, fuzzy suggestions and pagination.
         outcome = await apply_search(db, stmt, q, sort, tenant_id=None, include_facets=False, lang=_resolve_lang(request, lang))
         ranked = outcome.stmt
@@ -666,6 +959,8 @@ async def marketplace_products(
             return data
         return {**empty, 'products': [public(p) for p in products], 'total': outcome.total,
                 'currencies': currencies, 'fallback': outcome.fallback,
+                'facets': {**outcome.facets, 'brands': brand_options,
+                           'attributes': attribute_options},
                 'suggestions': [public(p) for p in outcome.suggestion_rows],
                 'did_you_mean': outcome.did_you_mean}
 
@@ -1110,6 +1405,134 @@ async def create_referral(req: ReferralIn, db=Depends(get_db)):
 # --------------------------------------------------------------------------
 class WishlistIn(BaseModel):
     product_id: str = Field(..., max_length=36)
+
+
+_SAVED_SEARCH_SORTS = {"new", "rating", "price_asc", "price_desc"}
+
+
+def normalize_saved_search(raw: str) -> str:
+    """Canonicalize only real catalog filters; reject empty or unknown searches."""
+    values = dict(parse_qsl(raw or "", keep_blank_values=False, max_num_fields=32))
+    q = values.get("q", "").strip()[:128]
+    if not q:
+        raise HTTPException(422, "saved search requires q")
+    safe: list[tuple[str, str]] = [("q", q)]
+    for key, limit in (("sort", 16), ("category", 128), ("brand", 128),
+                       ("attribute_key", 64), ("attribute_value", 128)):
+        value = values.get(key, "").strip()[:limit]
+        if value and (key not in {"sort"} or value in _SAVED_SEARCH_SORTS):
+            if key not in {"attribute_key", "attribute_value"} or values.get("attribute_key") and values.get("attribute_value"):
+                safe.append((key, value))
+    currency = values.get("currency", "").upper()
+    if re.fullmatch(r"[A-Z]{3}", currency):
+        safe.append(("currency", currency))
+    if values.get("in_stock") == "true":
+        safe.append(("in_stock", "true"))
+    rating = values.get("min_rating", "")
+    if re.fullmatch(r"[1-5]", rating):
+        safe.append(("min_rating", rating))
+    prices: dict[str, int] = {}
+    for key in ("min_price_cents", "max_price_cents"):
+        value = values.get(key, "")
+        if re.fullmatch(r"\d{1,10}", value or "") and int(value) <= 2_147_483_647:
+            prices[key] = int(value)
+    if "min_price_cents" in prices and "max_price_cents" in prices and prices["min_price_cents"] > prices["max_price_cents"]:
+        prices.pop("max_price_cents")
+    safe.extend((key, str(prices[key])) for key in ("min_price_cents", "max_price_cents") if key in prices)
+    country = values.get("country", "").upper()
+    if re.fullmatch(r"[A-Z]{2}", country):
+        safe.append(("country", country))
+    return urlencode(safe)
+
+
+class SavedSearchIn(BaseModel):
+    query: str = Field(..., min_length=1, max_length=300)
+    search: str = Field(..., min_length=1, max_length=2048)
+
+
+class SavedSearchRenameIn(BaseModel):
+    query: str = Field(..., min_length=1, max_length=300)
+
+
+def _saved_search_public(row: ShopSavedSearch) -> dict:
+    return {"id": row.id, "query": row.query, "search": row.search,
+            "created_at": row.created_at.isoformat(),
+            "updated_at": row.updated_at.isoformat()}
+
+
+@router.get("/saved-searches")
+async def list_saved_searches(page: int = Query(1, ge=1),
+                              page_size: int = Query(12, ge=1, le=24),
+                              auth: AuthContext = Depends(get_auth),
+                              db=Depends(get_db)):
+    scope = [ShopSavedSearch.tenant_id == auth.tenant_id,
+             ShopSavedSearch.user_id == auth.user_id]
+    total = await db.scalar(select(func.count(ShopSavedSearch.id)).where(*scope)) or 0
+    rows = (await db.scalars(select(ShopSavedSearch).where(*scope).order_by(
+        ShopSavedSearch.updated_at.desc(), ShopSavedSearch.id.desc()).offset(
+            (page - 1) * page_size).limit(page_size))).all()
+    return {"saved_searches": [_saved_search_public(row) for row in rows],
+            "total": total, "page": page, "page_size": page_size,
+            "has_more": page * page_size < total}
+
+
+@router.post("/saved-searches")
+async def save_search(body: SavedSearchIn,
+                      auth: AuthContext = Depends(get_auth),
+                      db=Depends(get_db)):
+    canonical = normalize_saved_search(body.search)
+    scope = [ShopSavedSearch.tenant_id == auth.tenant_id,
+             ShopSavedSearch.user_id == auth.user_id,
+             ShopSavedSearch.search_key == canonical]
+    row = await db.scalar(select(ShopSavedSearch).where(*scope))
+    if row:
+        row.query = body.query.strip()
+        row.search = canonical
+        row.updated_at = datetime.utcnow()
+        await db.commit()
+        return {"saved_search": _saved_search_public(row)}
+    row = ShopSavedSearch(tenant_id=auth.tenant_id, user_id=auth.user_id,
+                          query=body.query.strip(), search=canonical,
+                          search_key=canonical)
+    db.add(row)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        row = await db.scalar(select(ShopSavedSearch).where(*scope))
+        if not row:
+            raise HTTPException(409, "saved search could not be saved") from None
+    return {"saved_search": _saved_search_public(row)}
+
+
+@router.patch("/saved-searches/{saved_search_id}")
+async def rename_saved_search(saved_search_id: str, body: SavedSearchRenameIn,
+                              auth: AuthContext = Depends(get_auth),
+                              db=Depends(get_db)):
+    row = await db.scalar(select(ShopSavedSearch).where(
+        ShopSavedSearch.id == saved_search_id,
+        ShopSavedSearch.tenant_id == auth.tenant_id,
+        ShopSavedSearch.user_id == auth.user_id))
+    if not row:
+        raise HTTPException(404, "saved search not found")
+    row.query = body.query.strip()
+    row.updated_at = datetime.utcnow()
+    await db.commit()
+    return {"saved_search": _saved_search_public(row)}
+
+
+@router.delete("/saved-searches/{saved_search_id}")
+async def delete_saved_search(saved_search_id: str,
+                              auth: AuthContext = Depends(get_auth),
+                              db=Depends(get_db)):
+    row = await db.scalar(select(ShopSavedSearch).where(
+        ShopSavedSearch.id == saved_search_id,
+        ShopSavedSearch.tenant_id == auth.tenant_id,
+        ShopSavedSearch.user_id == auth.user_id))
+    if row:
+        await db.delete(row)
+        await db.commit()
+    return {"ok": True}
 
 
 @router.get("/wishlist")

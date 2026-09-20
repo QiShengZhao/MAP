@@ -40,6 +40,8 @@ const th: Record<string, string> = {
 
   "cart.mixedCurrency": "กรุณาชำระเงินตะกร้าปัจจุบันก่อนเพิ่มสินค้าในสกุลเงินอื่น",
   "market.currency": "สกุลเงินสินค้า",
+  "market.attribute": "แอตทริบิวต์",
+  "market.value": "ค่า",
   "market.merchants": "สำรวจร้านค้า",
   "market.merchantsHint": "ค้นพบผู้ขายที่เปิดให้บริการและเลือกชมสินค้า",
   "compare.title": "เปรียบเทียบสินค้า",

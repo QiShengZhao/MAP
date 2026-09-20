@@ -56,13 +56,18 @@ class ProductBundleItem(Base):
     """捆绑商品子件。parent 是可售捆绑 SKU，child 是真实商品；下单按 qty 展开。"""
     __tablename__ = "product_bundle_items"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "parent_id", "child_id",
+        UniqueConstraint("tenant_id", "parent_id", "child_id", "variant_id",
                          name="uq_product_bundle_items_tenant_parent_child"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     parent_id: Mapped[str] = mapped_column(String(36), index=True)
     child_id: Mapped[str] = mapped_column(String(36), index=True)
+    # A bundle component is a concrete child SKU. Empty means the child
+    # product itself is the SKU and is only valid when that child has no
+    # variants; variant-bearing children must name the exact variant.
+    variant_id: Mapped[str] = mapped_column(String(36), default="",
+                                            index=True)
     qty: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 

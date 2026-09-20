@@ -26,6 +26,16 @@ log = logging.getLogger("api.shop.order.internal")
 router = APIRouter(prefix="/internal/orders", tags=["internal"])
 get_db = get_db_for(ORDER)
 
+PAID_ORDER_STATUSES = frozenset({
+    "paid", "processing", "partially_shipped", "shipped", "delivered",
+    "partially_refunded", "refunded", "completed",
+})
+
+
+def _order_has_payment_fact(order: Order) -> bool:
+    """Payment fact from Order authority; never from a review request field."""
+    return bool(order.paid_at) or order.status in PAID_ORDER_STATUSES
+
 # A process can die after an idempotent ORDER mutation has committed but before
 # its receipt outcome is marked. Do not let that narrow crash window strand a
 # signed Stripe event forever; immediate retries remain blocked, while a later
@@ -60,10 +70,13 @@ def _merchant_order_snapshot(order: Order) -> dict:
         "currency": order.currency,
         "subtotal_cents": int(order.subtotal_cents or 0),
         "shipping_fee_cents": int(order.shipping_fee_cents or 0),
+        "brokerage_fee_cents": int(getattr(order, "brokerage_fee_cents", 0) or 0),
         "discount_cents": int(order.discount_cents or 0),
         "tax_cents": int(order.tax_cents or 0),
         "duty_cents": int(order.duty_cents or 0),
         "total_cents": int(order.total_cents or 0),
+        "quote_id": getattr(order, "quote_id", "") or "",
+        "quote_snapshot": getattr(order, "quote_snapshot", None) or {},
         "refunded_cents": int(order.refunded_cents or 0),
         "coupon_code": order.coupon_code or "",
         "address": dict(order.address or {}),
@@ -520,6 +533,20 @@ class PromoActiveIn(BaseModel):
     active: bool
 
 
+class PromoRuleUpdateIn(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+    expected_version: int = Field(ge=1)
+    name: str = Field(min_length=1, max_length=128)
+    kind: str = Field(min_length=1, max_length=32)
+    payload: dict = Field(default_factory=dict)
+    stack_group: str = Field(default="", max_length=64)
+    exclusive: bool = False
+    starts_at: str | None = None
+    ends_at: str | None = None
+    priority: int = Field(default=100, ge=0)
+    active: bool = True
+
+
 def _promo_snapshot(rule: ShopPromoRule) -> dict:
     return {
         "id": rule.id, "tenant_id": rule.tenant_id, "name": rule.name,
@@ -528,6 +555,7 @@ def _promo_snapshot(rule: ShopPromoRule) -> dict:
         "starts_at": rule.starts_at.isoformat() if rule.starts_at else None,
         "ends_at": rule.ends_at.isoformat() if rule.ends_at else None,
         "priority": rule.priority, "active": bool(rule.active),
+        "version": int(getattr(rule, "version", 1) or 1),
         "created_at": rule.created_at.isoformat(),
     }
 
@@ -685,6 +713,8 @@ async def review_item(order_item_id: str, user_id: str = Query(...),
         "variant_label": item.variant_label or "",
         "product_name": item.product_name, "qty": item.qty,
         "delivered": order.status == "delivered",
+        "paid": _order_has_payment_fact(order),
+        "verified_purchase": _order_has_payment_fact(order),
         "seller_tenant_id": order.seller_tenant_id,
     }
 
@@ -739,6 +769,35 @@ async def create_promo_rule(req: PromoRuleIn, db=Depends(get_db)):
         active=req.active)
     await db.commit()
     return _promo_snapshot(rule)
+
+
+@router.put("/promo-rules/{rule_id}", dependencies=[Depends(verify_internal)])
+async def update_promo_rule(rule_id: str, req: PromoRuleUpdateIn,
+                            db=Depends(get_db)):
+    row = await db.scalar(select(ShopPromoRule).where(
+        ShopPromoRule.id == rule_id,
+        ShopPromoRule.tenant_id == req.tenant_id).with_for_update())
+    if row is None:
+        raise HTTPException(404, "promo rule not found")
+    current = int(getattr(row, "version", 1) or 1)
+    if current != req.expected_version:
+        raise HTTPException(409, detail={
+            "code": "promo_activity_version_conflict",
+            "expected_version": req.expected_version,
+            "current_version": current,
+        })
+    row.name = req.name.strip()
+    row.kind = req.kind.strip()
+    row.payload = dict(req.payload or {})
+    row.stack_group = req.stack_group
+    row.exclusive = req.exclusive
+    row.starts_at = _parse_promo_time(req.starts_at)
+    row.ends_at = _parse_promo_time(req.ends_at)
+    row.priority = req.priority
+    row.active = req.active
+    row.version = current + 1
+    await db.commit()
+    return _promo_snapshot(row)
 
 
 @router.patch("/promo-rules/{rule_id}/active",

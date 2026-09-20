@@ -7,6 +7,7 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 const product = read("src/pages/shop.tsx");
 const ui = read("src/components/ui.tsx");
 const layout = read("src/components/layout.tsx");
+const app = read("src/App.tsx");
 const sticky = read("src/components/experience/StickyBar.tsx");
 const pkg = JSON.parse(read("package.json"));
 
@@ -34,6 +35,10 @@ requireText(product, "cart.removeItem", "cart removal controls need item-specifi
 requireText(layout, "aria-labelledby=\"cart-drawer-title\"", "cart dialog needs an accessible name");
 requireText(layout, "event.key !== \"Tab\"", "cart dialog must keep keyboard focus inside the modal");
 requireText(layout, "previousFocus.current?.focus()", "cart dialog must return focus to its trigger");
+requireText(layout, "fallbackFocusRef", "cart dialog needs a safe focus fallback when its trigger unmounts");
+requireText(layout, "data-cart-drawer-backdrop", "cart dialog backdrop must use the shared close path");
+requireText(app, "function ShopfrontStateProviders", "all Shopfront routes need one stable provider composition");
+requireText(app, "<ShopfrontStateProviders>", "routes must render inside the stable provider composition");
 requireText(sticky, "tabIndex={show ? 0 : -1}", "off-screen sticky CTA must not remain keyboard-focusable");
 
 console.log("purchase path UI contract: ok");

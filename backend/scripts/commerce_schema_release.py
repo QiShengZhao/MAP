@@ -47,11 +47,14 @@ from app.infra.db_base import Base  # noqa: E402
 from app.infra.db_bindings import ERP, ORDER, tables_of  # noqa: E402
 from app.infra.owned_schema import (apply_owner_scoped_rls,
                                     owner_scoped_rls_issues)  # noqa: E402
+from app.observability.t15_signal_outbox import T15SignalOutbox  # noqa: F401,E402
 
 # Register only commerce model metadata.  Do not import app.domain (its package
 # initializer registers platform/Agent authority models) or the ``agent``
 # package.  Some catalog tables are loaded only to resolve cross-domain FK
-# metadata; this runner never emits their DDL.
+# metadata; the explicit T15 import above registers the ERP-owned signal
+# outbox without importing platform/Agent authority.  This runner never emits
+# catalog DDL.
 from MAPstore.backend.domain import (  # noqa: F401,E402
     c4_product_model,
     c5_storefront_models,

@@ -2,9 +2,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 
-const vite = await createServer({ root: process.cwd(), server: { middlewareMode: true }, appType: "custom" });
+const vite = await createTestViteServer({ root: process.cwd(), appType: "custom" });
 const {
   ANALYTICS_OPERATIONAL_EVENTS,
   consentForAnalyticsEvent,

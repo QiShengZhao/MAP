@@ -290,7 +290,17 @@ def _tenant_owned_tables(db_name: str) -> tuple[str, ...]:
 
 async def _apply_rls(conn, db_name: str) -> None:
     """Apply tenant RLS to exactly the requested logical owner's tables."""
-    await apply_owner_scoped_rls(conn, _tenant_owned_tables(db_name))
+    mapping_table = "platform_category_mappings"
+    generic_tables = tuple(name for name in _tenant_owned_tables(db_name)
+                           if name != mapping_table)
+    await apply_owner_scoped_rls(conn, generic_tables)
+    if db_name == CATALOG and mapping_table in tables_of(db_name):
+        from app.infra.platform_category_mapping_security import (
+            apply_platform_category_mapping_security,
+            harden_platform_category_mapping_grants,
+        )
+        await conn.run_sync(apply_platform_category_mapping_security)
+        await conn.run_sync(harden_platform_category_mapping_grants)
 
 
 _RUNTIME_ROLE = {
@@ -315,6 +325,9 @@ async def _grant_runtime(conn, db_name: str) -> None:
     role = _RUNTIME_ROLE[db_name]
     await conn.execute(text(f'GRANT USAGE ON SCHEMA public TO "{role}"'))
     for name in tables_of(db_name):
+        if db_name == CATALOG and name == "platform_category_mappings":
+            await conn.execute(text(f'GRANT SELECT ON TABLE "{name}" TO "{role}"'))
+            continue
         await conn.execute(text(
             f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "{name}" '
             f'TO "{role}"'))
@@ -545,7 +558,16 @@ async def _rls_issues_conn(conn, db_name: str) -> list[str]:
     release mutation target, and the release path must leave that policy
     untouched.
     """
-    return await owner_scoped_rls_issues(conn, _tenant_owned_tables(db_name))
+    mapping_table = "platform_category_mappings"
+    generic_tables = tuple(name for name in _tenant_owned_tables(db_name)
+                           if name != mapping_table)
+    issues = await owner_scoped_rls_issues(conn, generic_tables)
+    if db_name == CATALOG and mapping_table in tables_of(db_name):
+        from app.infra.platform_category_mapping_security import (
+            platform_category_mapping_security_issues,
+        )
+        issues.extend(await conn.run_sync(platform_category_mapping_security_issues))
+    return sorted(set(issues))
 
 
 async def _search_issues(url: str, db_name: str) -> list[str]:

@@ -16,7 +16,9 @@ _PROVIDERS: dict[str, type[PaymentProvider]] = {}
 def _registry() -> dict[str, type[PaymentProvider]]:
     if not _PROVIDERS:
         from .stripe import StripePaymentProvider
+        from .acceptance import T12AcceptancePaymentProvider
         _PROVIDERS["stripe"] = StripePaymentProvider
+        _PROVIDERS["t12_acceptance"] = T12AcceptancePaymentProvider
     return _PROVIDERS
 
 

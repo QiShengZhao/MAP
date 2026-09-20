@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer } from "vite";
+import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 
 // The repository has no DOM-test dependency. This deliberately small host is
 // enough to mount React DOM and exercise the real React Query hook without
@@ -105,19 +105,19 @@ function restoreGlobals() {
 
 let vite;
 try {
-  vite = await createServer({ root: process.cwd(), server: { middlewareMode: true }, appType: "custom" });
+  vite = await createTestViteServer({ root: process.cwd(), appType: "custom" });
   const React = await import("react");
   const { act } = React;
   const { createRoot } = await import("react-dom/client");
   const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
   const { shopApi } = await vite.ssrLoadModule("/src/api/client.ts");
   const { useShippingQuote } = await vite.ssrLoadModule("/src/api/shipping-quote.ts");
-  const { isShippingQuoteReady } = await vite.ssrLoadModule("/src/lib/shipping-quote.ts");
+  const { hasKnownTaxQuote, isShippingQuoteReady } = await vite.ssrLoadModule("/src/lib/shipping-quote.ts");
   const originalQuote = shopApi.getShippingQuote;
   const requests = [];
   const snapshots = [];
-  shopApi.getShippingQuote = (country, items, shop, signal) => new Promise((resolve) => {
-    requests.push({ country, items, shop, signal, resolve });
+  shopApi.getShippingQuote = (country, items, shop, signal) => new Promise((resolve, reject) => {
+    requests.push({ country, items, shop, signal, resolve, reject });
   });
 
   function Probe({ country, variantId, quantity, currency }) {
@@ -127,7 +127,7 @@ try {
       lines: [{ productId: "sku-product", variantId, quantity }],
       revision: `${currency}:${quantity * 1000}`,
     });
-    const ready = isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency);
+    const ready = isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency, quote.data?.shipping_fee_cents, quote.data?.tax);
     snapshots.push({ country, variantId, quantity, currency, fee: quote.isCurrent ? quote.data?.shipping_fee_cents : undefined, ready });
     return React.createElement("button", { disabled: !ready }, quote.isCurrent ? String(quote.data?.shipping_fee_cents) : "requoting");
   }
@@ -153,7 +153,7 @@ try {
   await render({ country: "CA", variantId: "red", quantity: 1, currency: "USD" });
   assert.equal(requests.length, 2, "destination change starts a replacement quote");
   assert.equal(requests[0].signal.aborted, true, "country A request receives React Query cancellation");
-  requests[0].resolve({ currency: "USD", shipping_fee_cents: 111 });
+  requests[0].resolve({ currency: "USD", shipping_fee_cents: 111, tax: { collected: false, due_on_delivery_cents: 0 } });
   await flush();
   assert.equal(snapshots.at(-1).fee, undefined, "late country A response is never rendered for country B");
   assert.equal(disabled(container.firstChild), true, "re-quoting keeps the DOM submit gate disabled");
@@ -161,16 +161,32 @@ try {
   await render({ country: "CA", variantId: "blue", quantity: 2, currency: "USD" });
   assert.equal(requests.length, 3, "SKU and quantity change starts another quote");
   assert.equal(requests[1].signal.aborted, true, "superseded country B quote is cancelled");
-  requests[1].resolve({ currency: "USD", shipping_fee_cents: 222 });
+  requests[1].resolve({ currency: "USD", shipping_fee_cents: 222, tax: { collected: false, due_on_delivery_cents: 0 } });
   await flush();
   assert.equal(snapshots.at(-1).fee, undefined, "old SKU/quantity fee stays hidden while re-quoting");
   assert.equal(disabled(container.firstChild), true, "the DOM gate remains disabled before the new quote settles");
 
-  requests[2].resolve({ currency: "EUR", shipping_fee_cents: 333 });
-  await flush();
+  requests[2].resolve({ currency: "EUR", shipping_fee_cents: 333, tax: { collected: false, due_on_delivery_cents: 0 } });
+  const settlementDeadline = Date.now() + 2_000;
+  while (snapshots.at(-1)?.fee !== 333 && Date.now() < settlementDeadline) {
+    await flush();
+  }
   assert.equal(snapshots.at(-1).fee, 333, "the current response may render for disclosure");
   assert.equal(snapshots.at(-1).ready, false, "a quote in a different currency cannot unlock checkout");
   assert.equal(disabled(container.firstChild), true, "currency mismatch is disabled in the mounted DOM probe");
+
+  assert.equal(hasKnownTaxQuote({ status: "not_quoted", amount_cents: null }), false, "not_quoted tax cannot be treated as zero");
+  assert.equal(isShippingQuoteReady(true, "USD", "USD", 100, { status: "not_quoted", amount_cents: null }), false, "not_quoted tax keeps checkout locked");
+  assert.equal(isShippingQuoteReady(true, "USD", "USD", 100, { collected: false, due_on_delivery_cents: 0 }), true, "explicit zero due-on-delivery tax is known");
+  assert.equal(isShippingQuoteReady(true, "USD", "USD", 100, { collected: true, payable_cents: 0 }), true, "explicit zero collected tax is known");
+
+  await render({ country: "CA", variantId: "green", quantity: 3, currency: "USD" });
+  assert.equal(requests.length, 4, "another basket identity starts a fresh quote");
+  assert.equal(disabled(container.firstChild), true, "refreshing after a settled quote cannot keep the old submit gate open");
+  requests[3].reject(new Error("network unavailable"));
+  await flush();
+  assert.equal(snapshots.at(-1).ready, false, "a failed refresh cannot keep the previous quote ready");
+  assert.equal(disabled(container.firstChild), true, "a failed refresh keeps the DOM submit gate disabled");
 
   await act(async () => { root.unmount(); });
   client.clear();
@@ -180,4 +196,4 @@ try {
   restoreGlobals();
 }
 
-console.log("shipping quote lifecycle: mounted React Query cancellation, late-response hiding, re-quote gate, and currency mismatch checks passed");
+  console.log("shipping quote lifecycle: cancellation, stale-response hiding, currency/tax gates, and failed-refresh lock passed");

@@ -1,13 +1,36 @@
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion, CheckoutResult, OrderSummary, OrderDetail, ReturnRequest, MarketplaceProductsParams } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion, CheckoutResult, OrderSummary, OrderDetail, ReturnRequest, MarketplaceProductsParams, ShippingQuote } from "./types";
 import { session } from "./session";
 import { analyticsSessionId } from "@/lib/analytics";
 
 export class ShopApiError extends Error {
   status?: number;
+  code?: string;
+  details?: Record<string, unknown>;
 }
 
 export interface StorefrontThemeResponse {
   theme: Partial<Record<"primary" | "font" | "radius", string>> | null;
+}
+
+export interface StorefrontActivity {
+  id: string;
+  name: string;
+  kind: string;
+  version: number;
+  starts_at: string;
+  ends_at: string;
+  collection_handle: string;
+  market_countries: string[];
+  eligibility: { requires_login?: boolean; member_tiers?: string[] };
+  discount_payload: Record<string, unknown>;
+}
+
+export interface SavedSearchRecord {
+  id: string;
+  query: string;
+  search: string;
+  created_at: string;
+  updated_at: string;
 }
 
 /**
@@ -17,6 +40,9 @@ export interface StorefrontThemeResponse {
  * 接口挂了就该显式报错，拿假商品把故障盖住会让人以为站点是好的，
  * 直到用户下单才发现商品根本不存在。
  */
+// This expression is intentionally compile-time friendly: Vite replaces both
+// env values during a production build, so the fallback branch is unreachable
+// even if a deployment environment accidentally exports VITE_USE_MOCK=1.
 const USE_MOCK = import.meta.env.DEV && import.meta.env.VITE_USE_MOCK === "1";
 
 /** 是否已落入 mock 演示数据（供 UI 提示「演示数据」角标） */
@@ -120,14 +146,27 @@ export async function req<T>(
   if (!res.ok) {
     if (res.status === 401 && auth) session.clear();   // 令牌过期即登出
     let msg = res.statusText;
+    let ecode: unknown;
+    let edetails: Record<string, unknown> | undefined;
     try {
       const j = await res.json();
-      msg = j.detail || j.message || msg;
+      const detail = j.detail;
+      if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+        msg = detail.message || detail.code || j.message || msg;
+        ecode = detail.code;
+        edetails = detail;
+      } else {
+        msg = detail || j.error?.message || j.message || msg;
+        ecode = j.error?.code;
+        edetails = j.error?.details;
+      }
     } catch {
       /* ignore */
     }
-    const e = new ShopApiError(msg);
+    const e = new ShopApiError(String(msg));
     e.status = res.status;
+    if (ecode) e.code = String(ecode);
+    if (edetails) e.details = edetails;
     throw e;
   }
   if (res.status === 204) return undefined as T;
@@ -165,6 +204,37 @@ function toReview(r: any): Review {
   };
 }
 
+type ReviewSummary = { average: number; count: number };
+export type ReviewFeed = { reviews: Review[]; summary?: ReviewSummary };
+
+function toReviewFeed(response: unknown): ReviewFeed {
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    throw new ShopApiError("Invalid reviews response");
+  }
+  const payload = response as Record<string, unknown>;
+  if (!Array.isArray(payload.reviews)) throw new ShopApiError("Invalid reviews response");
+  const reviews = payload.reviews.map((review) => {
+    if (!review || typeof review !== "object") throw new ShopApiError("Invalid reviews response");
+    const row = review as Record<string, unknown>;
+    if (typeof row.id !== "string" || !Number.isInteger(row.rating) || Number(row.rating) < 1 || Number(row.rating) > 5) {
+      throw new ShopApiError("Invalid reviews response");
+    }
+    return toReview(review);
+  });
+  const rawSummary = payload.summary;
+  if (rawSummary === undefined || rawSummary === null) return { reviews };
+  if (!rawSummary || typeof rawSummary !== "object" || Array.isArray(rawSummary)) {
+    throw new ShopApiError("Invalid reviews response");
+  }
+  const summary = rawSummary as Record<string, unknown>;
+  const average = Number(summary.average);
+  const count = Number(summary.count);
+  if (!Number.isFinite(average) || average < 0 || average > 5 || !Number.isInteger(count) || count < 0) {
+    throw new ShopApiError("Invalid reviews response");
+  }
+  return { reviews, ...(count > 0 ? { summary: { average, count } } : {}) };
+}
+
 function toProductList(r: any): ProductListResult {
   const items = pick<Product>(r, "products");
   return {
@@ -176,6 +246,21 @@ function toProductList(r: any): ProductListResult {
     facets: r?.facets,
     currencies: r?.currencies,
   };
+}
+
+/** Published storefronts must receive the catalog's real product envelope.
+ * A malformed 200 response is an outage, not an empty merchant catalog, and
+ * a server-side fallback marker must never be rendered as published stock.
+ */
+function toStorefrontProductList(response: unknown): ProductListResult {
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    throw new ShopApiError("Invalid storefront products response");
+  }
+  const payload = response as Record<string, unknown>;
+  if (!Array.isArray(payload.products) || payload.fallback === true) {
+    throw new ShopApiError("Invalid storefront products response");
+  }
+  return toProductList(payload);
 }
 
 /** Public storefront theme contract: only 200 with `theme: null` means base design. */
@@ -198,6 +283,15 @@ function toStorefrontThemeResponse(response: unknown): StorefrontThemeResponse {
     theme[key] = source[key];
   }
   return { theme };
+}
+
+function toContentItems(response: unknown): ContentItem[] {
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    throw new ShopApiError("Invalid content response");
+  }
+  const items = (response as Record<string, unknown>).items;
+  if (!Array.isArray(items)) throw new ShopApiError("Invalid content response");
+  return items as ContentItem[];
 }
 
 /**
@@ -265,7 +359,7 @@ export const shopApi = {
   /** Published storefront collection data must fail visibly instead of using
    * mock products when its real merchant catalog is unavailable. */
   getStorefrontProducts: (params: Record<string, string | number | undefined>): Promise<ProductListResult> =>
-    req<any>("/v1/shop/products", { query: params }).then(toProductList),
+    req<unknown>("/v1/shop/products", { query: params }).then(toStorefrontProductList),
 
   getProduct: (idOrSlug: string, shop?: string) =>
     withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`, {
@@ -277,14 +371,9 @@ export const shopApi = {
   getCartProduct: (id: string, shop?: string) =>
     req<Product>(`/v1/shop/products/${encodeURIComponent(id)}`, { query: shop ? { shop } : undefined }),
 
-  getShippingQuote: (country: string, items: string, shop?: string, signal?: AbortSignal) =>
-    req<{ currency: string; subtotal_cents: number; shipping_fee_cents: number; total_cents: number;
-      zone: string; service_level: string; eta_min_business_days: number;
-      eta_max_business_days: number; zone_details?: { free_shipping_threshold_cents: number;
-        free_shipping_max_weight_g: number }; tax: { payable_cents: number; tax_cents: number;
-          duty_cents: number; due_on_delivery_cents: number; collected: boolean;
-          incoterm: "DDP" | "DDU" } }>(
-      "/v1/shop/quote", { query: { country, items, shop }, signal }),
+  getShippingQuote: (country: string, items: string, shop?: string, signal?: AbortSignal, currency?: string) =>
+    req<ShippingQuote>(
+      "/v1/shop/quote", { query: { country, items, shop, currency }, signal }),
 
   getShippingZones: () =>
     req<{ zones: Array<{ name: string; countries: string[] }> }>("/v1/shop/zones"),
@@ -294,13 +383,13 @@ export const shopApi = {
     req<{ methods: Array<{ code: string; display_name: string; kind: string; cod: boolean }> }>(
       "/v1/shop/payment-methods", { query: { country, currency, shop, items } }),
 
-  getReviews: (idOrSlug: string, shop?: string): Promise<Review[]> =>
+  getReviews: (idOrSlug: string, shop?: string): Promise<ReviewFeed> =>
     withMock(
       req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`, {
         query: shop ? { shop } : undefined,
       })
-        .then((r) => pick<any>(r, "reviews").map(toReview)),
-      (mock) => mock.mockReviews(idOrSlug),
+        .then(toReviewFeed),
+      (mock) => ({ reviews: mock.mockReviews(idOrSlug).map(toReview) }),
     ),
 
   getProductQa: (idOrSlug: string, shop?: string): Promise<{ questions: ProductQuestion[] }> =>
@@ -326,6 +415,10 @@ export const shopApi = {
     req<any>(`/v1/shop/storefront/pages/${encodeURIComponent(slug)}`, {
       query: { session_id: sessionId || undefined },
     }),
+  getStorefrontActivities: (shop: string, collection: string, country = "") =>
+    req<{ activities: StorefrontActivity[] }>("/v1/shop/storefront/activities", {
+      query: { shop, collection, country }, auth: true,
+    }),
 
   // ---------- 合集 / 促销 / 套装 ----------
   getCollection: (handle: string, params?: Record<string, any>): Promise<ProductListResult> =>
@@ -347,7 +440,7 @@ export const shopApi = {
   getAllReviews: (params?: Record<string, any>): Promise<Review[]> =>
     withMock(
       req<any>("/v1/shop/reviews", { query: params })
-        .then((r) => pick<any>(r, "reviews").map(toReview)),
+        .then((r) => toReviewFeed(r).reviews),
       (mock) => mock.mockAllReviews(params),
     ),
 
@@ -367,7 +460,7 @@ export const shopApi = {
   // ---------- 平台内容（banner / 公告 / CMS 页） ----------
   /** 免登录只读：items[]，每项含 id/handle/content_type/title/body/image_url/link_url */
   getContent: (type?: string): Promise<ContentItem[]> =>
-    req<any>(`/v1/shop/content${type ? `?type=${encodeURIComponent(type)}` : ""}`).then((r) => r?.items ?? []),
+    req<unknown>(`/v1/shop/content${type ? `?type=${encodeURIComponent(type)}` : ""}`).then(toContentItems),
 
   // ---------- 营销互动 ----------
   subscribeNewsletter: (payload: { email: string; lang?: string }) =>
@@ -396,6 +489,16 @@ export const shopApi = {
   removeFromWishlist: (product_id: string) =>
     req<{ ok: boolean }>(`/v1/shop/wishlist/${encodeURIComponent(product_id)}`,
                          { method: "DELETE", auth: true }),
+
+  // ---------- 保存搜索（登录用户服务端持久化，游客仍走 localStorage） ----------
+  getSavedSearches: (page = 1, page_size = 12): Promise<{ saved_searches: SavedSearchRecord[]; total: number; page: number; page_size: number; has_more: boolean }> =>
+    req("/v1/shop/saved-searches", { query: { page, page_size }, auth: true }),
+  saveSavedSearch: (payload: { query: string; search: string }) =>
+    req<{ saved_search: SavedSearchRecord }>("/v1/shop/saved-searches", { method: "POST", body: payload, auth: true }),
+  renameSavedSearch: (id: string, query: string) =>
+    req<{ saved_search: SavedSearchRecord }>(`/v1/shop/saved-searches/${encodeURIComponent(id)}`, { method: "PATCH", body: { query }, auth: true }),
+  removeSavedSearch: (id: string) =>
+    req<{ ok: boolean }>(`/v1/shop/saved-searches/${encodeURIComponent(id)}`, { method: "DELETE", auth: true }),
 
   // ---------- 下单 ----------
   createOrder: (payload: unknown, idempotencyKey: string): Promise<CheckoutResult> =>

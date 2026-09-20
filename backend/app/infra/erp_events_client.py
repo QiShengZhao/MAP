@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import HTTPException
 
 from app.infra.service_client import ServiceClient
+from app.infra.trace import get_trace_id
 
 
 class ErpEventsClient(ServiceClient):
@@ -18,6 +19,10 @@ class ErpEventsClient(ServiceClient):
     async def dead_letters(self, *, tenant_id: str,
                            limit: int = 100) -> list[dict]:
         self._require_remote()
+        audit_metadata = dict(metadata or {})
+        request_id = get_trace_id()
+        if request_id:
+            audit_metadata.setdefault("request_id", request_id)
         data = await self._call(
             "GET", "/internal/erp/events/dead",
             params={"tenant_id": tenant_id, "limit": limit})
@@ -91,7 +96,7 @@ class ErpEventsClient(ServiceClient):
                   "actor_kind": actor_kind, "action": action,
                   "entity_type": entity_type, "entity_id": entity_id,
                   "before": before or {}, "after": after or {},
-                  "metadata": metadata or {}})
+                  "metadata": audit_metadata})
         return str(data.get("id", ""))
 
 

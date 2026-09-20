@@ -476,7 +476,7 @@ export function WishlistPage() {
 export function ReviewsPage() {
   const { t } = useI18n();
   useSeo({ title: t("reviews.title"), description: t("reviews.sub") });
-  const { data, isLoading } = useAllReviews();
+  const { data, isLoading, isError, refetch } = useAllReviews();
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("reviews.title") }]} />
@@ -484,6 +484,11 @@ export function ReviewsPage() {
       {isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-32" />)}
+        </div>
+      ) : isError ? (
+        <div className="rounded-2xl border border-err/30 bg-err/10 p-6 text-center" role="alert" data-review-state="error">
+          <p className="font-sans text-lg font-semibold text-err">{t("common.loadError")}</p>
+          <button type="button" className="btn-outline mt-4 border-err/40 text-err" onClick={() => void refetch()}>{t("common.retry")}</button>
         </div>
       ) : !data || data.length === 0 ? (
         <EmptyState title={t("reviews.empty")} hint="Global reviews appear here once the reviews feed is connected." />

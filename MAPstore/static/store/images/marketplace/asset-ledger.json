@@ -1,0 +1,137 @@
+{
+  "schema": "map.visual-asset-ledger/v1",
+  "generated_at": "2026-09-11",
+  "policy": {
+    "marketing_only": true,
+    "no_generated_product_images": true,
+    "source_prompt_records": "docs/shop-visual-assets.md"
+  },
+  "assets": [
+    {
+      "id": "global-marketplace-v2",
+      "source": {
+        "file": "docs/assets/shop/global-marketplace-v2.png",
+        "delivery_source": "MAPstore/webfront/apps/shopfront/public/images/marketplace/global-marketplace-v2.jpg",
+        "format": "jpeg",
+        "width": 1672,
+        "height": 941
+      },
+      "generation": {
+        "generator": "built-in imagegen",
+        "prompt_record": "docs/shop-visual-assets.md#global-marketplace-v2",
+        "prompt_status": "recorded",
+        "review_status": "approved-for-decorative-marketing"
+      },
+      "derivatives": [
+        { "file": "images/marketplace/global-marketplace-v2-640.avif", "format": "avif", "width": 640, "height": 360 },
+        { "file": "images/marketplace/global-marketplace-v2-1280.avif", "format": "avif", "width": 1280, "height": 720 },
+        { "file": "images/marketplace/global-marketplace-v2-1672.avif", "format": "avif", "width": 1672, "height": 942 }
+      ],
+      "crop": {
+        "desktop_focus": "right-60-percent-product-assortment",
+        "mobile_focus": "center-right-assortment-with-safe-crop",
+        "rtl": "mirror-art-only"
+      },
+      "alt": "",
+      "decorative": true,
+      "pages": ["Shopfront HomePage", "ERP storefront artwork picker"],
+      "references": { "home": "src/components/home.tsx", "erp": "apps/erp/src/storefront/artwork-library.ts" }
+    },
+    {
+      "id": "global-discovery-v1",
+      "source": {
+        "file": "docs/assets/shop/global-discovery-v1.png",
+        "delivery_source": "MAPstore/webfront/apps/shopfront/public/images/marketplace/global-discovery-v1.jpg",
+        "format": "jpeg",
+        "width": 1916,
+        "height": 821
+      },
+      "generation": {
+        "generator": "built-in imagegen",
+        "prompt_record": "docs/shop-visual-assets.md#global-discovery-v1",
+        "prompt_status": "recorded",
+        "review_status": "approved-for-decorative-marketing"
+      },
+      "derivatives": [
+        { "file": "images/marketplace/global-discovery-v1-640.avif", "format": "avif", "width": 640, "height": 280 },
+        { "file": "images/marketplace/global-discovery-v1-1280.avif", "format": "avif", "width": 1280, "height": 552 },
+        { "file": "images/marketplace/global-discovery-v1-1916.avif", "format": "avif", "width": 1920, "height": 824 }
+      ],
+      "crop": {
+        "desktop_focus": "right-55-percent-subject-cluster",
+        "mobile_focus": "right-62-percent-with-ivory-copy-backdrop",
+        "rtl": "mirror-art-only"
+      },
+      "alt": "",
+      "decorative": true,
+      "pages": ["Shopfront HomePage", "ERP storefront artwork picker"],
+      "references": { "home": "src/components/home.tsx", "erp": "apps/erp/src/storefront/artwork-library.ts" }
+    },
+    {
+      "id": "crafted-parcel-v1",
+      "source": {
+        "file": "docs/assets/shop/crafted-parcel-v1.png",
+        "delivery_source": "MAPstore/webfront/apps/shopfront/public/images/marketplace/crafted-parcel-v1.jpg",
+        "format": "jpeg",
+        "width": 1586,
+        "height": 992
+      },
+      "generation": {
+        "generator": "built-in imagegen",
+        "prompt_record": "docs/shop-visual-assets.md#crafted-parcel-v1",
+        "prompt_status": "recorded",
+        "review_status": "approved-for-decorative-marketing"
+      },
+      "derivatives": [
+        { "file": "images/marketplace/crafted-parcel-v1-640.avif", "format": "avif", "width": 640, "height": 400 },
+        { "file": "images/marketplace/crafted-parcel-v1-1280.avif", "format": "avif", "width": 1280, "height": 800 },
+        { "file": "images/marketplace/crafted-parcel-v1-1586.avif", "format": "avif", "width": 1592, "height": 992 }
+      ],
+      "crop": {
+        "desktop_focus": "center-60-percent-parcel-and-ribbons",
+        "mobile_focus": "center-subject-preserved",
+        "rtl": "mirror-art-only"
+      },
+      "alt": "",
+      "decorative": true,
+      "pages": ["ERP storefront artwork picker", "merchant storefront hero option"],
+      "references": { "erp": "apps/erp/src/storefront/artwork-library.ts" }
+    },
+    {
+      "id": "product-image-unavailable-v1",
+      "kind": "product-fallback",
+      "source": {
+        "file": "images/marketplace/product-image-unavailable-v1.png",
+        "delivery_source": "MAPstore/webfront/apps/shopfront/public/images/marketplace/product-image-unavailable-v1.png",
+        "format": "png",
+        "width": 1254,
+        "height": 1254
+      },
+      "generation": {
+        "generator": "built-in imagegen",
+        "prompt_record": "docs/shop-visual-assets.md#product-image-unavailable-v1",
+        "prompt_status": "recorded-brief-source-prompt-not-in-workspace",
+        "review_status": "approved-for-honest-fallback"
+      },
+      "derivatives": [
+        { "file": "images/marketplace/product-image-unavailable-v1-320.avif", "format": "avif", "width": 320, "height": 320 },
+        { "file": "images/marketplace/product-image-unavailable-v1-640.avif", "format": "avif", "width": 640, "height": 640 },
+        { "file": "images/marketplace/product-image-unavailable-v1-960.avif", "format": "avif", "width": 960, "height": 960 }
+      ],
+      "crop": {
+        "desktop_focus": "full-frame abstract neutral composition",
+        "mobile_focus": "full-frame abstract neutral composition",
+        "rtl": "symmetric artwork; no text to mirror"
+      },
+      "alt": "",
+      "decorative": true,
+      "visible_status_text": {
+        "en": "Merchant has not provided a product image",
+        "zh_cn": "商家暂未提供商品图片"
+      },
+      "not_product_photography": true,
+      "pages": ["Shopfront ProductCard", "Shopfront ProductPage", "Shopfront store and search listings"],
+      "references": { "shared_image_component": "src/components/ui.tsx", "pdp": "src/pages/shop.tsx" }
+    }
+  ]
+}

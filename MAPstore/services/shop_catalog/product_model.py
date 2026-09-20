@@ -1,4 +1,7 @@
 """C4 商品模型服务层：属性模板 / 属性赋值 / 捆绑 / 关系。"""
+import hashlib
+import json
+
 from sqlalchemy import delete, select
 
 from MAPstore.backend.domain.c4_product_model import (
@@ -106,6 +109,7 @@ async def set_bundle_items(db, *, tenant_id: str, product_id: str,
     for item in items:
         child_id = str(item.get("child_id") or "")
         qty = int(item.get("qty") or 0)
+        variant_id = str(item.get("variant_id") or "").strip()
         if not child_id or qty <= 0:
             raise ValueError("bundle item needs child_id and positive qty")
         child = await db.scalar(select(Product).where(
@@ -113,9 +117,33 @@ async def set_bundle_items(db, *, tenant_id: str, product_id: str,
             Product.active.is_(True)))
         if child is None:
             raise ValueError(f"child product not found: {child_id}")
+        variant = None
+        if variant_id:
+            from MAPstore.backend.domain.catalog_models import ProductVariant
+            variant = await db.scalar(select(ProductVariant).where(
+                ProductVariant.tenant_id == tenant_id,
+                ProductVariant.id == variant_id,
+                ProductVariant.product_id == child_id,
+                ProductVariant.active.is_(True)))
+            if variant is None:
+                raise ValueError(f"child variant not found: {variant_id}")
+        else:
+            # A bundle pointing at a product with multiple sellable SKUs is
+            # ambiguous. Do not silently select a SKU at checkout.
+            from MAPstore.backend.domain.catalog_models import ProductVariant
+            variant_count = await db.scalar(select(ProductVariant.id).where(
+                ProductVariant.tenant_id == tenant_id,
+                ProductVariant.product_id == child_id,
+                ProductVariant.active.is_(True)).limit(1))
+            if variant_count is not None or (getattr(child, "option_names", None) or []):
+                raise ValueError("bundle child requires an explicit variant_id")
         db.add(ProductBundleItem(
             tenant_id=tenant_id, parent_id=product_id, child_id=child_id,
-            qty=qty))
+            variant_id=variant_id, qty=qty))
+    # The counter is incremented on every accepted definition write. The
+    # digest produced below also catches direct row edits and is therefore the
+    # final quote-validation authority.
+    product.bundle_version = int(getattr(product, "bundle_version", 1) or 1) + 1
     await db.flush()
 
 
@@ -161,7 +189,9 @@ async def get_product_model(db, *, tenant_id: str, product_id: str) -> dict:
             "value": (a.value_json or {}).get("value"),
             "attribute_def_id": a.attribute_def_id,
         } for a in attrs if a.attribute_def_id in defs],
-        "bundle_items": [{"child_id": b.child_id, "qty": b.qty}
+        "bundle_items": [{"child_id": b.child_id,
+                          "variant_id": getattr(b, "variant_id", "") or "",
+                          "qty": b.qty}
                          for b in bundles],
         "relations": [{"to_id": r.to_id, "kind": r.kind,
                        "sort_order": r.sort_order} for r in relations],
@@ -170,23 +200,109 @@ async def get_product_model(db, *, tenant_id: str, product_id: str) -> dict:
 
 async def bundle_lines_for_order(db, *, tenant_id: str, product_id: str,
                                  requested_qty: int) -> list[dict]:
-    """把捆绑商品展开为子件行，并校验库存。返回 [{product_id, qty}]。"""
+    """把捆绑商品展开为兼容的子件行，并校验库存。
+
+    New callers should use :func:`bundle_snapshot_for_order`, which returns
+    the immutable SKU/price/version facts needed by quote validation. This
+    legacy helper intentionally keeps returning only ``product_id`` and total
+    ``qty`` for existing stock-operation callers.
+    """
+    snapshot = await bundle_snapshot_for_order(
+        db, tenant_id=tenant_id, product_id=product_id,
+        requested_qty=requested_qty)
+    return [{"product_id": line["product_id"], "qty": line["qty"]}
+            for line in snapshot["lines"]]
+
+
+async def bundle_snapshot_for_order(db, *, tenant_id: str, product_id: str,
+                                    requested_qty: int) -> dict:
+    """Return a read-only, complete bundle snapshot for quote/checkouts.
+
+    ``composition_version`` is a digest of the current parent definition and
+    every concrete child SKU plus its component quantity. It deliberately
+    includes the SKU/price facts used by callers, so changing a child SKU or
+    price cannot reuse a quote made from an older composition. ``bundle_version``
+    is the Catalog-owned edit counter on the parent product.
+
+    The returned ``lines`` are already expanded to requested quantity. Each
+    line contains ``product_id``, ``variant_id``, ``sku``, ``qty`` (total),
+    ``component_qty`` (per parent), ``unit_price_cents``, ``currency``,
+    ``weight_g`` and ``zone_id``. No stock is mutated here.
+    """
+    if requested_qty < 1 or requested_qty > 99:
+        raise BundleStockError("bundle quantity must be between 1 and 99")
     product = await db.scalar(select(Product).where(
         Product.tenant_id == tenant_id, Product.id == product_id))
     if product is None or product.product_kind != "bundle":
-        return []
+        return {"parent_id": product_id, "bundle_version": None,
+                "composition_version": None, "components": [], "lines": []}
     items = list(await db.scalars(select(ProductBundleItem).where(
         ProductBundleItem.tenant_id == tenant_id,
-        ProductBundleItem.parent_id == product_id)))
-    lines = []
+        ProductBundleItem.parent_id == product_id).order_by(
+            ProductBundleItem.child_id, ProductBundleItem.variant_id)))
+    if not items:
+        raise BundleStockError("bundle has no child items")
+
+    from MAPstore.backend.domain.catalog_models import ProductVariant
+    child_ids = [item.child_id for item in items]
+    children = list(await db.scalars(select(Product).where(
+        Product.tenant_id == tenant_id, Product.id.in_(child_ids),
+        Product.active.is_(True))))
+    by_id = {child.id: child for child in children}
+    variants = list(await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == tenant_id,
+        ProductVariant.id.in_([getattr(item, "variant_id", "") for item in items
+                               if getattr(item, "variant_id", "")]))))
+    variants_by_id = {variant.id: variant for variant in variants}
+    components = []
     for item in items:
-        child = await db.scalar(select(Product).where(
-            Product.tenant_id == tenant_id, Product.id == item.child_id,
-            Product.active.is_(True)))
+        child = by_id.get(item.child_id)
         if child is None:
             raise BundleStockError(f"bundle child not found: {item.child_id}")
+        variant_id = getattr(item, "variant_id", "") or ""
+        variant = variants_by_id.get(variant_id) if variant_id else None
+        if variant_id and (variant is None or variant.product_id != child.id
+                           or not variant.active):
+            raise BundleStockError(f"bundle child SKU unavailable: {variant_id}")
+        if not variant_id and (getattr(child, "option_names", None) or []):
+            raise BundleStockError("bundle child requires an explicit variant_id")
         need = item.qty * requested_qty
-        if (child.stock or 0) < need:
+        stock = variant.stock if variant is not None else child.stock
+        if (stock or 0) < need:
             raise BundleStockError(f"bundle child out of stock: {child.name}")
-        lines.append({"product_id": child.id, "qty": need})
-    return lines
+        unit_price = ((variant.price_cents or child.price_cents)
+                      if variant is not None else child.price_cents)
+        weight_g = ((variant.weight_g or child.weight_g)
+                    if variant is not None else child.weight_g)
+        line = {
+            "product_id": child.id,
+            "variant_id": variant_id,
+            "sku": (variant.sku if variant is not None else ""),
+            "qty": need,
+            "component_qty": item.qty,
+            "unit_price_cents": int(unit_price or 0),
+            "currency": str(child.currency or "").strip().upper(),
+            "weight_g": int(weight_g or 0),
+            "zone_id": str(getattr(child, "zone_id", "") or ""),
+        }
+        components.append(line)
+
+    composition_body = [{key: line[key] for key in (
+        "product_id", "variant_id", "sku", "component_qty",
+        "unit_price_cents", "currency", "weight_g", "zone_id")}
+        for line in components]
+    composition_version = hashlib.sha256(json.dumps(
+        {"parent_id": product.id, "components": composition_body},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    return {
+        "parent_id": product.id,
+        "bundle_version": int(getattr(product, "bundle_version", 1) or 1),
+        "composition_version": composition_version,
+        # Keep the full component facts in the transport snapshot. The
+        # digest above intentionally remains limited to stable composition
+        # identity, while Order needs the expanded quantity for stock and the
+        # concrete price/SKU/weight facts for quote verification.
+        "components": [dict(line) for line in components],
+        "lines": components,
+    }

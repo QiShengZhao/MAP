@@ -16,6 +16,7 @@ from app.config import settings
 from app.infra.db_bindings import ORDER
 from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
+from app.observability.http_contract import install_http_contract
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_order import api as order_api
 from MAPstore.services.shop_order import mcp_server as shop_mcp
@@ -56,6 +57,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="MAP Shop Order Service", version="1.0.0",
               lifespan=lifespan)
+install_http_contract(app)
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
@@ -69,7 +71,7 @@ app.add_middleware(
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-Id", "X-Correlation-Id", "Idempotency-Key", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
 )
 
 app.include_router(order_api.router)

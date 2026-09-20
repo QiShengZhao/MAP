@@ -11,12 +11,15 @@
     "verify:phase4g": "node ../../scripts/verify-phase4g.mjs",
     "verify:registration": "node src/lib/registration.contract.mjs",
     "verify:production-assets": "node src/lib/production-assets.contract.mjs",
+    "verify:production-mock-gate": "node src/lib/production-mock-gate.contract.mjs",
+    "verify:product-image-fallback": "node src/components/product-image-fallback.contract.mjs",
     "verify:purchase-path-ui": "node src/lib/purchase-path-ui.contract.mjs",
     "verify:payment-availability": "node src/lib/payment-availability.contract.mjs",
     "verify:product-seller": "node --experimental-strip-types src/lib/product-seller.contract.mjs",
     "verify:shopping": "node --experimental-strip-types src/lib/shopping.contract.mjs",
     "verify:cart-groups": "node --experimental-strip-types src/lib/cart-groups.contract.mjs && node --experimental-strip-types src/lib/pending-checkout.contract.mjs",
-    "verify:cart-review": "node --experimental-strip-types src/lib/cart-review.contract.mjs"
+    "verify:cart-review": "node --experimental-strip-types src/lib/cart-review.contract.mjs",
+    "verify:t12-landed-cost": "node --experimental-strip-types src/lib/t12-landed-cost.contract.mjs && node --experimental-strip-types src/lib/order-detail.contract.mjs"
   },
   "dependencies": {
     "@map/shared": "file:../../../../webfront/packages/shared",

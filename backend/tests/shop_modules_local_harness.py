@@ -89,6 +89,11 @@ async def main() -> None:
         "ERP_SERVICE_URL": "http://shop-erp", "AGENT_SERVICE_URL": "http://agent",
     }.items():
         setattr(settings, key, value)
+    # T02/T06 browser acceptance runs through the dedicated Shopfront Vite
+    # origin. Keep the production trusted-origin rule active in this harness,
+    # but explicitly allow only the isolated browser origins.
+    settings.CORS_ORIGINS = ["http://127.0.0.1:5598", "http://localhost:5598"]
+    settings.SECURE_COOKIES = False
     redis_client.get_redis = lambda: _return(redis)
     redis_client.redis_client = redis
     db.session_factory = session_factory

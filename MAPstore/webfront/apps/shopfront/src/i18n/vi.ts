@@ -40,6 +40,8 @@ const vi: Record<string, string> = {
 
   "cart.mixedCurrency": "Vui lòng thanh toán giỏ hàng hiện tại trước khi thêm sản phẩm bằng loại tiền khác.",
   "market.currency": "Tiền tệ sản phẩm",
+  "market.attribute": "Thuộc tính",
+  "market.value": "Giá trị",
   "market.merchants": "Khám phá cửa hàng",
   "market.merchantsHint": "Tìm người bán đang hoạt động và khám phá sản phẩm.",
   "compare.title": "So sánh sản phẩm",

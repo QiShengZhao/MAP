@@ -24,9 +24,10 @@ export function StatsPage() {
   const { api } = useAuth();
   const [question, setQuestion] = useState("");
   const [days, setDays] = useState(7);
+  const [market, setMarket] = useState("");
   const { data } = useQuery({ queryKey: ["erp", "stats"], queryFn: () => erpApi(api).statsOverview() });
   const { data: analytics } = useQuery({ queryKey: ["erp", "analytics", days], queryFn: () => erpApi(api).analyticsOverview(days) });
-  const merchantFunnel = useQuery({ queryKey: ["erp", "merchant-funnel", days], queryFn: () => erpApi(api).merchantFunnel(days), retry: false, refetchOnWindowFocus: true });
+  const merchantFunnel = useQuery({ queryKey: ["erp", "merchant-funnel", days, market], queryFn: () => erpApi(api).merchantFunnel(days, market), retry: false, refetchOnWindowFocus: true });
   const visibleFunnel = merchantFunnel.isSuccess && !merchantFunnel.isFetching ? merchantFunnel.data : undefined;
   const ask = useMutation({ mutationFn: (q: string) => erpApi(api).statsAsk(q) });
 
@@ -83,9 +84,13 @@ export function StatsPage() {
 
           <div role="region" aria-label="商家经营漏斗" className="rounded-lg bg-surface p-4">
             <div className="mb-1 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">商家经营漏斗</h3><Button type="button" disabled={merchantFunnel.isFetching} onClick={() => void merchantFunnel.refetch()}>{merchantFunnel.isError ? "重试" : "刷新"}</Button></div>
+            <label className="mb-2 flex items-center gap-2 text-xs text-dim">市场国家代码
+              <input aria-label="市场国家代码" value={market} maxLength={2} onChange={(e) => setMarket(e.target.value.replace(/[^a-z]/gi, "").toUpperCase())}
+                className="w-20 rounded border border-border bg-surface px-2 py-1 text-sm text-main outline-none focus:border-accent" placeholder="全部" />
+            </label>
             <p className="mb-3 text-xs text-dim">
               {visibleFunnel
-                ? `UTC ${visibleFunnel.window.start} 至 ${visibleFunnel.window.end}（结束不含）`
+                ? `UTC ${visibleFunnel.window.start} 至 ${visibleFunnel.window.end}（结束不含）${market ? `；市场 ${market}` : "；全部市场"}`
                 : `最近 ${days} 天；${merchantFunnel.isError ? "读取失败" : "正在读取商家隔离的订单事实"}`}
             </p>
             {merchantFunnel.isError && <p role="alert" className="mb-3 text-sm text-err">经营漏斗加载失败；未显示任何缓存或推测数据。</p>}
@@ -103,11 +108,18 @@ export function StatsPage() {
               <div className="mt-4 space-y-2 border-t border-border pt-3 text-xs">
                 <p><span className="text-dim">GMV（支付确认）</span><span className="float-right font-medium">{formatAmounts(visibleFunnel.money.gmv_by_currency)}</span></p>
                 <p><span className="text-dim">退款（支付确认）</span><span className="float-right font-medium">{formatAmounts(visibleFunnel.money.refunds_by_currency)}</span></p>
+                <p><span className="text-dim">净额（GMV - 退款）</span><span className="float-right font-medium">{formatAmounts(visibleFunnel.money.net_by_currency)}</span></p>
+                <p className="text-dim">{visibleFunnel.money.dedupe_note}</p>
                 <p className="text-dim">{visibleFunnel.money.currency_note}</p>
                 <p className="text-dim">来源：{visibleFunnel.attribution.basis}；空值显示为 unknown。</p>
                 {visibleFunnel.attribution.paid_orders_by_source.map((row) => (
                   <span key={row.source} className="mb-1 mr-1 inline-block rounded-full bg-accent/10 px-2 py-1 text-xs">
                     {row.source} · {row.count}
+                  </span>
+                ))}
+                {visibleFunnel.attribution.paid_orders_by_content.map((row) => (
+                  <span key={row.source_id} className="mb-1 mr-1 inline-block rounded-full bg-emerald-500/10 px-2 py-1 text-xs">
+                    内容 {row.source_id} · {row.count}
                   </span>
                 ))}
               </div>

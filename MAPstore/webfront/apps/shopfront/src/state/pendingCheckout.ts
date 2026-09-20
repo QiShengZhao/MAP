@@ -29,6 +29,33 @@ export interface PendingCheckout {
   items: PendingCheckoutItem[];
 }
 
+export type PendingVerificationState = "checking" | "pending" | "unknown" | "no_access" | "confirmed";
+
+/** The guest lookup contract names the server order state `order_status`.
+ * Member order lists use `status`; normalize both without treating an absent
+ * value as payment confirmation. */
+export function normalizePendingOrderStatus(order: unknown): string {
+  if (!order || typeof order !== "object") return "";
+  const value = order as Record<string, unknown>;
+  if (typeof value.order_status === "string") return value.order_status;
+  return typeof value.status === "string" ? value.status : "";
+}
+
+export function pendingVerificationState(input: {
+  hasOrder: boolean;
+  isLoading: boolean;
+  isFetching: boolean;
+  isError: boolean;
+  confirmed: boolean;
+  timedOut: boolean;
+}): PendingVerificationState {
+  if (input.confirmed) return "confirmed";
+  if ((input.isLoading || input.isFetching) && !input.timedOut) return "checking";
+  if (input.timedOut || input.isError) return "unknown";
+  if (input.hasOrder) return "pending";
+  return "no_access";
+}
+
 /** Stable, non-PII identity for deciding whether a saved checkout belongs to this cart. */
 export function checkoutIntentFingerprint(items: PendingCheckoutItem[]): string {
   return items.map((item) => ({

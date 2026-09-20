@@ -65,7 +65,66 @@ export function isShippingQuoteCurrent(isSuccess: boolean, isFetching: boolean, 
   return isSuccess && !isFetching && data !== undefined;
 }
 
+/** The quote API uses 422 for a destination that the merchant cannot serve. */
+export function isShippingUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const value = error as { status?: unknown; message?: unknown };
+  return value.status === 422 && typeof value.message === "string" && /shipping not available/i.test(value.message);
+}
+
 /** A checkout may submit only a settled quote for its exact cart currency. */
-export function isShippingQuoteReady(isCurrent: boolean, quoteCurrency: string | undefined, cartCurrency: string) {
-  return isCurrent && quoteCurrency === cartCurrency;
+export function hasKnownShippingFee(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
+}
+
+/** A quote id is an opaque server digest; client-created ids are never valid. */
+export function hasServerQuoteId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
+export function hasKnownTaxQuote(tax: unknown): boolean {
+  if (tax === null || typeof tax !== "object" || Array.isArray(tax)) return false;
+  const value = tax as Record<string, unknown>;
+  if (value.status === "not_quoted" || value.source === "none") return false;
+  if (value.collected === true) return hasKnownShippingFee(value.payable_cents);
+  if (value.collected === false) return hasKnownShippingFee(value.due_on_delivery_cents);
+  return false;
+}
+
+export function hasConfirmedCharge(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const charge = value as Record<string, unknown>;
+  return charge.status === "confirmed"
+    && typeof charge.source === "string" && charge.source.trim().length > 0
+    && typeof charge.currency === "string" && charge.currency.trim().length > 0
+    && hasKnownShippingFee(charge.amount_cents);
+}
+
+/** Strictly validate one durable charge fact before rendering it as money. */
+export function isChargeFact(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const charge = value as Record<string, unknown>;
+  return (charge.status === "confirmed" || charge.status === "not_quoted" || charge.status === "unknown")
+    && typeof charge.source === "string" && charge.source.trim().length > 0
+    && typeof charge.currency === "string" && charge.currency.trim().length > 0
+    && (charge.status !== "confirmed"
+      ? charge.amount_cents === null
+      : hasKnownShippingFee(charge.amount_cents));
+}
+
+export function hasCompleteFeeQuote(tax: unknown, charges: unknown): boolean {
+  if (!hasKnownTaxQuote(tax) || charges === null || typeof charges !== "object") return false;
+  const facts = charges as Record<string, unknown>;
+  return [facts.tax, facts.duty, facts.brokerage].every((fact) => isChargeFact(fact) && hasConfirmedCharge(fact));
+}
+
+export function isShippingQuoteReady(isCurrent: boolean, quoteCurrency: string | undefined, cartCurrency: string, shippingFeeCents?: unknown, tax?: unknown, charges?: unknown) {
+  // Keep the historical three-argument predicate for contract consumers; all
+  // buyer-facing quote renderers pass the fourth argument and therefore use
+  // the stricter fee-completeness gate.
+  if (arguments.length < 4) return isCurrent && quoteCurrency === cartCurrency;
+  if (!isCurrent || quoteCurrency !== cartCurrency || !hasKnownShippingFee(shippingFeeCents)) return false;
+  if (arguments.length < 5) return true;
+  if (arguments.length < 6) return hasKnownTaxQuote(tax);
+  return hasCompleteFeeQuote(tax, charges);
 }

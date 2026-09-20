@@ -78,15 +78,35 @@ async def test_real_supplier_failure_does_not_fabricate_fixture(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_injected_supplier_adapter_is_explicit_and_bounded(monkeypatch):
-    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "ENV", "test")
 
     async def provider(*, limit):
         return [{"offerId": "o-1", "subject": "Injected", "price": "1.25"}]
 
-    result = await Ali1688SupplyConnector(offer_fetcher=provider).fetch_offers(
+    result = await Ali1688SupplyConnector(
+        offer_fetcher=provider, test_mode=True).fetch_offers(
         db=None, auth=_Auth(), limit=1)
     assert result.success and result.data["injected"]
     assert result.data["offers"][0]["external_product_id"] == "o-1"
+
+
+@pytest.mark.asyncio
+async def test_injected_supplier_adapter_is_rejected_in_production(monkeypatch):
+    monkeypatch.setattr(settings, "ENV", "production")
+    calls = 0
+
+    async def provider(*, limit):
+        nonlocal calls
+        calls += 1
+        return [{"offerId": "must-not-run", "subject": "Injected", "price": "1.25"}]
+
+    result = await Ali1688SupplyConnector(
+        offer_fetcher=provider, test_mode=True).fetch_offers(
+        db=None, auth=_Auth(), limit=1)
+    assert not result.success
+    assert result.data == {"offers": [], "channel": "1688", "injected": False}
+    assert "explicit test/dev mode" in result.error
+    assert calls == 0
 
 
 @pytest.mark.asyncio

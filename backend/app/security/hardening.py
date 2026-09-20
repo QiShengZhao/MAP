@@ -1,6 +1,7 @@
 """安全中间件：headers / body 限长 / Redis 滑窗限流。"""
 import time
 
+from fastapi import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -112,10 +113,16 @@ async def rate_limit(request: Request, rule: str | None = None, key_suffix: str 
     limit, window_ms = _parse(rule or settings.RATE_LIMIT_DEFAULT)
     ident = getattr(request.state, "tenant_id", None) \
         or (request.client.host if request.client else "unknown")
-    r = await get_redis()
-    ok = await r.eval(_RATE_LUA, 1, f"rl:{ident}:{request.url.path}:{key_suffix}",
-                      int(time.time() * 1000), window_ms, limit)
+    try:
+        r = await get_redis()
+        ok = await r.eval(_RATE_LUA, 1,
+                          f"rl:{ident}:{request.url.path}:{key_suffix}",
+                          int(time.time() * 1000), window_ms, limit)
+    except Exception as exc:  # noqa: BLE001 - fail closed without leaking DSNs
+        import logging
+        logging.getLogger("security.rate_limit").warning(
+            "rate limit dependency unavailable: %s", type(exc).__name__)
+        raise HTTPException(503, "rate limiting unavailable") from exc
     if not ok:
-        from fastapi import HTTPException
         raise HTTPException(status_code=429, detail="rate limit exceeded",
                             headers={"Retry-After": str(window_ms // 1000)})

@@ -16,6 +16,7 @@ from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from app.infra.ai_crawler import AICrawlerMiddleware, ga_ai_crawler_gtag_snippet
+from app.observability.http_contract import install_http_contract
 from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_approval, routes_artifact, routes_usage,
                      routes_skill, routes_agent, routes_policy,
@@ -90,6 +91,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Multi-Tenant Distributed AI Agent Platform",
               version="1.0.0", lifespan=lifespan)
+install_http_contract(app, include_trace_middleware=False)
 
 # ERP and Shop are MAPstore-owned applications. Keep their static roots
 # independent from the legacy backend/app/static tree so a clean checkout can
@@ -112,7 +114,7 @@ app.add_middleware(
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["Authorization", "Content-Type", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-Id", "X-Correlation-Id", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
 )
 # AI 爬虫监控埋点：标记请求来源 + X-AI-Crawler-Detected 响应头 + 访问日志 + 可选 GA
 app.add_middleware(AICrawlerMiddleware)

@@ -91,6 +91,7 @@ export function Layout() {
   const page = ERP_NAVIGATION.find(item => item.route === location.pathname);
   const tab = ERP_WORKSPACE_TABS[location.pathname]?.find(item => item.key === new URLSearchParams(location.search).get("tab"));
   const tenant = session?.tenants.find(item => item.id === session.tenantId);
+  const t02TouchTargets = location.pathname === "/store/design" || location.pathname === "/marketing" || (location.pathname === "/orders" && new URLSearchParams(location.search).get("tab") === "after-sale");
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); setCommandOpen(value => !value); }
@@ -99,7 +100,7 @@ export function Layout() {
   }, []);
   useEffect(() => { document.title = `${tab?.label ?? page?.label ?? "设置"} · MAP ERP`; }, [page?.label, tab?.label]);
   const toggle = () => { setCollapsed(value => { localStorage.setItem("erp.sidebar.collapsed", value ? "0" : "1"); return !value; }); };
-  return <div className="erp-shell flex h-full min-w-[1024px] bg-bg">
+  return <div className={`erp-shell flex h-full min-w-[1024px] bg-bg ${t02TouchTargets ? "erp-t02-touch-targets" : ""}`}>
     <a href="#erp-main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-panel focus:p-3">跳到主要内容</a>
     <aside aria-label="ERP 主导航" className={`flex shrink-0 flex-col border-r border-border bg-panel ${collapsed ? "w-[76px]" : "w-[224px]"}`}>
       <Link to="/" aria-label="MAP ERP 工作台" className="flex h-16 items-center gap-3 border-b border-border/60 px-5"><b className="text-lg font-bold tracking-tight text-accent">{collapsed ? "M" : "MAP"}</b>{!collapsed && <span className="border-l border-border pl-3 text-sm font-semibold">电商工作台</span>}</Link>

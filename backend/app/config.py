@@ -193,15 +193,15 @@ class Settings(BaseSettings):
     PAYPAL_SECRET: str = ""
 
     # ---- 供货源与销售平台连接器（ERP 多渠道打通）----
-    # 1688 / Alibaba 供货源（拉取 offer → AI 选品入库）。三项齐全才触发真实抓取，
-    # 否则 Ali1688SupplyConnector 走确定性 mock（桩），不触网。
+    # 1688 / Alibaba 供货源（拉取 offer → AI 选品入库）。凭据齐全才触发真实抓取；
+    # fixture 仅允许显式 test/dev 模式，生产缺凭据必须返回未配置并 fail closed。
     SUPPLY_1688_APP_KEY: str = ""
     SUPPLY_1688_API_SECRET: str = ""
     SUPPLY_1688_ACCESS_TOKEN: str = ""   # 用户级授权 token（拉取授权/私有商品）
     SUPPLY_1688_GATEWAY: str = "https://gw.open.1688.com/openapi"
 
     # 外部销售平台（Amazon / Temu / TikTok Shop）。各自凭据齐全才发真实请求，
-    # 否则 ExternalMarketplaceConnector 返回「未配置」安全桩，不触网、不出单。
+    # 否则 ExternalMarketplaceConnector 返回「未配置」失败，不触网、不出单。
     AMAZON_SP_API_REGION: str = "na"     # na | eu | fe
     AMAZON_CLIENT_ID: str = ""
     AMAZON_CLIENT_SECRET: str = ""

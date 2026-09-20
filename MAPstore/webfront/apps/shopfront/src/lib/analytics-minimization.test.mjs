@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createServer } from 'vite';
+import { createTestViteServer } from '../../../../test/vite-test-server.mjs';
 
-const vite = await createServer({ root: process.cwd(), server: { middlewareMode: true }, appType: 'custom' });
+const vite = await createTestViteServer({ root: process.cwd(), appType: 'custom' });
 const { sanitizeAnalyticsPath, sanitizeAnalyticsReferrer, sendLegacyShopEvent, consentForAnalyticsEvent, shouldSendV1Signal } = await vite.ssrLoadModule('/src/lib/analytics.ts');
 const { analyticsConsentStore } = await vite.ssrLoadModule('/src/state/analytics-consent.ts');
 test.after(async () => { await vite.close(); });

@@ -18,8 +18,15 @@ COPY backend/app/infra/nacos_registry.py backend/app/infra/object_storage.py bac
 COPY backend/app/infra/lx_storage_guard.py /srv/backend/app/infra/lx_storage_guard.py
 COPY backend/app/infra/erp_customer_client.py backend/app/infra/erp_inventory_client.py backend/app/infra/erp_marketing_client.py backend/app/infra/erp_storefront_client.py backend/app/infra/waffo.py backend/app/infra/
 COPY backend/app/infra/metric_repo.py backend/app/infra/metric_repo.py
+COPY backend/app/infra/ai_crawler.py backend/app/infra/db.py backend/app/infra/db_base.py backend/app/infra/db_bindings.py backend/app/infra/erp_customer_client.py backend/app/infra/erp_events_client.py backend/app/infra/erp_inventory_client.py backend/app/infra/erp_marketing_client.py backend/app/infra/erp_storefront_client.py backend/app/infra/internal_service_auth.py backend/app/infra/lake.py backend/app/infra/nacos_client.py backend/app/infra/nacos_registry.py backend/app/infra/object_storage.py backend/app/infra/optimization_repo.py backend/app/infra/public_catalog.py backend/app/infra/readiness.py backend/app/infra/redis_client.py backend/app/infra/reward_repo.py backend/app/infra/rsi_deployment_repo.py backend/app/infra/eval_registry_repo.py backend/app/infra/service_client.py backend/app/infra/simple_cache.py backend/app/infra/social_crawler.py backend/app/infra/trace.py backend/app/infra/waffo.py backend/app/infra/
 COPY backend/app/security/__init__.py backend/app/security/access_denial.py backend/app/security/hardening.py backend/app/security/jwt_keys.py backend/app/security/mailer.py backend/app/security/secret_box.py backend/app/security/
-COPY backend/app/observability/__init__.py backend/app/observability/tracing.py backend/app/observability/
+# ``app.observability.__init__`` exports the T15 signal emitter, so every
+# microservice importing the package needs the emitter and its mapped outbox
+# model in the same final image. Keep the dispatcher/worker beside them so an
+# explicitly configured ERP-owned adapter can run from the reviewed commerce
+# image; no default adapter is created and missing production wiring remains
+# fail-closed.
+COPY backend/app/observability/__init__.py backend/app/observability/http_contract.py backend/app/observability/tracing.py backend/app/observability/shop_t15_signals.py backend/app/observability/t15_signal_outbox.py backend/app/observability/t15_signal_dispatcher.py backend/app/observability/t15_signal_worker.py backend/app/observability/
 COPY backend/app/eventbus/__init__.py backend/app/eventbus/bus.py backend/app/eventbus/avro_serde.py backend/app/eventbus/kafka_client.py backend/app/eventbus/schemas.py backend/app/eventbus/
 COPY backend/app/analytics/__init__.py backend/app/analytics/data_api.py backend/app/analytics/service.py backend/app/analytics/
 COPY backend/app/analytics/metrics backend/app/analytics/metrics
@@ -41,8 +48,7 @@ COPY MAPstore/contracts /srv/backend/MAPstore/contracts
 COPY MAPstore/runtime /srv/backend/MAPstore/runtime
 COPY MAPstore/packs /srv/backend/MAPstore/packs
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/
-COPY MAPstore/services/__init__.py /srv/backend/MAPstore/services/__init__.py
-COPY MAPstore/services/shop_common.py /srv/backend/MAPstore/services/shop_common.py
+COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/content_attribution.py MAPstore/services/sale_policy.py MAPstore/services/product_edit_version.py /srv/backend/MAPstore/services/
 COPY MAPstore/backend/domain /srv/backend/MAPstore/backend/domain
 
 ENV PYTHONPATH=/srv/backend:/srv PYTHONUNBUFFERED=1
@@ -83,8 +89,7 @@ FROM shop_runtime AS shop_support
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/support_models.py /srv/backend/MAPstore/backend/domain/
 COPY MAPstore/services/shop_support MAPstore/services/shop_support
-COPY backend/app/infra/support_schema.py backend/app/infra/support_schema.py
-COPY backend/scripts/support_schema_release.py backend/scripts/support_schema_release.py
+COPY backend/scripts/support_schema_release.py /srv/backend/scripts/support_schema_release.py
 CMD ["uvicorn", "MAPstore.services.shop_support.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_erp_source

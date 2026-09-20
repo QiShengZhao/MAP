@@ -1,0 +1,14 @@
+{
+  "matrix_version": 1,
+  "schema_version": 1,
+  "authoritative_registry": "MAPstore/services/shop_erp/storefront_publishing.py:MODULE_REGISTRY",
+  "modules": [
+    {"type": "hero", "editable": true, "publishable_contexts": ["merchant", "self_operated", "platform"], "buyer_behavior": "render", "fields": ["title", "subtitle", "image_url", "cta_url"], "safety": ["safe_relative_or_http_url"]},
+    {"type": "grid", "editable": true, "publishable_contexts": ["merchant", "self_operated", "platform"], "buyer_behavior": "render", "fields": ["title", "columns", "collection_handle", "activity_handle"], "safety": ["tenant_country_scoped_catalog", "published_available_products_only"]},
+    {"type": "collection", "editable": true, "publishable_contexts": ["merchant", "self_operated", "platform"], "buyer_behavior": "render", "fields": ["title", "category_id", "limit", "collection_handle", "activity_handle"], "safety": ["tenant_country_scoped_category", "published_available_products_only"]},
+    {"type": "rich_text", "editable": true, "publishable_contexts": ["merchant", "self_operated", "platform"], "buyer_behavior": "render_plain_text", "fields": ["text"], "safety": ["markup_rejected"]}
+  ],
+  "renderer_compatibility_only": ["image_banner", "about", "contact", "policy_links"],
+  "unknown_module": {"editor": "preserve_readonly_with_reason", "buyer": "fail_closed_status_placeholder", "publish": "reject"},
+  "higher_schema_version": {"editor": "preserve_readonly_with_reason", "buyer": "fail_closed_status_placeholder", "publish": "reject"}
+}

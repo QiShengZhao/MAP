@@ -129,20 +129,22 @@ def _percent_cut(base: int, percent: int, max_off_cents: int = 0) -> int:
     return cut
 
 
-def _threshold_discount(rule, lines) -> int:
+def _threshold_discount(rule, lines, eligible_product_ids=None) -> int:
     p = _payload(rule)
-    if _subtotal(lines) >= int(p.get("min_cents") or 0):
+    scoped = p.get("product_ids") or eligible_product_ids
+    if _eligible_subtotal(lines, scoped) >= int(p.get("min_cents") or 0):
         return int(p.get("off_cents") or 0)
     return 0
 
 
-def _step_discount(rule, lines) -> int:
+def _step_discount(rule, lines, eligible_product_ids=None) -> int:
     p = _payload(rule)
     step = int(p.get("step_cents") or 0)
     off = int(p.get("off_cents") or 0)
     if step <= 0 or off <= 0:
         return 0
-    discount = (_subtotal(lines) // step) * off
+    scoped = p.get("product_ids") or eligible_product_ids
+    discount = (_eligible_subtotal(lines, scoped) // step) * off
     cap = int(p.get("max_off_cents") or 0)
     return min(discount, cap) if cap else discount
 
@@ -202,14 +204,14 @@ def _bogo_discount(rule, lines) -> int:
     return sum(singles[:free_units])
 
 
-def evaluate_rule(rule, lines, *, member_tier="") -> int:
+def evaluate_rule(rule, lines, *, member_tier="", eligible_product_ids=None) -> int:
     """C3-3：六种求值器。金额一律整数分；未知 kind 跳过不报错。"""
     kind = (getattr(rule, "kind", "") or "").strip().lower()
     lines = list(lines or [])
     if kind == "threshold":
-        return _threshold_discount(rule, lines)
+        return _threshold_discount(rule, lines, eligible_product_ids)
     if kind == "step":
-        return _step_discount(rule, lines)
+        return _step_discount(rule, lines, eligible_product_ids)
     if kind == "bogo":
         return _bogo_discount(rule, lines)
     if kind == "bundle":
@@ -221,8 +223,38 @@ def evaluate_rule(rule, lines, *, member_tier="") -> int:
     return 0
 
 
+def _activity_scope(rule) -> dict:
+    activity = (_payload(rule).get("activity") or {})
+    return activity if isinstance(activity, dict) else {}
+
+
+def _activity_eligible(rule, *, country: str, authenticated: bool,
+                       member_tier: str, product_ids: set[str]) -> bool:
+    activity = _activity_scope(rule)
+    if not activity:
+        return True
+    scoped_products = {str(item) for item in activity.get("product_ids", [])
+                       if str(item).strip()}
+    if not scoped_products or not product_ids.intersection(scoped_products):
+        return False
+    markets = {str(item).strip().upper() for item in
+               activity.get("market_countries", []) if str(item).strip()}
+    if markets and (not country or country.strip().upper() not in markets):
+        return False
+    eligibility = activity.get("eligibility") or {}
+    if not isinstance(eligibility, dict):
+        return False
+    if bool(eligibility.get("requires_login")) and not authenticated:
+        return False
+    tiers = {str(item).strip().casefold() for item in
+             eligibility.get("member_tiers", []) if str(item).strip()}
+    if tiers and (not member_tier or member_tier.strip().casefold() not in tiers):
+        return False
+    return True
+
+
 async def apply_promos(db, *, tenant_id, lines, coupon_code="",
-                       member_tier="") -> PromoResult:
+                       member_tier="", country="", authenticated=False) -> PromoResult:
     """计算本单促销。
 
     自动规则先于优惠券：同一 ``stack_group`` 的规则可叠加；``exclusive=True``
@@ -234,13 +266,22 @@ async def apply_promos(db, *, tenant_id, lines, coupon_code="",
     lines = list(lines or [])
     rows = [(line.product_id, line.unit_price_cents, line.qty)
             for line in lines]
+    product_ids = {str(line.product_id) for line in lines if line.product_id}
     subtotal = _subtotal(lines)
     auto_total = 0
     applied_rules: list[str] = []
     applied_groups: set[str] = set()
     exclusive_hit = False
     for rule in await load_active_rules(db, tenant_id):
-        discount = evaluate_rule(rule, lines, member_tier=member_tier)
+        activity_products = set(_activity_scope(rule).get("product_ids", []))
+        if not _activity_eligible(rule, country=country,
+                                  authenticated=authenticated,
+                                  member_tier=member_tier,
+                                  product_ids=product_ids):
+            continue
+        discount = evaluate_rule(
+            rule, lines, member_tier=member_tier,
+            eligible_product_ids=activity_products or None)
         if discount <= 0:
             continue
         if exclusive_hit:

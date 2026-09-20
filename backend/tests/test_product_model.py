@@ -6,7 +6,8 @@ from MAPstore.backend.domain.c4_product_model import (
     ProductAttribute, ProductBundleItem, ProductRelation, ShopAttributeDef)
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.services.shop_catalog.product_model import (
-    BundleStockError, bundle_lines_for_order, create_attribute_def,
+    BundleStockError, bundle_lines_for_order, bundle_snapshot_for_order,
+    create_attribute_def,
     set_bundle_items, set_product_attributes, set_product_relations)
 
 pytestmark = pytest.mark.asyncio
@@ -59,6 +60,68 @@ async def test_bundle_lines_validate_stock(db_session):
     with pytest.raises(BundleStockError):
         await bundle_lines_for_order(db_session, tenant_id=TENANT,
                                      product_id=parent.id, requested_qty=2)
+
+
+async def test_bundle_snapshot_captures_exact_child_sku_price_and_versions(db_session):
+    from MAPstore.backend.domain.catalog_models import ProductVariant
+
+    parent = await _product(db_session, "versioned bundle", stock=0,
+                            product_kind="bundle")
+    child = await _product(db_session, "variant child", stock=0)
+    child.option_names = ["Size"]
+    variant = ProductVariant(tenant_id=TENANT, product_id=child.id,
+                             sku="CHILD-SKU-M", options={"Size": "M"},
+                             price_cents=1_250, stock=10, weight_g=25)
+    db_session.add(variant)
+    await db_session.flush()
+    await set_bundle_items(
+        db_session, tenant_id=TENANT, product_id=parent.id,
+        items=[{"child_id": child.id, "variant_id": variant.id, "qty": 2}])
+
+    first = await bundle_snapshot_for_order(
+        db_session, tenant_id=TENANT, product_id=parent.id, requested_qty=3)
+    assert first["bundle_version"] >= 2
+    assert first["composition_version"]
+    assert first["lines"] == [{
+        "product_id": child.id, "variant_id": variant.id,
+        "sku": "CHILD-SKU-M", "qty": 6, "component_qty": 2,
+        "unit_price_cents": 1_250, "currency": "USD", "weight_g": 25,
+        "zone_id": "",
+    }]
+
+    await set_bundle_items(
+        db_session, tenant_id=TENANT, product_id=parent.id,
+        items=[{"child_id": child.id, "variant_id": variant.id, "qty": 1}])
+    second = await bundle_snapshot_for_order(
+        db_session, tenant_id=TENANT, product_id=parent.id, requested_qty=3)
+    assert second["bundle_version"] > first["bundle_version"]
+    assert second["composition_version"] != first["composition_version"]
+    assert second["lines"][0]["qty"] == 3
+
+
+async def test_internal_bundle_contract_exposes_snapshot_without_mutation(db_session):
+    from MAPstore.services.shop_catalog.internal_api import BundleLinesIn, bundle_lines
+
+    parent = await _product(db_session, "contract bundle", stock=0,
+                            product_kind="bundle")
+    child = await _product(db_session, "contract child", stock=4)
+    await set_bundle_items(
+        db_session, tenant_id=TENANT, product_id=parent.id,
+        items=[{"child_id": child.id, "qty": 2}])
+    before_stock = child.stock
+
+    result = await bundle_lines(
+        BundleLinesIn(product_id=parent.id, quantity=2, tenant_id=TENANT),
+        db_session)
+
+    assert result["bundle"]["parent_id"] == parent.id
+    assert result["bundle"]["bundle_version"] == parent.bundle_version
+    assert result["bundle"]["composition_version"]
+    assert result["bundle"]["components"][0]["component_qty"] == 2
+    assert result["lines"][0]["product_id"] == child.id
+    assert result["lines"][0]["qty"] == 4
+    assert result["lines"][0]["unit_price_cents"] == child.price_cents
+    assert child.stock == before_stock
 
 
 async def test_relations_tenant_scoped(db_session):

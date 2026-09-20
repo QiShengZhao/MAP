@@ -17,7 +17,7 @@ export function FulfillmentPage() {
   const [tracking, setTracking] = useState<Record<string, string>>({});
   const [printBatch, setPrintBatch] = useState<BatchDetail | null>(null);
 
-  const { data: orders, isLoading: oLoading } = useQuery({
+  const { data: orders, isLoading: oLoading, error: oError, refetch: refetchOrders } = useQuery({
     queryKey: ["erp", "f-orders"], queryFn: () => erpApi(api).fulfillmentOrders(),
     refetchInterval: 15_000, refetchIntervalInBackground: false,
   });
@@ -30,7 +30,7 @@ export function FulfillmentPage() {
     queryKey: ["erp", "carrier-availability"], queryFn: () => erpApi(api).carrierAvailability(),
     refetchInterval: 30_000, refetchIntervalInBackground: false,
   });
-  const { data: yunReadiness } = useQuery({
+  const { data: yunReadiness, isError: yunReadinessError, isFetching: yunReadinessFetching, refetch: refetchYunReadiness } = useQuery({
     queryKey: ["erp", "yunexpress-readiness"], queryFn: () => erpApi(api).yunexpressReadiness(),
     refetchInterval: 30_000, refetchIntervalInBackground: false,
   });
@@ -153,6 +153,29 @@ export function FulfillmentPage() {
       <PageHeader title="打单发货" desc="已支付订单 → 选物流商 → 打单批次 → 面单打印 → 填运单号发货"
         actions={<Link to="/fulfillment-pda" className="inline-flex min-h-[48px] items-center rounded-lg bg-accent px-4 text-sm font-medium text-white hover:bg-accent/90">打开 PDA 模式</Link>} />
 
+      {yunReadinessError && (
+        <section className="rounded-xl border border-err/30 bg-err/5 p-4" role="alert" aria-labelledby="fulfillment-provider-readiness-title" data-testid="fulfillment-provider-readiness-error">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="fulfillment-provider-readiness-title" className="text-sm font-semibold">云途承运商状态暂不可用</h2>
+                <Badge tone="err">未就绪</Badge>
+              </div>
+              <p className="mt-1 text-sm text-text">系统无法确认云途自动下单是否可用，暂不允许把它当作已就绪。手动承运商和真实订单数据仍可单独查看。</p>
+              <p className="mt-1 text-xs text-dim">这不是“暂无待发货订单”：下方只有在订单接口真实返回空列表时才会显示空订单状态。</p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <Button variant="ghost" onClick={() => void refetchYunReadiness()} disabled={yunReadinessFetching}>
+                {yunReadinessFetching ? "检查中…" : "重试状态检查"}
+              </Button>
+              <Link to="/logistics?tab=carriers" className="inline-flex min-h-[40px] items-center rounded-lg border border-border bg-panel px-3 text-sm font-medium text-accent hover:border-accent/50">
+                检查承运商配置
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
+
       <Card title="待发货订单" desc={`本店铺商品产生的已支付订单 · 已选 ${picks.size} 单`}>
         <div className="mb-3 flex items-center gap-2">
           <span className="text-xs text-dim">
@@ -184,6 +207,8 @@ export function FulfillmentPage() {
           ]}
           rows={pending}
           loading={oLoading}
+          error={oError ? oError instanceof ApiClientError ? oError.message : "待发货订单加载失败，请重试" : null}
+          onRetry={() => void refetchOrders()}
           empty="暂无待发货订单"
         />
       </Card>

@@ -1,4 +1,6 @@
 """Real owner-separated SQLite and HTTP service-mesh readiness contracts."""
+from datetime import datetime, timedelta
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
@@ -7,7 +9,9 @@ from app.domain.models import SellerShop, Tenant, User
 from app.infra.service_client import catalog_client
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 from MAPstore.backend.domain.erp_models import ErpCarrier, ErpWebsitePage
-from MAPstore.backend.domain.c5_storefront_models import ErpStorefrontPageRelease
+from MAPstore.backend.domain.c5_storefront_models import (
+    ErpStorefrontPageRelease, ErpStorefrontPublicationSchedule,
+)
 
 pytestmark = pytest.mark.asyncio
 PATH = "/v1/erp/opening-readiness"
@@ -50,6 +54,11 @@ async def test_empty_readonly_and_identity_boundary(client, db_session, kind):
     assert data["identity"]["status"] == "pending"
     assert data["products"]["evidence"] == {"total": 0, "active": 0}
     assert data["shipping"]["status"] == data["publication"]["status"] == "pending"
+    assert data["scheduled_publication"] == {
+        "key": "scheduled_publication", "title": "待执行装修排期", "status": "ready",
+        "reason": "当前没有待执行的装修发布排期。", "source": "ERP publication schedules",
+        "href": "/store/design", "evidence": {"scheduled": 0},
+    }
     assert data["sale_policy"]["status"] == "unknown"
     assert data["aftersales"]["status"] == "pending"
     assert await db_session.scalar(select(func.count()).select_from(SellerShop)) == before
@@ -89,6 +98,53 @@ async def test_real_facts_isolated_release_and_destination(client, db_session):
     assert len(data["shipping"]["evidence"]["carriers"]) == 1
     assert rows(await fetch(headers, country="CN"))["shipping"]["status"] == "pending"
     assert rows(await fetch(headers, country="US", product_id="foreign"))["sale_policy"]["status"] == "pending"
+
+
+async def test_scheduled_publication_is_a_tenant_scoped_operational_todo(client, db_session):
+    tenant, _, headers = await login(client, db_session)
+    publish_at = datetime.utcnow() + timedelta(days=1)
+    db_session.add_all([
+        ErpStorefrontPublicationSchedule(
+            id="own-scheduled-release", tenant_id=tenant.id, page_id="own-page",
+            release_revision=4, expected_published_revision=3, publish_at=publish_at,
+            status="scheduled"),
+        ErpStorefrontPublicationSchedule(
+            id="foreign-scheduled-release", tenant_id="other", page_id="foreign-page",
+            release_revision=7, expected_published_revision=6, publish_at=publish_at,
+            status="scheduled"),
+    ])
+    await db_session.commit()
+    scheduled = rows(await fetch(headers))["scheduled_publication"]
+    assert scheduled["status"] == "pending"
+    assert scheduled["evidence"]["scheduled"] == 1
+    assert scheduled["evidence"]["next_page_id"] == "own-page"
+    assert scheduled["evidence"]["next_release_revision"] == 4
+    assert scheduled["evidence"]["next_publish_at"] == publish_at.isoformat()
+    assert scheduled["evidence"]["pages"] == [{
+        "page_id": "own-page", "release_revision": 4,
+        "publish_at": publish_at.isoformat(),
+    }]
+    assert "不会算作已发布" in scheduled["reason"]
+
+
+async def test_scheduled_publication_read_failure_is_not_reported_as_empty(client, db_session, monkeypatch):
+    tenant, _, headers = await login(client, db_session)
+    db_session.add(ErpStorefrontPublicationSchedule(
+        tenant_id=tenant.id, page_id="unreadable-page", release_revision=1,
+        expected_published_revision=0, publish_at=datetime.utcnow() + timedelta(days=1),
+        status="scheduled"))
+    await db_session.commit()
+    from sqlalchemy.ext.asyncio import AsyncSession
+    original = AsyncSession.execute
+
+    async def broken_schedule_read(self, statement, *args, **kwargs):
+        if "erp_storefront_publication_schedules" in str(statement):
+            raise RuntimeError("isolated injected schedule read outage")
+        return await original(self, statement, *args, **kwargs)
+    monkeypatch.setattr(AsyncSession, "execute", broken_schedule_read)
+    scheduled = rows(await fetch(headers))["scheduled_publication"]
+    assert scheduled["status"] == "error"
+    assert scheduled["evidence"] is None
 
 
 async def test_exact_sku_and_source_failure_are_not_success(client, db_session, monkeypatch):

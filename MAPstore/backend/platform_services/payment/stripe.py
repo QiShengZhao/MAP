@@ -9,10 +9,45 @@
 from __future__ import annotations
 
 import json
+import re
+from urllib.parse import urlsplit
 
 from app.config import settings
 
 from .base import CheckoutResult, PaymentError, PaymentProvider
+
+
+_STRIPE_CHECKOUT_HOST = "checkout.stripe.com"
+_STRIPE_CHECKOUT_PATH = re.compile(r"/c/pay/cs_[A-Za-z0-9_-]+\Z")
+
+
+def _is_valid_stripe_checkout_url(value: object) -> bool:
+    """Accept only the hosted Checkout URL shape returned by Stripe.
+
+    Stripe's hosted Checkout response uses the stable ``checkout.stripe.com``
+    host and ``/c/pay/cs_...`` path.  The returned URL may contain a frontend
+    fragment, as in Stripe's documented test-mode response, but a query is not
+    part of the Checkout Session URL contract.  Custom domains are deliberately
+    not accepted until this provider has an explicit verified-domain model.
+    """
+    if not isinstance(value, str) or not value or value != value.strip():
+        return False
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return False
+    if (parsed.scheme != "https"
+            or parsed.hostname is None
+            or parsed.hostname.casefold() != _STRIPE_CHECKOUT_HOST
+            or "@" in parsed.netloc
+            or port is not None
+            or "?" in value
+            or not _STRIPE_CHECKOUT_PATH.fullmatch(parsed.path)):
+        return False
+    return True
 
 
 class StripePaymentProvider(PaymentProvider):
@@ -71,9 +106,16 @@ class StripePaymentProvider(PaymentProvider):
                 idempotency_key=idempotency_key)
         except StripeShopError as e:
             raise PaymentError(str(e)) from e
+        if not isinstance(session, dict):
+            raise PaymentError("Stripe checkout response is invalid")
+        provider_ref = session.get("id")
+        checkout_url = session.get("url")
+        if (not isinstance(provider_ref, str) or not provider_ref.strip()
+                or not _is_valid_stripe_checkout_url(checkout_url)):
+            raise PaymentError("Stripe checkout response is incomplete")
         return CheckoutResult(ok=True, provider=self.provider,
-                              checkout_url=session.get("url", ""),
-                              provider_ref=session.get("id", ""),
+                              checkout_url=checkout_url,
+                              provider_ref=provider_ref,
                               raw=session)
 
     async def retrieve(self, provider_ref: str) -> dict:
@@ -100,11 +142,20 @@ class StripePaymentProvider(PaymentProvider):
             return {"ok": False, "error": "empty provider_ref"}
         from MAPstore.backend.platform_services.stripe_shop import StripeShopError
         try:
-            return await self._client().create_refund(
+            refund = await self._client().create_refund(
                 provider_ref, amount_cents=amount_cents,
                 idempotency_key=idempotency_key)
         except StripeShopError as e:
             raise PaymentError(str(e)) from e
+        if not isinstance(refund, dict):
+            raise PaymentError("Stripe refund response is invalid")
+        refund_id = refund.get("id")
+        status = refund.get("status")
+        if (not isinstance(refund_id, str) or not refund_id.strip()
+                or not isinstance(status, str)
+                or status not in {"pending", "succeeded", "failed", "canceled"}):
+            raise PaymentError("Stripe refund response is incomplete")
+        return refund
 
     async def retrieve_refund(self, refund_ref: str) -> dict:
         if not refund_ref:

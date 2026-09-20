@@ -454,6 +454,16 @@ class CatalogClient(ServiceClient):
             return data.get("categories", [])
         raise HTTPException(503, "catalog RPC unavailable")
 
+    async def collection_product_ids(self, tenant_id: str, handle: str,
+                                     db=None) -> dict:
+        """Resolve a real tenant collection through Catalog authority."""
+        from urllib.parse import quote
+        if self.remote:
+            return await self._call(
+                "GET", f"/internal/catalog/collections/{quote(handle, safe='')}",
+                params={"tenant_id": tenant_id})
+        raise HTTPException(503, "catalog RPC unavailable")
+
     async def create_product(self, payload: dict, db=None) -> dict:
         if self.remote:
             return await self._call("POST", "/internal/catalog/products/create",
@@ -865,6 +875,29 @@ class CatalogClient(ServiceClient):
             return data.get("lines", [])
         raise HTTPException(503, "catalog RPC unavailable")
 
+    async def bundle_snapshot(self, product_id: str, quantity: int, *,
+                              tenant_id: str, db=None) -> dict:
+        """读取订单报价需要的完整、只读 bundle 版本快照。
+
+        ``bundle_lines`` is retained for older stock-only callers.  Quote and
+        checkout use this method so the parent version, composition digest,
+        and concrete child SKU/price facts cross the Catalog boundary
+        together instead of being reconstructed by Order.
+        """
+        payload = {"product_id": product_id, "quantity": quantity,
+                   "tenant_id": tenant_id}
+        if self.remote:
+            data = await self._call("POST", "/internal/catalog/bundle-lines",
+                                    json=payload)
+            return {
+                "parent_id": (data.get("bundle") or {}).get("parent_id", product_id),
+                "bundle_version": (data.get("bundle") or {}).get("bundle_version"),
+                "composition_version": (data.get("bundle") or {}).get("composition_version"),
+                "components": list((data.get("bundle") or {}).get("components") or []),
+                "lines": list(data.get("lines") or []),
+            }
+        raise HTTPException(503, "catalog RPC unavailable")
+
     async def adjust_stock(self, lines: list[dict], *, tenant_id: str,
                            release: bool = False,
                            idempotency_key: str = "", db=None) -> StockAdjustResult:
@@ -1094,6 +1127,16 @@ class OrderClient(ServiceClient):
                 return None
             raise
 
+    async def update_promo_rule(self, rule_id: str, payload: dict,
+                                db=None) -> dict | None:
+        if self.remote:
+            return await self._call(
+                "PUT", f"/internal/orders/promo-rules/{rule_id}",
+                json=dict(payload))
+        if not _local_compat_allowed(db):
+            raise HTTPException(503, "order RPC unavailable")
+        raise HTTPException(503, "service RPC unavailable")
+
     async def tenant_orders(self, tenant_id: str, *, since=None,
                             limit: int = 50, db=None) -> list[dict]:
         """Return order snapshots owned by ``tenant_id``.
@@ -1231,6 +1274,7 @@ def product_snapshot(p) -> dict:
             "zone_id": p.zone_id, "active": p.active,
             "payment_provider": getattr(p, "payment_provider", "waffo"),
             "product_kind": getattr(p, "product_kind", "simple"),
+            "bundle_version": int(getattr(p, "bundle_version", 1) or 1),
             "sale_policy": getattr(p, "sale_policy", None) or {},
             "sale_review": getattr(p, "sale_review", None) or {},
             "preorder_reserved": getattr(p, "preorder_reserved", 0) or 0,

@@ -1,5 +1,5 @@
 import { variantText } from "@/lib/variant-text";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { SmartLink } from "@/router/SmartLink";
@@ -224,7 +224,7 @@ function HeaderActions() {
           <path d="M4 20c0-4 4-6 8-6s8 2 8 6" strokeLinecap="round" />
         </svg>
       </SmartLink>
-      <button onClick={openCart} className="relative p-2 text-ink hover:text-action-700" aria-label={t("nav.cart")}>
+      <button onClick={openCart} className="relative p-2 text-ink hover:text-action-700" aria-label={t("nav.cart")} aria-controls="cart-drawer">
         <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2">
           <path d="M6 6h15l-1.5 9h-12z" strokeLinejoin="round" />
           <circle cx="9" cy="20" r="1.4" />
@@ -349,7 +349,7 @@ export function Header() {
   );
 }
 
-export function CartDrawer() {
+export function CartDrawer({ fallbackFocusRef }: { fallbackFocusRef?: RefObject<HTMLElement | null> }) {
   const { t } = useI18n();
   const { items, groups, notice, clearNotice, setQty, remove } = useCart();
   const { cartOpen, setCartOpen } = useUI();
@@ -357,6 +357,15 @@ export function CartDrawer() {
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const restoreFocus = () => {
+    const trigger = previousFocus.current;
+    if (trigger?.isConnected && !trigger.hasAttribute("disabled") && trigger.getAttribute("aria-hidden") !== "true") {
+      trigger.focus();
+      if (document.activeElement === trigger) return;
+    }
+    const fallback = fallbackFocusRef?.current;
+    if (fallback?.isConnected) fallback.focus();
+  };
   useEffect(() => {
     if (!cartOpen) return;
     previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -386,21 +395,22 @@ export function CartDrawer() {
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = previousOverflow;
-      previousFocus.current?.focus();
+      restoreFocus();
+      previousFocus.current = null;
     };
-  }, [cartOpen, setCartOpen]);
+  }, [cartOpen, fallbackFocusRef, setCartOpen]);
   if (!cartOpen) return null;
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-labelledby="cart-drawer-title">
-      <div className="absolute inset-0 bg-ink/40" onClick={() => setCartOpen(false)} />
-      <div ref={panelRef} className="relative flex h-full w-[92%] max-w-md flex-col bg-white shadow-lift animate-slideUp">
-        <div className="flex items-center justify-between border-b border-line p-5">
+    <div id="cart-drawer" className="cart-drawer-shell fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-labelledby="cart-drawer-title" data-cart-drawer>
+      <div className="cart-drawer-scrim absolute inset-0" data-cart-drawer-backdrop onClick={() => setCartOpen(false)} />
+      <div ref={panelRef} className="cart-drawer-panel cart-drawer-enter relative flex h-full w-[92%] max-w-md flex-col bg-white">
+        <div className="cart-drawer-header flex items-center justify-between border-b border-line p-5">
           <h3 id="cart-drawer-title" className="font-sans text-xl text-ink">{t("cart.title")}</h3>
-          <button ref={closeRef} type="button" onClick={() => setCartOpen(false)} className="flex h-11 w-11 items-center justify-center rounded-full text-ink-dim hover:bg-action-50" aria-label={t("common.close")}>
+          <button ref={closeRef} type="button" onClick={() => setCartOpen(false)} className="flex h-11 w-11 items-center justify-center rounded-full text-ink-dim hover:bg-action-50" aria-label={t("common.close")} data-cart-drawer-close="true">
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="cart-drawer-content flex-1 overflow-y-auto p-5">
           {notice && (
             <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-err/30 bg-err/10 p-3 text-sm text-err" role="alert">
               <span>{t(notice)}</span>
@@ -410,13 +420,13 @@ export function CartDrawer() {
           {items.length === 0 ? (
             <p className="py-12 text-center text-ink-dim">{t("cart.empty")}</p>
           ) : (
-            <div className="space-y-6">
+            <div className="cart-drawer-groups space-y-6">
               <p className="text-sm text-ink-dim">{t("cart.groupHint")}</p>
-              {groups.map(group => <section key={group.key} className="border-b border-line pb-5">
-              <h4 className="mb-3 font-semibold">{t("cart.groupLabel", { seller: group.shop || t("cart.platformStore"), currency: group.currency })}</h4>
+              {groups.map(group => <section key={group.key} className="cart-drawer-group border-b border-line pb-5">
+              <h4 className="cart-drawer-group-title mb-3 font-semibold">{t("cart.groupLabel", { seller: group.shop || t("cart.platformStore"), currency: group.currency })}</h4>
               <ul className="flex flex-col gap-4">
               {group.items.map((i) => (
-                <li key={i.id} className="flex gap-3">
+                <li key={i.id} className="cart-drawer-item flex gap-3">
                   <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-action-50">
                     {i.image_url ? <Img src={i.image_url} alt={i.name} className="h-full w-full" /> : null}
                   </div>
@@ -425,14 +435,14 @@ export function CartDrawer() {
                     <p className="text-xs text-ink-faint">{variantText(i.variant_label, t)}</p>
                     <p className="text-sm text-action-700">{money(i.price_cents, i.currency)}</p>
                     <div className="mt-auto flex items-center gap-2">
-                      <button type="button" aria-label={t("product.qtyDec")} disabled={i.qty <= 1} className="flex h-9 w-9 items-center justify-center rounded-full border border-line disabled:cursor-not-allowed disabled:opacity-40" onClick={() => setQty(i.id, i.qty - 1)}>
+                      <button type="button" aria-label={t("product.qtyDec")} disabled={i.qty <= 1} className="flex h-11 min-w-11 w-11 items-center justify-center rounded-full border border-line disabled:cursor-not-allowed disabled:opacity-40" onClick={() => setQty(i.id, i.qty - 1)}>
                         <Minus className="h-4 w-4" aria-hidden="true" />
                       </button>
                       <span className="w-6 text-center text-sm" aria-live="polite">{i.qty}</span>
-                      <button type="button" aria-label={t("product.qtyInc")} disabled={i.qty >= 99} className="flex h-9 w-9 items-center justify-center rounded-full border border-line" onClick={() => setQty(i.id, i.qty + 1)}>
+                      <button type="button" aria-label={t("product.qtyInc")} disabled={i.qty >= 99} className="flex h-11 min-w-11 w-11 items-center justify-center rounded-full border border-line" onClick={() => setQty(i.id, i.qty + 1)}>
                         <Plus className="h-4 w-4" aria-hidden="true" />
                       </button>
-                      <button type="button" aria-label={t("cart.removeItem", { name: i.name })} className="ml-auto text-xs text-ink-faint hover:text-err" onClick={() => remove(i.id)}>
+                      <button type="button" aria-label={t("cart.removeItem", { name: i.name })} className="ml-auto min-h-11 min-w-11 px-2 text-xs text-ink-faint hover:text-err" onClick={() => remove(i.id)}>
                         {t("cart.remove")}
                       </button>
                     </div>
@@ -441,15 +451,15 @@ export function CartDrawer() {
               ))}
             </ul>
               <div className="my-3 flex justify-between gap-3 text-sm"><span>{t("cart.subtotal")}</span><strong>{money(group.subtotalCents, group.currency)}</strong></div>
-              <button type="button" className="btn-primary w-full" onClick={() => { setCartOpen(false); navigate(checkoutPath(group.shop, group.currency)); }}>{t("cart.checkoutGroup")}</button>
+              <button type="button" className="cart-drawer-group-cta btn-outline w-full" onClick={() => { setCartOpen(false); navigate(checkoutPath(group.shop, group.currency)); }}>{t("cart.checkoutGroup")}</button>
               </section>)}
             </div>
           )}
         </div>
         {items.length > 0 && (
-          <div className="border-t border-line p-5">
+          <div className="cart-drawer-footer border-t border-line p-5">
             <button
-              className="btn-primary w-full"
+              className="cart-drawer-primary btn-primary w-full"
               onClick={() => {
                 setCartOpen(false);
                 navigate("/cart");

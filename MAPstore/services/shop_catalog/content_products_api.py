@@ -27,6 +27,7 @@ from MAPstore.services.shop_catalog.api import (
     _resolve_lang,
     get_db,
 )
+from MAPstore.services.content_attribution import issue_content_attribution_token
 from MAPstore.services.shop_common import resolve_product_pricing, resolve_shop_id
 
 
@@ -50,12 +51,39 @@ class ProductReferencesIn(BaseModel):
     refs: list[ProductReferenceIn] = Field(default_factory=list, max_length=12)
 
 
-def _reference_public(row: ShopBlogProductLink) -> dict[str, str]:
-    return {
+def _reference_public(row: ShopBlogProductLink, *, source_token: str = "") -> dict[str, str]:
+    data = {
         "product_id": row.product_id,
         "merchant_tenant_id": row.merchant_tenant_id,
         "variant_id": row.variant_id or "",
     }
+    if source_token:
+        data["content_source_token"] = source_token
+    return data
+
+
+def _unavailable_public(data: dict | None, row: ShopBlogProductLink,
+                        seller: dict[str, Any] | None, *, availability: str,
+                        reason: str, selected: dict | None = None) -> dict:
+    """Return only editorial identity when a linked offer cannot be bought.
+
+    Prices, stock and variant pricing are intentionally omitted.  A journal
+    projection must not make a cached commercial fact look current after the
+    product, SKU or destination becomes unavailable.
+    """
+    safe = {key: data[key] for key in ("id", "slug", "name", "image_url")
+            if data and key in data}
+    if seller:
+        safe["seller"] = seller
+    if selected:
+        safe["selected_variant"] = {
+            key: selected[key] for key in ("id", "sku", "options", "label",
+                                            "image_url") if key in selected
+        }
+    safe.update(_reference_public(row))
+    safe.update({"availability": availability, "unavailable_reason": reason,
+                 "purchasable": False})
+    return safe
 
 
 async def _active_sellers(db) -> dict[str, dict[str, Any]]:
@@ -108,7 +136,8 @@ async def _validate_references(db, refs: list[ProductReferenceIn]) -> list[Produ
 
 
 async def _public_links(db, links: list[ShopBlogProductLink], *, lang: str,
-                        country: str | None, zone_id: str | None) -> list[dict]:
+                        country: str | None, zone_id: str | None,
+                        content_post: ShopBlogPost | None = None) -> list[dict]:
     if not links:
         return []
     sellers = await _active_sellers(db)
@@ -117,8 +146,20 @@ async def _public_links(db, links: list[ShopBlogProductLink], *, lang: str,
             **_reference_public(link),
             "availability": "unavailable",
             "unavailable_reason": "product_or_merchant_unavailable",
+            "purchasable": False,
         } for link in links]
     product_ids = list({link.product_id for link in links})
+    source_tokens = {
+        link.id: issue_content_attribution_token(
+            content_tenant_id=content_post.tenant_id,
+            post_id=content_post.id,
+            merchant_tenant_id=link.merchant_tenant_id,
+            product_id=link.product_id,
+            variant_id=link.variant_id or "",
+            secret=str(getattr(settings, "JWT_SECRET", "") or ""),
+        )
+        for link in links
+    } if content_post is not None and getattr(settings, "JWT_SECRET", "") else {}
     out: list[dict] = []
     # Keep every Catalog-owned lookup, including zone price/fx resolution,
     # under the same current-seller RLS grant.  Moving pricing after this
@@ -138,6 +179,7 @@ async def _public_links(db, links: list[ShopBlogProductLink], *, lang: str,
                     **_reference_public(link),
                     "availability": "unavailable",
                     "unavailable_reason": "product_or_merchant_unavailable",
+                    "purchasable": False,
                 })
                 continue
             product_variants = variants.get(product.id, [])
@@ -158,12 +200,14 @@ async def _public_links(db, links: list[ShopBlogProductLink], *, lang: str,
                                or seller.get("store_name", ""))
                 if isinstance(store_names, dict) else seller.get("store_name", ""),
             }
-            data.update(_reference_public(link))
+            data.update(_reference_public(link, source_token=source_tokens.get(link.id, "")))
+            seller_public = data["seller"]
             selected = next((variant for variant in data.get("variants", [])
                              if variant.get("id") == link.variant_id), None)
             if link.variant_id and not selected:
-                data.update({"availability": "unavailable",
-                             "unavailable_reason": "sku_unavailable"})
+                out.append(_unavailable_public(
+                    data, link, seller_public, availability="unavailable",
+                    reason="sku_unavailable"))
             elif selected:
                 # A content link that names an exact SKU must never borrow an
                 # in-stock flag or lowest price from a sibling SKU.
@@ -171,16 +215,36 @@ async def _public_links(db, links: list[ShopBlogProductLink], *, lang: str,
                 data["stock"] = selected["stock"]
                 data["in_stock"] = selected["in_stock"]
                 if not selected["in_stock"]:
-                    data.update({"availability": "out_of_stock",
-                                 "unavailable_reason": "out_of_stock"})
+                    out.append(_unavailable_public(
+                        data, link, seller_public, availability="out_of_stock",
+                        reason="out_of_stock", selected=selected))
+                elif (country or "").strip() or (zone_id or "").strip():
+                    if not pricing.get("zone_id"):
+                        out.append(_unavailable_public(
+                            data, link, seller_public, availability="unavailable",
+                            reason="destination_unavailable", selected=selected))
+                    else:
+                        data.update({"availability": "available",
+                                     "purchasable": True})
+                        out.append(data)
                 else:
-                    data["availability"] = "available"
+                    data.update({"availability": "available", "purchasable": True})
+                    out.append(data)
             elif not data.get("in_stock"):
-                data.update({"availability": "out_of_stock",
-                             "unavailable_reason": "out_of_stock"})
+                out.append(_unavailable_public(
+                    data, link, seller_public, availability="out_of_stock",
+                    reason="out_of_stock"))
+            elif (country or "").strip() or (zone_id or "").strip():
+                if not pricing.get("zone_id"):
+                    out.append(_unavailable_public(
+                        data, link, seller_public, availability="unavailable",
+                        reason="destination_unavailable"))
+                else:
+                    data.update({"availability": "available", "purchasable": True})
+                    out.append(data)
             else:
-                data["availability"] = "available"
-            out.append(data)
+                data.update({"availability": "available", "purchasable": True})
+                out.append(data)
     return out
 
 
@@ -203,7 +267,7 @@ async def blog_products(slug: str, shop: str | None = Query(None),
             ShopBlogProductLink.created_at, ShopBlogProductLink.id))).all())
     return {"products": await _public_links(
         db, links, lang=_resolve_lang(request, lang), country=country,
-        zone_id=zone_id)}
+        zone_id=zone_id, content_post=post)}
 
 
 @admin_router.get("/{post_id}/products", dependencies=[Depends(verify_internal)])

@@ -14,6 +14,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from app.config import settings
+from app.infra.trace import get_trace_id
+from app.observability.http_contract import error_response
 
 
 router = APIRouter(tags=["store-gateway"])
@@ -33,12 +35,13 @@ _CATALOG_SHOP_PREFIXES = (
     "/v1/shop/marketplace", "/v1/shop/categories", "/v1/shop/products", "/v1/shop/shops",
     "/v1/shop/reviews", "/v1/shop/my-reviews", "/v1/shop/reviewable",
     "/v1/shop/collections", "/v1/shop/blog", "/v1/shop/newsletter",
-    "/v1/shop/referrals", "/v1/shop/wishlist", "/v1/shop/images",
+    "/v1/shop/referrals", "/v1/shop/wishlist", "/v1/shop/saved-searches",
+    "/v1/shop/images",
     "/v1/shop/content", "/v1/shop/storefront", "/v1/shop/catalog/model",
     "/v1/shop/ugc", "/v1/shop/catalog-admin",
 )
 _CATALOG_ERP_PREFIXES = ("/v1/erp/catalog/model", "/v1/erp/storefront",
-                         "/v1/erp/ugc")
+                         "/v1/erp/ugc", "/v1/erp/content-governance")
 
 
 def _under(path: str, prefix: str) -> bool:
@@ -52,6 +55,7 @@ async def _service_request(request: Request, setting_name: str,
         raise HTTPException(503, f"{service_name} service unavailable")
     headers = {name: value for name, value in request.headers.items()
                if name.lower() not in _DROP_REQUEST_HEADERS}
+    headers["X-Request-Id"] = get_trace_id()
     body = await request.body()
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
@@ -67,6 +71,22 @@ async def _service_request(request: Request, setting_name: str,
 async def _proxy(request: Request, setting_name: str,
                  service_name: str) -> Response:
     upstream = await _service_request(request, setting_name, service_name)
+    if upstream.status_code >= 400:
+        try:
+            payload = upstream.json()
+        except ValueError:
+            payload = upstream.text
+        if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+            headers = {name: value for name, value in upstream.headers.items()
+                       if name.lower() not in _DROP_RESPONSE_HEADERS}
+            response = Response(content=upstream.content,
+                                status_code=upstream.status_code,
+                                headers=headers)
+            for cookie in upstream.headers.get_list("set-cookie"):
+                response.headers.append("set-cookie", cookie)
+            return response
+        detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
+        return error_response(upstream.status_code, detail, get_trace_id())
     headers = {name: value for name, value in upstream.headers.items()
                if name.lower() not in _DROP_RESPONSE_HEADERS}
     response = Response(content=upstream.content,

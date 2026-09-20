@@ -40,6 +40,8 @@ const ru: Record<string, string> = {
 
   "cart.mixedCurrency": "Оформите текущую корзину, прежде чем добавлять товары в другой валюте.",
   "market.currency": "Валюта товаров",
+  "market.attribute": "Атрибут",
+  "market.value": "Значение",
   "market.merchants": "Магазины",
   "market.merchantsHint": "Найдите действующие магазины и их товары.",
   "compare.title": "Сравнение товаров",

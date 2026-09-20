@@ -21,6 +21,17 @@ depends_on: Union[str, Sequence[str], None] = None
 _PG_ENUMS = ("runstatus", "approvalstatus")
 
 
+def _ascii_sql(sql: str) -> str:
+    """Keep bootstrap SQL compatible with legacy PostgreSQL client encodings.
+
+    The shared RLS template contains human-language line comments.  They are
+    not part of the database operation, but psycopg2 encodes the complete SQL
+    string before sending it, so a non-UTF-8 client encoding can otherwise
+    abort a fresh-schema migration before any later revision runs.
+    """
+    return "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+
+
 def upgrade() -> None:
     from app.domain.models import Base
     # Keep the create_all bootstrap independent of application route imports.
@@ -41,7 +52,7 @@ def upgrade() -> None:
     bind = op.get_bind()
     Base.metadata.create_all(bind=bind)
     if bind.dialect.name == "postgresql":
-        op.execute(text(RLS_SQL))
+        op.execute(text(_ascii_sql(RLS_SQL)))
 
 
 def downgrade() -> None:

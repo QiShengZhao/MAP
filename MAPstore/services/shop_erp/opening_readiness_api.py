@@ -10,9 +10,13 @@ from app.infra.db_bindings import ERP
 from app.infra.service_client import catalog_client, platform_client
 from MAPstore.runtime.auth import AuthContext, require_role
 from MAPstore.backend.domain.erp_models import ErpCarrier, ErpWebsitePage, ErpWebsiteSite
-from MAPstore.backend.domain.c5_storefront_models import ErpStorefrontPageRelease
+from MAPstore.backend.domain.c5_storefront_models import (
+    ErpStorefrontPageRelease, ErpStorefrontPublicationSchedule,
+)
 from MAPstore.services.shop_erp.carrier_routing import carrier_readiness
 from MAPstore.services.shop_erp.storefront_internal_api import SaleReadinessIn, sale_readiness
+from MAPstore.services.shop_erp.order_client import erp_order_client
+from MAPstore.contracts import order as order_contract
 
 router = APIRouter(prefix="/v1/erp", tags=["opening-readiness"])
 get_db = get_db_for(ERP)
@@ -76,6 +80,34 @@ async def opening_readiness(
         return ("ready" if active else "pending", "上架记录不等于指定 SKU 有库存或目的地可配送。",
                 {"total": total, "active": active})
 
+    async def fulfillment():
+        rows = await erp_order_client.tenant_orders(tid, limit=500, db=db)
+        pending = [row for row in rows
+                   if not row.get("is_test")
+                   and row.get("status") in order_contract.SHIPPABLE_STATUSES]
+        return ("pending" if pending else "ready",
+                "存在已支付且仍有待发货行的订单，请进入履约入口处理。" if pending
+                else "当前没有待发货订单；仅基于订单服务返回的本租户事实。",
+                {"pending_orders": len(pending),
+                 "order_ids": [row.get("id") for row in pending[:20]]})
+
+    async def inventory_anomalies():
+        if not catalog_client.remote:
+            raise HTTPException(503, "Catalog RPC required")
+        result = await catalog_client.low_stock(tenant_id=tid, limit=200, db=db)
+        products = result.get("products", [])
+        variants = result.get("variants", [])
+        if not isinstance(products, list) or not isinstance(variants, list):
+            raise ValueError("invalid low-stock result")
+        count = len(products) + len(variants)
+        return ("pending" if count else "ready",
+                "存在低于安全库存的商品或 SKU，请进入库存入口核对。" if count
+                else "当前没有 Catalog 报告的低库存商品或 SKU；不代表库存账实完全一致。",
+                {"low_stock_products": len(products),
+                 "low_stock_variants": len(variants),
+                 "product_ids": [row.get("id") for row in products[:20]],
+                 "variant_ids": [row.get("id") for row in variants[:20]]})
+
     async def shipping():
         async with db.begin_nested():
             carriers = (await db.scalars(select(ErpCarrier).where(ErpCarrier.tenant_id == tid))).all()
@@ -99,6 +131,40 @@ async def opening_readiness(
                     ErpWebsitePage.storefront_published_revision > 0))
         return ("ready" if count else "pending", "仅统计当前指针有效的已发布页面；草稿、排期和历史发布不计入，不等于公网验收。",
                 {"published_pages": count})
+
+    async def scheduled_publication():
+        # A future pointer switch is operational work, not a published page.
+        # Keep the evidence bounded and tenant-scoped so the checklist can send
+        # the operator to the existing schedule management UI without implying
+        # that a worker has executed it.
+        async with db.begin_nested():
+            schedules = (await db.execute(select(
+                ErpStorefrontPublicationSchedule.page_id,
+                ErpStorefrontPublicationSchedule.release_revision,
+                ErpStorefrontPublicationSchedule.publish_at,
+            ).where(
+                ErpStorefrontPublicationSchedule.tenant_id == tid,
+                ErpStorefrontPublicationSchedule.status == "scheduled",
+            ).order_by(
+                ErpStorefrontPublicationSchedule.publish_at,
+                ErpStorefrontPublicationSchedule.id,
+            ).limit(5))).all()
+            total = await db.scalar(select(func.count()).select_from(
+                ErpStorefrontPublicationSchedule).where(
+                    ErpStorefrontPublicationSchedule.tenant_id == tid,
+                    ErpStorefrontPublicationSchedule.status == "scheduled"))
+        if not schedules:
+            return "ready", "当前没有待执行的装修发布排期。", {"scheduled": 0}
+        next_page_id, next_revision, next_publish_at = schedules[0]
+        return "pending", "存在待执行的装修发布排期；排期不会算作已发布，请在设计入口核对或取消。", {
+            "scheduled": total,
+            "next_page_id": next_page_id,
+            "next_release_revision": next_revision,
+            "next_publish_at": next_publish_at.isoformat(),
+            "pages": [{"page_id": page_id, "release_revision": revision,
+                       "publish_at": publish_at.isoformat()}
+                      for page_id, revision, publish_at in schedules],
+        }
 
     async def sale():
         if not product_id or not country:
@@ -166,12 +232,50 @@ async def opening_readiness(
             return "unknown", "已发布正文限制了展示国家，请选择目的地核对。", facts
         return "pending", "当前范围没有已发布且可见的政策正文，请在装修编辑器填写富文本并发布。", facts
 
+    async def aftersales_tasks():
+        summary = await erp_order_client.after_sales_summary(tid, db=db)
+        if not isinstance(summary, dict):
+            raise ValueError("invalid after-sales summary")
+        sections = {}
+        for key in ("refund_requests", "return_requests"):
+            section = summary.get(key)
+            if not isinstance(section, dict):
+                raise ValueError("invalid after-sales section")
+            counts = {}
+            for count_key in ("pending", "approved", "rejected", "total"):
+                value = section.get(count_key)
+                if type(value) is not int or value < 0:
+                    raise ValueError("invalid after-sales count")
+                counts[count_key] = value
+            by_status = section.get("by_status")
+            if not isinstance(by_status, dict) or any(
+                    type(value) is not int or value < 0
+                    for value in by_status.values()):
+                raise ValueError("invalid after-sales status counts")
+            if counts["total"] != sum(by_status.values()):
+                raise ValueError("inconsistent after-sales total")
+            sections[key] = {**counts, "by_status": by_status}
+        pending_total = summary.get("pending_total")
+        if type(pending_total) is not int or pending_total < 0:
+            raise ValueError("invalid after-sales pending total")
+        if pending_total != sum(section["pending"] for section in sections.values()):
+            raise ValueError("inconsistent after-sales pending total")
+        evidence = {**sections, "pending_total": pending_total}
+        return ("pending" if pending_total else "ready",
+                "存在待审批退款或退货申请，请进入售后审批入口处理。"
+                if pending_total else "当前没有待审批退款或退货申请。",
+                evidence)
+
     rows = []
     for args in (
         ("identity", "店铺身份", "Platform seller_shop_by_tenant", "/store?tab=profile", identity),
         ("products", "商品上架", "Catalog product_stats", "/stock?tab=products", products),
+        ("fulfillment", "待发货订单", "Order tenant_orders", "/fulfillment", fulfillment),
+        ("after_sales_tasks", "售后待办", "Order after-sales-summary RPC", "/orders?tab=after-sale", aftersales_tasks),
+        ("inventory_anomalies", "库存异常", "Catalog low_stock", "/stock?tab=inventory", inventory_anomalies),
         ("shipping", "配送配置", "ERP carrier_readiness", "/logistics?tab=carriers", shipping),
         ("publication", "装修发布", "ERP immutable release pointer", "/store/design", publication),
+        ("scheduled_publication", "待执行装修排期", "ERP publication schedules", "/store/design", scheduled_publication),
         ("sale_policy", "指定商品销售规则", "ERP sale-readiness + Catalog", "/stock?tab=products", sale),
         ("aftersales", "已发布售后政策", "ERP website pages + immutable releases", "/store?tab=profile#return-policy-config", aftersales),
     ):

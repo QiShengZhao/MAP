@@ -17,11 +17,12 @@ from app.infra.db_bindings import CATALOG
 from app.infra.readiness import check_readiness
 from app.infra.ai_crawler import AICrawlerMiddleware
 from app.observability.tracing import setup_tracing
+from app.observability.http_contract import install_http_contract
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_catalog import api as catalog_api
 from MAPstore.services.shop_catalog import content_products_api
 from MAPstore.services.shop_catalog import seo as catalog_seo
-from MAPstore.services.shop_catalog import product_model_api, storefront_api, ugc_api, offers_api
+from MAPstore.services.shop_catalog import product_model_api, storefront_api, ugc_api, offers_api, content_governance_api
 
 
 @asynccontextmanager
@@ -47,6 +48,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="MAP Shop Catalog Service", version="1.0.0",
               lifespan=lifespan)
+install_http_contract(app)
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
@@ -63,7 +65,7 @@ app.add_middleware(
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["Authorization", "Content-Type", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-Id", "X-Correlation-Id", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
 )
 
 app.include_router(catalog_api.router)
@@ -77,6 +79,7 @@ app.include_router(storefront_api.platform_router)
 app.include_router(storefront_api.public_router)
 app.include_router(ugc_api.erp_router)
 app.include_router(ugc_api.public_router)
+app.include_router(content_governance_api.router)
 
 # 内部端点：仅服务间可调（X-Internal-Token），Ingress 不路由 /internal/*
 from MAPstore.services.shop_catalog import internal_api as catalog_internal  # noqa: E402

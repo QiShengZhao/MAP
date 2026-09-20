@@ -44,7 +44,8 @@ from app.infra.db_bindings import CATALOG
 from MAPstore.backend.domain.catalog_models import Product
 
 
-PORT = 8197
+PORT = int(os.environ.get("MERCHANT_BEHAVIOR_PORT", "8197"))
+DIRECTORY_SEED_COUNT = max(0, int(os.environ.get("MERCHANT_DIRECTORY_SEED_COUNT", "0")))
 EMAIL = "storefront-merchant@example.com"
 PASSWORD = "Str0ng!Passw0rd"
 
@@ -165,6 +166,24 @@ async def main() -> None:
                                     description="Isolated inactive behavior fixture; not commercial inventory.",
                                     price_cents=1999, currency="USD", stock=0, active=False))
                             await session.commit()
+                if DIRECTORY_SEED_COUNT:
+                    async with factories[PLATFORM]() as session:
+                        for index in range(1, DIRECTORY_SEED_COUNT + 1):
+                            tenant_id = f"merchant-directory-tenant-{index:03d}"
+                            session.add(Tenant(
+                                id=tenant_id,
+                                name=f"Directory Acceptance Merchant {index:03d}",
+                                slug=f"merchant-directory-{index:03d}",
+                                commerce_kind="merchant",
+                            ))
+                            session.add(SellerShop(
+                                tenant_id=tenant_id,
+                                store_name=f"Directory Acceptance Merchant {index:03d}",
+                                store_slug=f"merchant-directory-{index:03d}",
+                                status="active",
+                                description="Isolated merchant directory pagination fixture; not production data.",
+                            ))
+                        await session.commit()
         print(f"READY ERP=http://127.0.0.1:{PORT} EMAIL={EMAIL} PASSWORD={PASSWORD} SQLITE={root}", flush=True)
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()

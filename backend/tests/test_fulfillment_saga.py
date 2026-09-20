@@ -10,7 +10,22 @@ from MAPstore.backend.domain.fulfillment_saga_models import (
     ErpFulfillmentSaga,
     ErpYunExpressBookingReceipt,
 )
+from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 from MAPstore.services.shop_erp import fulfillment_saga
+
+
+async def _seed_catalog_sku(db_session, tenant_id):
+    """Seed owner data consumed through the real Catalog RPC boundary."""
+    db_session.add(Product(
+        id="p-1", tenant_id=tenant_id, name="Saga Widget",
+        price_cents=1000, stock=7, active=True,
+    ))
+    db_session.add(ProductVariant(
+        id="v-1", tenant_id=tenant_id, product_id="p-1",
+        sku="SAGA-WIDGET-1", options={"Color": "Black"}, stock=3,
+    ))
+    await db_session.commit()
+
 
 def test_movement_ref_contains_line_and_variant_identity():
     ref = fulfillment_saga.movement_ref(
@@ -23,7 +38,8 @@ def test_movement_ref_contains_line_and_variant_identity():
 
 
 @pytest.mark.asyncio
-async def test_order_rpc_retry_does_not_repeat_committed_stock(db_session,
+async def test_order_rpc_retry_does_not_repeat_committed_stock(client,
+                                                               db_session,
                                                                monkeypatch):
     """A timeout after ERP commit retries only the unfinished remote step."""
     saga = ErpFulfillmentSaga(
@@ -33,6 +49,7 @@ async def test_order_rpc_retry_does_not_repeat_committed_stock(db_session,
         items=[{"order_item_id": "line-1", "product_id": "p-1",
                  "variant_id": "v-1", "qty": 1}],
     )
+    await _seed_catalog_sku(db_session, saga.tenant_id)
     db_session.add(saga)
     await db_session.commit()
 
@@ -43,6 +60,19 @@ async def test_order_rpc_retry_does_not_repeat_committed_stock(db_session,
         return 0
 
     class FlakyOrderClient:
+        async def order_detail(self, order_id, tenant_id, db=None):
+            return {
+                "id": order_id,
+                "tenant_id": tenant_id,
+                "destination_country": "US",
+                "items": [{
+                    "id": "line-1",
+                    "product_id": "p-1",
+                    "variant_id": "v-1",
+                    "sale_snapshot": {"kind": "physical"},
+                }],
+            }
+
         async def create_shipment(self, *args, **kwargs):
             calls["order"] += 1
             if calls["order"] == 1:
@@ -108,7 +138,7 @@ async def test_booking_succeeded_intent_waits_for_explicit_handover(db_session):
 
 @pytest.mark.asyncio
 async def test_yunexpress_saga_uses_immutable_receipt_tracking_for_order_shipment(
-        db_session, monkeypatch):
+        client, db_session, monkeypatch):
     """The Order RPC receives the receipt number, not a mutable UI value."""
     saga = ErpFulfillmentSaga(
         id="saga-receipt-dispatch", tenant_id="tenant-receipt-dispatch",
@@ -124,6 +154,7 @@ async def test_yunexpress_saga_uses_immutable_receipt_tracking_for_order_shipmen
         service_code="YUN-TEST", customer_order_no="SHOP-DISPATCH",
         destination_country="US", tracking_no=saga.tracking_no,
         payload_sha256="d" * 64, status="accepted")
+    await _seed_catalog_sku(db_session, saga.tenant_id)
     db_session.add_all([saga, receipt])
     await db_session.commit()
 
@@ -135,6 +166,19 @@ async def test_yunexpress_saga_uses_immutable_receipt_tracking_for_order_shipmen
         return 0
 
     class OrderClient:
+        async def order_detail(self, order_id, tenant_id, db=None):
+            return {
+                "id": order_id,
+                "tenant_id": tenant_id,
+                "destination_country": "US",
+                "items": [{
+                    "id": "line-1",
+                    "product_id": "p-1",
+                    "variant_id": "v-1",
+                    "sale_snapshot": {"kind": "physical"},
+                }],
+            }
+
         async def create_shipment(self, tenant_id, payload, db=None):
             shipment_payloads.append((tenant_id, payload))
             return {"id": "order-shipment-receipt-1"}

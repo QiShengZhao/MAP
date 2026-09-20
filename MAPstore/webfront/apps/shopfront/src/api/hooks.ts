@@ -42,6 +42,17 @@ export const useStorefrontProducts = (params: Record<string, string | number | u
     retry: false,
   });
 
+export const useStorefrontActivities = (shop: string, collection: string,
+                                        country = "", enabled = true) =>
+  useQuery({
+    queryKey: ["storefront-activities", shop, collection, country,
+      currentLang(), session.token ? "authenticated" : "guest"],
+    queryFn: () => shopApi.getStorefrontActivities(shop, collection, country),
+    enabled: enabled && !!shop && !!collection,
+    staleTime: 30_000,
+    retry: false,
+  });
+
 export const useProduct = (idOrSlug?: string, shop?: string) =>
   useQuery({
     queryKey: ["product", idOrSlug, shop, currentLang()],
@@ -187,6 +198,25 @@ export const useSession = () => {
   const [token, setToken] = useState(session.token);
   useEffect(() => session.subscribe(() => setToken(session.token)), []);
   return { token, isLoggedIn: !!token, email: session.email, logout: shopApi.logout };
+};
+
+export const useSavedSearches = () => {
+  const { isLoggedIn } = useSession();
+  const query = useQuery({
+    queryKey: ["saved-searches", currentLang(), session.token ? "authenticated" : "guest"],
+    queryFn: () => shopApi.getSavedSearches(), enabled: isLoggedIn, retry: false,
+  });
+  return { ...query, isLoggedIn, searches: query.data?.saved_searches ?? [] };
+};
+
+export const useSavedSearchMutations = () => {
+  const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: ["saved-searches"] });
+  return {
+    save: useMutation({ mutationFn: shopApi.saveSavedSearch, onSuccess: refresh }),
+    rename: useMutation({ mutationFn: ({ id, query }: { id: string; query: string }) => shopApi.renameSavedSearch(id, query), onSuccess: refresh }),
+    remove: useMutation({ mutationFn: shopApi.removeSavedSearch, onSuccess: refresh }),
+  };
 };
 
 // ---------- 心愿单 ----------

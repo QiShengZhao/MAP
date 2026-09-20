@@ -6,6 +6,11 @@ import sys
 
 import pytest
 
+T17_SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/t17_migration_release_gate.py'
+t17_spec = importlib.util.spec_from_file_location('t17_release_gate', T17_SCRIPT)
+t17_gate = importlib.util.module_from_spec(t17_spec)
+t17_spec.loader.exec_module(t17_gate)
+
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/check_alembic_revisions.py'
 spec = importlib.util.spec_from_file_location('revision_gate', SCRIPT)
 gate = importlib.util.module_from_spec(spec)
@@ -36,3 +41,68 @@ def test_marketplace_migrations_are_in_release_chain():
     assert '0188' in revs and '0189' in revs
     assert downs['0188'] == ['0187']
     assert downs['0189'] == ['0188']
+    assert revs['0203'] == ['20260911_0203_marketplace_identity_link_governance.py']
+    assert revs['0203b'] == ['20260911_0203b_order_content_attribution.py']
+    assert revs['0204s'] == ['20260911_0204s_shop_saved_searches.py']
+    assert revs['0205'] == ['20260911_0205_storefront_schedule_operation_key.py']
+    assert downs['0204s'] == ['0203', '0203b']
+    assert downs['0204'] == ['0203', '0203b', '0204s']
+    assert downs['0205'] == ['0204']
+    assert revs['0206'] == ['20260911_0206_after_sales_decision_facts.py']
+    assert downs['0206'] == ['0205']
+    assert revs['0207'] == ['20260912_0207_shop_quote_snapshot.py']
+    assert downs['0207'] == ['0206']
+    assert revs['0208'] == ['20260912_0208_t15_signal_outbox.py']
+    assert downs['0208'] == ['0207']
+    assert revs['0209'] == ['20260912_0209_t15_signal_digest.py']
+    assert downs['0209'] == ['0208']
+    assert revs['0210'] == ['20260912_0210_marketplace_offer_identity_fields.py']
+    assert downs['0210'] == ['0209']
+    assert gate._heads(downs) == ['0210']
+
+
+def test_t17_release_graph_is_dynamic_but_enforces_0210_parent_0209():
+    class Revision:
+        down_revision = '0209'
+
+    class Graph:
+        def get_heads(self):
+            return ['0210']
+
+        def get_revision(self, revision):
+            assert revision == '0210'
+            return Revision()
+
+        def walk_revisions(self):
+            return iter(range(200))
+
+    assert t17_gate._release_graph(Graph()) == {
+        'heads': ['0210'], 'head': '0210', 'parent': '0209',
+        'revision_count': 200, 'expected_head': '0210', 'expected_parent': '0209',
+    }
+
+
+def test_t17_tail_release_checks_use_fixed_version_pairs_not_head_parent():
+    assert t17_gate.RELEASE_ROUND_TRIP_PAIRS == (
+        ('0206', '0207', 'quote_snapshot'),
+        ('0207', '0208', 't15_signal_outbox'),
+        ('0208', '0209', 't15_event_digest'),
+        ('0209', '0210', 'marketplace_offer_identity'),
+    )
+    source = T17_SCRIPT.read_text(encoding='utf-8')
+    assert 'EXPECTED_PARENT' not in source
+    assert 'head_downgrade_fail_closed' in source
+    assert '0210 ownership is ambiguous' in source
+    for before, after, _ in t17_gate.RELEASE_ROUND_TRIP_PAIRS:
+        assert f'"{before}"' in source
+        assert f'"{after}"' in source
+
+
+def test_initial_postgres_bootstrap_removes_non_ascii_sql_comments():
+    migration_path = SCRIPT.parents[1] / 'alembic/versions/20250611_0001_initial_schema.py'
+    migration_spec = importlib.util.spec_from_file_location('initial_schema', migration_path)
+    migration = importlib.util.module_from_spec(migration_spec)
+    migration_spec.loader.exec_module(migration)
+    sql = 'SELECT 1;\n-- 中文说明不应发送给 psycopg2\nSELECT 2;'
+    assert migration._ascii_sql(sql) == 'SELECT 1;\nSELECT 2;'
+    assert migration._ascii_sql(migration.RLS_SQL).isascii()

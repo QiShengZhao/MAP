@@ -44,4 +44,19 @@ BEGIN
   EXECUTE format(
     'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO %I',
     runtime_name);
+
+  IF db_name = 'shop_catalog' THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'catalog_platform_mapping_runtime') THEN
+      CREATE ROLE catalog_platform_mapping_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+    ELSE
+      ALTER ROLE catalog_platform_mapping_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+    END IF;
+    GRANT catalog_platform_mapping_runtime TO catalog_runtime;
+    IF to_regclass('public.platform_category_mappings') IS NOT NULL THEN
+      REVOKE INSERT, UPDATE, DELETE ON TABLE platform_category_mappings FROM catalog_runtime;
+      GRANT SELECT ON TABLE platform_category_mappings TO catalog_runtime;
+      GRANT USAGE ON SCHEMA public TO catalog_platform_mapping_runtime;
+      GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE platform_category_mappings TO catalog_platform_mapping_runtime;
+    END IF;
+  END IF;
 END $$;

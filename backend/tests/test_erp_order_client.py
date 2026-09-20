@@ -1,5 +1,6 @@
 """Contract tests for the ERP -> shop-order boundary client."""
 import httpx
+import json
 import pytest
 import ast
 from pathlib import Path
@@ -183,13 +184,18 @@ async def test_remote_refund_approval_uses_order_money_authority(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_SERVICE_URL", "http://order-svc")
 
     result = await ErpOrderClient().approve_refund(
-        "request-1", "seller-1", actor_id="erp-admin")
+        "request-1", "seller-1", actor_id="erp-admin",
+        decision_reason="买家符合退款政策", operation_key="erp-refund-request-1")
 
     assert result["refund_id"] == "re_1"
     assert seen["method"] == "POST"
     assert seen["path"] == "/internal/orders/refund-requests/request-1/approve"
     assert seen["params"] == {"tenant_id": "seller-1"}
-    assert seen["body"].replace(" ", "") == '{"actor_id":"erp-admin"}'
+    assert json.loads(seen["body"]) == {
+        "actor_id": "erp-admin",
+        "decision_reason": "买家符合退款政策",
+        "operation_key": "erp-refund-request-1",
+    }
 
 
 async def test_remote_apac_configuration_uses_order_dtos(monkeypatch):

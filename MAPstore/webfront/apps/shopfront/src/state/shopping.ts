@@ -1,17 +1,28 @@
 import { useSyncExternalStore } from "react";
 export interface RecentProduct { id: string; shop?: string }
-export interface SavedSearch { query: string; search: string }
+export interface SavedSearch { id?: string; query: string; search: string; updated_at?: string }
 export interface ShoppingState { version: 1; country: string; recent: RecentProduct[]; searches: SavedSearch[] }
 const KEY = "mapshop_shopping_v1";
 const empty = (): ShoppingState => ({ version: 1, country: "", recent: [], searches: [] });
-export function normalizeSavedSearch(search: string) {
+export function normalizeSavedSearch(search: string, destination = "") {
   const params = new URLSearchParams(search);
   const safe = new URLSearchParams();
-  for (const key of ["q", "sort", "category", "currency"]) {
-    const value = params.get(key); if (value) safe.set(key, value.slice(0, 128));
+  const q = params.get("q")?.trim().slice(0, 128);
+  if (q) safe.set("q", q);
+  for (const key of ["sort", "category", "brand", "attribute_key", "attribute_value"]) {
+    const value = params.get(key)?.trim();
+    if (value && (key !== "sort" || ["new", "rating", "price_asc", "price_desc"].includes(value)) && (key !== "attribute_key" && key !== "attribute_value" || params.get("attribute_key") && params.get("attribute_value"))) safe.set(key, value.slice(0, key === "attribute_key" ? 64 : 128));
   }
+  const currency = params.get("currency")?.toUpperCase();
+  if (currency && /^[A-Z]{3}$/.test(currency)) safe.set("currency", currency);
   if (params.get("in_stock") === "true") safe.set("in_stock", "true");
   if (/^[1-5]$/.test(params.get("min_rating") || "")) safe.set("min_rating", params.get("min_rating")!);
+  for (const key of ["min_price_cents", "max_price_cents"]) {
+    const value = params.get(key) || "";
+    if (/^\d{1,10}$/.test(value) && Number(value) <= 2147483647) safe.set(key, value);
+  }
+  const country = (params.get("country") || destination).trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(country)) safe.set("country", country);
   return safe.toString();
 }
 export function parseShoppingState(raw: string | null): ShoppingState {

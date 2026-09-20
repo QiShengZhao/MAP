@@ -18,7 +18,8 @@
     "verify:phase4g": "node ../../scripts/verify-phase4g.mjs",
     "verify:consolidation": "node ../../scripts/verify-erp-consolidation.cjs",
     "verify:storefront-editor": "node src/lib/storefront-editor.contract.mjs",
-    "verify:storefront-api": "node src/lib/storefront-api.contract.mjs"
+    "verify:storefront-api": "node src/lib/storefront-api.contract.mjs",
+    "verify:storefront-preview": "node src/lib/storefront-preview.contract.mjs"
   },
   "dependencies": {
     "@map/shared": "file:../../../../webfront/packages/shared",

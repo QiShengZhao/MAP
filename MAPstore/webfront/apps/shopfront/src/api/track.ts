@@ -22,13 +22,14 @@ interface TrackExtra {
   product_ids?: string[];
   order_id?: string;
   variant_id?: string;
-  checkoutItems?: Array<{ product_id: string; variant_id?: string }>;
+  checkoutItems?: Array<{ product_id: string; variant_id?: string; content_source_token?: string }>;
   placement?: string;
   meta?: Record<string, unknown>;
   /** Kept out of meta/context and passed only to the versioned transport. */
   analyticsRedirectToken?: string | null;
   /** Hume-issued key; only payment_redirect may use it as its request key. */
   analyticsRedirectIdempotencyKey?: string | null;
+  contentSourceToken?: string | null;
 }
 
 /** Product detail waits for consent, then records only the product currently on screen. */
@@ -47,5 +48,6 @@ export function trackFunnel(event: FunnelEvent, extra: TrackExtra = {}): void {
     meta: extra.meta,
     analyticsRedirectToken: extra.analyticsRedirectToken,
     analyticsRedirectIdempotencyKey: extra.analyticsRedirectIdempotencyKey,
+    contentSourceToken: extra.contentSourceToken,
   });
 }

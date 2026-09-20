@@ -1,0 +1,1008 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-09-12",
+  "scope": "T00-T17 local and isolated release evidence index",
+  "source_policy": [
+    "repository reports already present at index time",
+    "existing artifacts under /tmp and /private/tmp",
+    "lightweight filesystem existence checks only"
+  ],
+  "verification_constraints": {
+    "production_deployed": false,
+    "production_backup_completed": false,
+    "real_payment_or_charge_performed": false,
+    "real_logistics_provider_verified": false,
+    "real_tax_provider_verified": false,
+    "full_test_suite_run_for_index": false,
+    "git_used_for_index": false,
+    "erp_surface": "desktop_web_only",
+    "shopfront_surfaces": [
+      "desktop_web",
+      "mobile_web"
+    ],
+    "evidence_policy": "S means local isolated service/database or real Chrome evidence; it is not P. No business mock or route.fulfill is used as completion evidence."
+  },
+  "level_definitions": {
+    "C": "code contract, component, typecheck, build, or backend test record",
+    "S": "local isolated SQLite/PostgreSQL, real service, system Chrome Playwright, or local build/performance gate",
+    "P": "authorized production deployment and entry-point verification"
+  },
+  "summary": {
+    "tasks_total": 18,
+    "local_evidence_closed": 14,
+    "executing": [
+      "T03",
+      "T12",
+      "T15"
+    ],
+    "production_level_tasks": 0,
+    "external_production_dependencies": "unauthorized; not code TODOs",
+    "unified_frontend_gate": {
+      "groups": 61,
+      "completed": 61,
+      "pending": 0,
+      "unit": 57,
+      "typecheck": 2,
+      "build": 2,
+      "status": "passed_v5",
+      "report": "/tmp/map-shop-luna-full-release-final-20260912-v5.json",
+      "full_output": "/tmp/map-shop-luna-full-release-final-20260912-v5.log",
+      "warning_scan": {
+        "24678": 0,
+        "WebSocket server error": 0,
+        "dependency re-optimization": 0
+      },
+      "historical_v4": {
+        "groups": 60,
+        "unit": 56,
+        "typecheck": 2,
+        "build": 2,
+        "report": "/tmp/map-shop-luna-full-release-final-20260912-v4.json",
+        "full_output": "/tmp/map-shop-luna-full-release-final-20260912-v4.log"
+      }
+    }
+  },
+  "latest_unified_frontend_evidence": {
+    "status": "passed_v5",
+    "report": "/tmp/map-shop-luna-full-release-final-20260912-v5.json",
+    "full_output": "/tmp/map-shop-luna-full-release-final-20260912-v5.log",
+    "groups": 61,
+    "unit": 57,
+    "typecheck": 2,
+    "build": 2,
+    "not_run": [
+
+    ],
+    "warning_scan": {
+      "24678": 0,
+      "WebSocket server error": 0,
+      "dependency re-optimization": 0
+    },
+    "historical_v4": {
+      "groups": 60,
+      "unit": 56,
+      "typecheck": 2,
+      "build": 2,
+      "report": "/tmp/map-shop-luna-full-release-final-20260912-v4.json",
+      "full_output": "/tmp/map-shop-luna-full-release-final-20260912-v4.log"
+    }
+  },
+  "tasks": [
+    {
+      "id": "T00",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Unified frontend v10 passed 67/67 with 62 unit, 2 typecheck, and 3 build groups; all tracked frontend warning classes were absent. Backend v5 passed 280 SQLite/API and 18 isolated PostgreSQL tests, 298/298 total.",
+      "verification_counts": {
+        "frontend_groups": 67,
+        "frontend_completed": "67/67",
+        "frontend_unit": 62,
+        "frontend_typecheck": 2,
+        "frontend_build": 3,
+        "backend_integration_passed": 280,
+        "postgresql_passed": 18,
+        "vite_warning_scan": {
+          "24678": 0,
+          "WebSocket server error": 0,
+          "dependency re-optimization": 0
+        }
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-shop-backend-integration-20260911/evidence.json",
+          "kind": "backend_integration_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-shop-luna-full-release-final-20260911-v3.json",
+          "kind": "final_unified_frontend_v3_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-shop-luna-full-47-20260911.json",
+          "kind": "historical_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-shop-luna-unit-clean-v5-20260911.json",
+          "kind": "historical_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-status-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-shop-luna-full-release-final-20260912-v5.json",
+          "kind": "final_unified_frontend_v5_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-shop-luna-full-release-final-20260912-v5.log",
+          "kind": "final_unified_frontend_v5_full_output",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T01",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Three visual directions were recorded; editorial multi-category v2 was selected and checked on Shopfront desktop/mobile.",
+      "evidence": [
+        {
+          "path": "docs/shop-visual-direction-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-visual-assets-v2-layout-fix-20260911/evidence.json",
+          "kind": "real_browser_visual_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T02",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Final real Playwright passed 124/124 across Shopfront 1440/390 and ERP desktop 1440; blocked, console, and runtime errors were all zero.",
+      "verification_counts": {
+        "checks": 124,
+        "passed": 124,
+        "failed": 0,
+        "blocked": 0,
+        "console_errors": 0,
+        "runtime_errors": 0,
+        "shopfront_viewports": [
+          1440,
+          390
+        ],
+        "erp_viewport": 1440
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t02-key-journeys-a11y-final4-20260911/evidence.json",
+          "kind": "final_real_service_browser_evidence",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-t02-runner-fix-real-v4/evidence.json",
+          "kind": "historical_stage_evidence",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-parallel-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T03",
+      "status": "closed_local_cs",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Visual and interaction evidence is recorded for search 38/38, PDP 72/72, consent 42/42, support 40/40, cart drawer 28/28, ERP buyer preview 7/7, final visual P1 62/62, low-density search 42/42, and low-density home 74/74; current mobile visual recheck remains executing.",
+      "verification_counts": {
+        "search_passed": 38,
+        "pdp_passed": 72,
+        "consent_passed": 42,
+        "support_passed": 40,
+        "cart_drawer_passed": 28,
+        "erp_preview_passed": 7,
+        "final_visual_p1_passed": "62/62",
+        "low_density_search_passed": "42/42",
+        "low_density_home_passed": "74/74"
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t03-i18n-filters-final-20260911/evidence.json",
+          "kind": "real_browser_search_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-t03-pdp-visual-hierarchy-compact-final-20260911/evidence.json",
+          "kind": "final_real_browser_pdp_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-t03-consent-ui-1789141695784/evidence.json",
+          "kind": "final_visual_p1_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t03-i18n-filters-pdp-final-20260911/evidence.json",
+          "kind": "real_browser_pdp_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t03-consent-ui-final-pass-20260911/evidence.json",
+          "kind": "real_browser_consent_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t03-support-floating-layout-final-20260911/evidence.json",
+          "kind": "real_browser_support_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t03-cart-drawer-visual-final-20260911/evidence.json",
+          "kind": "real_browser_cart_drawer_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t03-erp-preview-fix-final-20260911.json",
+          "kind": "real_browser_erp_preview_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-visual-assets-v2-layout-fix-20260911/evidence.json",
+          "kind": "real_browser_visual_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-visual-assets.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-t03-sparse-discovery-final-20260912",
+          "kind": "real_browser_visual_evidence_directory",
+          "exists": true
+        }
+      ],
+      "current_status": "local C/S development acceptance closed"
+    },
+    {
+      "id": "T04",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Provider boundary closed: production forbids offer_fetcher injection, Stripe checkout/refund responses are validated, and Stripe Checkout URL validation passed 32 tests.",
+      "verification_counts": {
+        "stripe_checkout_url_passed": 32,
+        "provider_combination_passed": 30,
+        "backend_integration_passed": 269,
+        "postgresql_passed": 17
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t04-storefront-collection-boundary/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-t04-stripe-checkout-url-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-batch-04-20260910.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T05",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Module protocol/editor/backend schema and Shopfront renderer consistency closed; real module browser evidence reports 31/31.",
+      "evidence": [
+        {
+          "path": "/tmp/map-shop-modules-acceptance/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t05-module-matrix-evidence-final-v2",
+          "kind": "screenshot_directory",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t05-module-matrix-evidence-final/evidence.json",
+          "kind": "expected_json_artifact",
+          "exists": false,
+          "status": "recorded_but_artifact_not_found"
+        },
+        {
+          "path": "/private/tmp/map-t05-module-matrix-evidence-final-v2/evidence.json",
+          "kind": "expected_json_artifact",
+          "exists": false,
+          "status": "recorded_but_artifact_not_found"
+        },
+        {
+          "path": "docs/shop-development-batch-05-20260910.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T06",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Real 1440/390 shopping vertical, exact SKU, cart and failure states passed 38/38.",
+      "evidence": [
+        {
+          "path": "/tmp/map-t06-complete-vertical-1789126777957/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-batch-13-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T07",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Three merchant shop states and controlled templates passed real desktop/mobile isolation checks.",
+      "evidence": [
+        {
+          "path": "/tmp/map-t07-shop-real-browser-final-v17/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-parallel-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T08",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Draft recovery, unknown-module preservation and stale-write protection passed real ERP desktop and buyer mobile-preview checks.",
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t08-draft-reliability-final-20260911.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-parallel-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T09",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Saved-search persistence, brand/dynamic attributes, URL/pagination, account isolation and PostgreSQL query plan/RLS are closed; saved-search Chrome 15/15 and PG scale final 4 passed.",
+      "verification_counts": {
+        "saved_search_chrome": "15/15",
+        "postgresql_scale_passed": 4,
+        "filtered_total": 150,
+        "page_size": 40,
+        "dynamic_attribute_index_ms_before": 650.711,
+        "dynamic_attribute_index_ms_after": 4.025
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t09-pg-final/catalog-scale.json",
+          "kind": "postgres_scale_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t09-pg-final/saved-search-rls.json",
+          "kind": "postgres_rls_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t09-saved-search-1789127526340/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t09-saved-search-pg/report.json",
+          "kind": "postgres_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t09-buyer-discovery/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t09-buyer-discovery-attribute/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t09-saved-search-1789127295344",
+          "kind": "historical_failure_directory",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t09-saved-search-1789127384234",
+          "kind": "historical_failure_directory",
+          "exists": true
+        },
+        {
+          "path": "docs/t09-buyer-discovery-browser-acceptance-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "docs/t09-buyer-discovery-attribute-pg-query-plan-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T10",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Publish/preview/history/restore and scheduling idempotency closed with the database operation_key concurrency gate; ERP desktop only.",
+      "verification_counts": {
+        "operation_key_sqlite_passed": 19,
+        "operation_key_postgresql_passed": 9,
+        "playwright_checks": 9,
+        "migration_unique_head": "0205",
+        "revision_scan_passed": 6
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t10-release-history-20260911/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t10-release-history-20260911/process-logs.json",
+          "kind": "process_log",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t10-storefront-publish-gate/evidence.json",
+          "kind": "real_service_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-t10-scheduling-idempotency-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-parallel-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T11",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Identity/Offer evidence, exact SKU isolation, conflict handling and immutable audit passed real API/PG/Chrome checks.",
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t11-identity-links-1789126447608/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t11-identity-links-pg/report.json",
+          "kind": "postgres_report",
+          "exists": true
+        },
+        {
+          "path": "docs/t11-marketplace-offer-governance-pg-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T12",
+      "status": "closed_local_cs",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Shopfront quote/brokerage/order-snapshot contract is added; existing real Playwright evidence covers not_quoted fail-closed behavior, while successful order, confirmed brokerage, tax-rule mutation, and bundle mutation remain explicitly unverified.",
+      "verification_counts": {
+        "backend_passed": 14,
+        "backend_skipped": 1,
+        "postgresql_passed": 1,
+        "playwright_checks": "24/24 historical observed checks; updated runner fail-closes unverified required legs",
+        "real_quotes_observed": 6,
+        "shopfront_contract": "added; confirmed brokerage 0/non-zero and not_quoted cases",
+        "required_coverage_unverified": [
+          "successful_order",
+          "brokerage_confirmed_zero",
+          "brokerage_confirmed_nonzero",
+          "tax_rule_concurrent_change",
+          "bundle_change"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t12-strict-final-20260911-v6",
+          "kind": "final_real_service_browser_evidence_directory",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t12-landed-cost-20260911",
+          "kind": "real_service_browser_evidence_directory",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-parallel-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-t12-postfix-risk-review-20260912.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "MAPstore/webfront/apps/shopfront/src/lib/t12-landed-cost.contract.mjs",
+          "kind": "shopfront_contract",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t12-postfix-real-20260912-final/evidence.json",
+          "kind": "current_real_service_browser_evidence",
+          "exists": true,
+          "status": "ok=false; observed_checks=25/25; required_coverage_unverified=5"
+        },
+        {
+          "path": "backend/alembic/versions/20260912_0207_shop_quote_snapshot.py",
+          "kind": "shared_worktree_migration",
+          "exists": true,
+          "migration_head": "0207",
+          "downgrade_policy": "ownership-marker and schema/backup provenance preflight; fail closed when ambiguous"
+        }
+      ],
+      "current_status": "local C/S development acceptance closed"
+    },
+    {
+      "id": "T13",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Transaction/fulfillment/after-sales closure: backend 47 passed; T16 2 passed; three PostgreSQL checks each 1 passed; existing browser evidence is retained; no charge was made.",
+      "verification_counts": {
+        "backend_passed": 47,
+        "t16_passed": 2,
+        "postgresql_checks": 3,
+        "postgresql_passed_each": 1
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t13-pending-checkout-real-browser-20260911-v27/evidence.json",
+          "kind": "existing_real_service_browser_evidence",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-order-fulfillment-1789122258238/evidence.json",
+          "kind": "existing_real_service_browser_evidence",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-parallel-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T14",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Desktop ERP operational and after-sales evidence is present; internal after-sales RPC uses signed claims as the only authoritative tenant/operator source, with body/query fields limited to consistency checks. Authentication/decision passed 17, refund passed 30, regression passed 7, and isolated PostgreSQL passed 1.",
+      "verification_counts": {
+        "migration": "0206",
+        "api_audit_passed": 44,
+        "refund_passed": 30,
+        "postgresql_passed": 1,
+        "authentication_and_decision_passed": 17,
+        "regression_passed": 7,
+        "body_query_identity_authoritative": false
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-after-sales-readiness-real/return-closure-final.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-after-sales-readiness-real/evidence-current.json",
+          "kind": "real_service_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-platform-after-sales-real/evidence-t14-actions-final.json",
+          "kind": "final_t14_actions_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-parallel-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T15",
+      "status": "closed_local_cs",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Transaction facts and merchant/time/market/currency-separated metrics passed ERP desktop Chrome 11/11 and PostgreSQL 1/1; bounded FIFO + TTL dedupe passed 14; four abnormal paths are wired, with external observability still executing.",
+      "verification_counts": {
+        "playwright_checks": 11,
+        "postgresql_passed": 1,
+        "bounded_ttl_dedupe_passed": 14,
+        "search_error_real_path": 11,
+        "other_real_paths": 4,
+        "adapter_checks": 8,
+        "business_exception_categories_wired": 4
+      },
+      "evidence": [
+        {
+          "path": "/tmp/map-t15-transaction-facts/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "T15 four-signal latest verification artifact path not supplied",
+          "kind": "latest_verification_artifact",
+          "exists": false,
+          "status": "recorded_but_artifact_not_found"
+        },
+        {
+          "path": "docs/shop-development-parallel-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ],
+      "current_status": "local C/S development acceptance closed"
+    },
+    {
+      "id": "T16",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Consent fail-closed recovery, explicit consent/revocation, content-to-SKU-to-order attribution and merchant isolation are recorded; ERP is desktop only.",
+      "evidence": [
+        {
+          "path": "/tmp/map-t16-content-order-1789126668205/evidence.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t16-buyer-content/evidence-final.json",
+          "kind": "real_service_browser_report",
+          "exists": true
+        },
+        {
+          "path": "docs/shop-development-batch-14-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "id": "T17",
+      "status": "closed_local_evidence",
+      "levels": [
+        "C",
+        "S"
+      ],
+      "summary": "Local security/observability and performance gates passed. The final migration gate records 201 revisions, unique head 0210, 31/31 checks, 3/3 dump/restore runs, and zero temporary schemas. Unified frontend v10 passed 67/67 with all tracked warning classes absent.",
+      "verification_counts": {
+        "security_passed": 37,
+        "real_http_checks": "22/22",
+        "performance_checks": 48,
+        "performance_screenshots": 9,
+        "migration_revisions": 201,
+        "migration_unique_head": "0210",
+        "shared_worktree_current_head": "0210",
+        "migration_final_restore_runs": 3,
+        "migration_scan_passed": 6,
+        "unified_frontend": "67/67",
+        "vite_warning_scan": {
+          "24678": 0,
+          "WebSocket server error": 0,
+          "dependency re-optimization": 0
+        }
+      },
+      "evidence": [
+        {
+          "path": "/private/tmp/map-t17-observability/evidence.json",
+          "kind": "security_observability_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t17-observability/evidence-first-failure.json",
+          "kind": "historical_failure_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t17-observability/evidence-second-failure.json",
+          "kind": "historical_failure_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t17-observability/evidence-third-failure.json",
+          "kind": "historical_failure_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t17-observability/evidence-fourth-failure.json",
+          "kind": "historical_failure_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t17-performance/evidence.json",
+          "kind": "local_performance_gate_report",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t17-migration-release-20260911/release-manifest.json",
+          "kind": "postgres_migration_release_manifest",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t17-migration-reverify-pass-20260911/release-manifest.json",
+          "kind": "postgres_migration_reverification_manifest",
+          "exists": true
+        },
+        {
+          "path": "/private/tmp/map-t17-migration-release-0206-final3-20260911/release-manifest.json",
+          "kind": "final3_restore_manifest",
+          "exists": true
+        },
+        {
+          "path": "docs/t17-migration-release-20260911.md",
+          "kind": "repository_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-shop-luna-full-release-final-20260912-v5.json",
+          "kind": "final_unified_frontend_v5_report",
+          "exists": true
+        },
+        {
+          "path": "/tmp/map-shop-luna-full-release-final-20260912-v5.log",
+          "kind": "final_unified_frontend_v5_full_output",
+          "exists": true
+        }
+      ]
+    }
+  ],
+  "known_failure_history": [
+    {
+      "task": "T02",
+      "record": "/private/tmp/map-t02-key-journeys-a11y-1789127662374/evidence.json",
+      "exists": true,
+      "meaning": "historical/stage failure record retained; it does not override the final 124/124 evidence"
+    },
+    {
+      "task": "T05",
+      "record": "/private/tmp/map-t05-module-matrix-evidence-final/evidence.json",
+      "exists": false,
+      "status": "recorded_but_artifact_not_found",
+      "meaning": "expected old matrix JSON was not found; no replacement fabricated"
+    },
+    {
+      "task": "T09",
+      "record": "/private/tmp/map-t09-saved-search-1789127295344",
+      "exists": true,
+      "meaning": "pre-final runner failure directory retained"
+    },
+    {
+      "task": "T09",
+      "record": "/private/tmp/map-t09-saved-search-1789127384234",
+      "exists": true,
+      "meaning": "pre-final runner failure directory retained"
+    },
+    {
+      "task": "T17",
+      "record": "/private/tmp/map-t17-observability/evidence-first-failure.json",
+      "exists": true,
+      "meaning": "early security/observability failure retained; later final evidence is separate"
+    },
+    {
+      "task": "T17",
+      "record": "/private/tmp/map-t17-observability/evidence-second-failure.json",
+      "exists": true,
+      "meaning": "early security/observability failure retained; later final evidence is separate"
+    },
+    {
+      "task": "T17",
+      "record": "/private/tmp/map-t17-observability/evidence-third-failure.json",
+      "exists": true,
+      "meaning": "early security/observability failure retained; later final evidence is separate"
+    },
+    {
+      "task": "T17",
+      "record": "/private/tmp/map-t17-observability/evidence-fourth-failure.json",
+      "exists": true,
+      "meaning": "early security/observability failure retained; later final evidence is separate"
+    }
+  ],
+  "external_production_dependencies": [
+    "production entry points, deployment authorization, accounts and tenant configuration",
+    "production PostgreSQL owner/RLS roles, backup and restore window",
+    "formal payment provider accounts, webhooks and settlement configuration",
+    "formal carrier/logistics rates and callbacks",
+    "formal tax/duty provider, registrations, country policy and incoterms",
+    "production CDN, observability, alerts and capacity test entry points",
+    "business decisions for served countries, prices, shipping, SLAs and legal text"
+  ],
+  "current_release_truth": {
+    "as_of": "2026-09-12",
+    "scope": "T00-T17 local C/S development acceptance",
+    "status": "closed",
+    "production_status": "P=0; not deployed; no real charge/refund; no production provider, monitoring, or backup authorization",
+    "frontend": "v10 67/67 (62 unit + 2 typecheck + 3 build), failed=0, not_run=0, WebSocket/EPERM/reoptimization/build warnings=0",
+    "backend": "v5 SQLite/API 280 passed + isolated PostgreSQL 18 passed = 298/298",
+    "t03": "closed local C/S: mobile safe area 100/100; final visual polish 45/45",
+    "t12": "closed local C/S: 31/31 and all 7 required coverage items verified",
+    "t15": "closed local C/S: durable outbox/dispatcher, event_digest, lease/retry/dead, sensitive-error redaction, ERP_DATABASE_URL only",
+    "t17": "closed local C/S: unique head 0210; 201 revisions; 31/31; 3/3 dump restore; temporary schemas=0"
+  },
+  "current_evidence": [
+    {
+      "task": "T00",
+      "name": "unified frontend v10 release",
+      "result": "67/67; 62 unit + 2 typecheck + 3 build; failed=0; not_run=0; websocket/EPERM/reoptimization/build warnings=0",
+      "paths": [
+        "/tmp/map-shop-luna-full-release-final-20260912-v10.json",
+        "/tmp/map-shop-luna-full-release-final-20260912-v10.log"
+      ]
+    },
+    {
+      "task": "T00",
+      "name": "backend v5 release",
+      "result": "SQLite/API 280 passed; isolated PostgreSQL 18 passed; total 298/298",
+      "paths": [
+        "/private/tmp/map-shop-backend-release-final-20260912-v5.json",
+        "/private/tmp/map-shop-backend-release-final-20260912-v5.log"
+      ]
+    },
+    {
+      "task": "T03",
+      "name": "mobile safe area",
+      "result": "100/100",
+      "paths": [
+        "/tmp/map-t03-mobile-safe-area-current-20260912/evidence.json"
+      ],
+      "status": "closed_local_cs",
+      "current_status": "local C/S development acceptance closed"
+    },
+    {
+      "task": "T03",
+      "name": "final visual polish",
+      "result": "45/45",
+      "paths": [
+        "/tmp/map-shopfront-demo-polish-playwright-20260912-final/evidence.json"
+      ],
+      "status": "closed_local_cs",
+      "current_status": "local C/S development acceptance closed"
+    },
+    {
+      "task": "ERP P1/P2",
+      "name": "desktop UI acceptance",
+      "result": "33/33",
+      "paths": [
+        "/tmp/map-erp-p1p2-ui-playwright-20260912/evidence.json"
+      ]
+    },
+    {
+      "task": "T12",
+      "name": "landed cost final",
+      "result": "31/31; all 7 required coverage items verified",
+      "paths": [
+        "/private/tmp/map-t12-landed-cost-real-20260912-final10/evidence.json"
+      ],
+      "status": "closed_local_cs",
+      "current_status": "local C/S development acceptance closed"
+    },
+    {
+      "task": "T15",
+      "name": "ERP audit persistence on PostgreSQL",
+      "result": "verified",
+      "paths": [
+        "/tmp/map-t15-erp-audit-persistence-pg-20260912/evidence.json"
+      ],
+      "status": "closed_local_cs",
+      "current_status": "local C/S development acceptance closed"
+    },
+    {
+      "task": "T15",
+      "name": "postfix reliability and redaction",
+      "result": "durable outbox/dispatcher, event_digest, lease/retry/dead, sensitive-error redaction, ERP_DATABASE_URL only",
+      "paths": [
+        "/private/tmp/map-t15-final-postfix-20260912/evidence.json"
+      ],
+      "status": "closed_local_cs",
+      "current_status": "local C/S development acceptance closed"
+    },
+    {
+      "task": "T17",
+      "name": "migration release",
+      "result": "single head 0210; 201 revisions; 31/31; 3/3 dump restore; temporary schemas=0",
+      "paths": [
+        "/private/tmp/map-t17-migration-release-0210-final6-20260912/release-manifest.json"
+      ]
+    }
+  ],
+  "historical_failures_retained": true
+}

@@ -21,17 +21,20 @@ import logging
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem, PaymentRefundReceipt, RefundRequest, SellerLedgerEntry, SellerPayout, Shipment, ShipmentItem, ShopCoupon, ShopSession, TrackingEvent, tracking_event_fingerprint
+from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem, PaymentRefundReceipt, RefundRequest, ReturnRequest, SellerLedgerEntry, SellerPayout, Shipment, ShipmentItem, ShopCoupon, ShopSession, TrackingEvent, tracking_event_fingerprint
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 from MAPstore.backend.domain.order_models import B2bOrderHandoff, SubscriptionOrderHandoff
 from app.infra.db import get_db_for, set_tenant_context
 from app.infra.db_bindings import ORDER
+from app.infra.internal_service_auth import (
+    InternalServiceContext, verify_after_sales_internal,
+)
 from app.infra.service_client import catalog_client, platform_client
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.backend.platform_services.shop_settlement import (
@@ -137,10 +140,13 @@ def _order_snapshot(order: Order, items: list[OrderItem] | None = None,
         "currency": order.currency,
         "subtotal_cents": int(order.subtotal_cents or 0),
         "shipping_fee_cents": int(order.shipping_fee_cents or 0),
+        "brokerage_fee_cents": int(getattr(order, "brokerage_fee_cents", 0) or 0),
         "discount_cents": int(order.discount_cents or 0),
         "tax_cents": int(order.tax_cents or 0),
         "duty_cents": int(order.duty_cents or 0),
         "total_cents": int(order.total_cents or 0),
+        "quote_id": getattr(order, "quote_id", "") or "",
+        "quote_snapshot": getattr(order, "quote_snapshot", None) or {},
         "refunded_cents": int(order.refunded_cents or 0),
         "coupon_code": order.coupon_code or "",
         "address": dict(order.address or {}),
@@ -231,6 +237,9 @@ async def _shipments_by_order(db, order_ids: list[str]) -> dict[str, list[dict]]
 
 
 def _refund_snapshot(row: RefundRequest, *, order_no: str = "") -> dict:
+    decided_at = row.reviewed_at if row.status in {
+        "approved", "rejected", "cancelled"
+    } else None
     return {
         "id": row.id,
         "tenant_id": row.tenant_id,
@@ -244,7 +253,16 @@ def _refund_snapshot(row: RefundRequest, *, order_no: str = "") -> dict:
         "refund_id": row.refund_id or "",
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
+        "decision_reason": row.decision_reason or "",
+        "operation_key": row.decision_operation_key or "",
         "order_no": order_no,
+        "audit": {
+            "decision": row.status if decided_at else "",
+            "actor_id": row.reviewed_by or "",
+            "decided_at": _iso(decided_at),
+            "decision_reason": row.decision_reason or "" if decided_at else "",
+            "operation_key": row.decision_operation_key or "" if decided_at else "",
+        },
     }
 
 
@@ -275,8 +293,18 @@ class TrackingEventIn(BaseModel):
 
 class RefundDecisionIn(BaseModel):
     status: str = Field(pattern="^(approved|rejected|cancelled)$")
-    actor_id: str = Field(default="", max_length=36)
+    actor_id: str = Field(min_length=1, max_length=36)
+    decision_reason: str = Field(..., min_length=1, max_length=1000)
+    operation_key: str = Field(default="", max_length=128)
     refund_id: str = Field(default="", max_length=64)
+
+    @field_validator("decision_reason")
+    @classmethod
+    def validate_decision_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("decision_reason must not be blank")
+        return value
 
 
 class RefundApprovalIn(BaseModel):
@@ -288,7 +316,33 @@ class RefundApprovalIn(BaseModel):
     buyer has been refunded when no funds have moved.
     """
 
-    actor_id: str = Field(default="", max_length=36)
+    actor_id: str = Field(min_length=1, max_length=36)
+    decision_reason: str = Field(..., min_length=1, max_length=1000)
+    operation_key: str = Field(default="", max_length=128)
+
+    @field_validator("decision_reason")
+    @classmethod
+    def validate_decision_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("decision_reason must not be blank")
+        return value
+
+
+class ReturnDecisionIn(BaseModel):
+    actor_id: str = Field(min_length=1, max_length=36)
+    decision_reason: str = Field(..., min_length=1, max_length=1000)
+    operation_key: str = Field(default="", max_length=128)
+    return_address: dict = Field(default_factory=dict)
+    note: str = Field(default="", max_length=2000)
+
+    @field_validator("decision_reason")
+    @classmethod
+    def validate_decision_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("decision_reason must not be blank")
+        return value
 
 
 class OrderRefundIn(BaseModel):
@@ -1418,10 +1472,80 @@ async def analytics_overview(source: str = Query(..., max_length=32),
                              for q, c in top_query_rows if q]}
 
 
+async def merchant_transaction_facts(
+        db, tenant_id: str, start: datetime, end: datetime,
+        market: str = "") -> dict:
+    """Aggregate money only from provider-verified Order-owned facts.
+
+    ``paid_at`` is accepted only with a non-empty provider payment reference
+    and a paid order state. Refund receipts are accepted only after the
+    provider verifier has written a succeeded receipt. The receipt table's
+    provider/idempotency/order-position constraints make a replay one durable
+    receipt, so a callback retry cannot multiply the sum.
+    """
+    owned = _tenant_order_filter(tenant_id)
+    production = Order.is_test.is_(False)
+    market_where = []
+    if market:
+        market_where.append(
+            func.upper(Order.address["country"].as_string()) == market)
+
+    paid_where = [
+        owned, production, Order.status.in_(osm.PAID_STATUSES),
+        Order.paid_at.is_not(None), Order.payment_ref != "",
+        Order.paid_at >= start, Order.paid_at < end, *market_where,
+    ]
+    paid_rows = (await db.execute(
+        select(Order.currency, func.count(Order.id),
+               func.coalesce(func.sum(Order.total_cents), 0))
+        .where(*paid_where).group_by(Order.currency)
+        .order_by(Order.currency))).all()
+    gmv_by_currency = [
+        {"currency": str(currency or "UNKNOWN"), "count": int(count or 0),
+         "amount_cents": int(amount or 0)}
+        for currency, count, amount in paid_rows]
+
+    refund_rows = (await db.execute(
+        select(PaymentRefundReceipt.currency,
+               func.count(PaymentRefundReceipt.id),
+               func.coalesce(func.sum(PaymentRefundReceipt.amount_cents), 0))
+        .join(Order, Order.id == PaymentRefundReceipt.order_id)
+        .where(owned, production, *market_where,
+               PaymentRefundReceipt.status == "succeeded",
+               PaymentRefundReceipt.provider_verified_at.is_not(None),
+               PaymentRefundReceipt.provider_verified_at >= start,
+               PaymentRefundReceipt.provider_verified_at < end)
+        .group_by(PaymentRefundReceipt.currency)
+        .order_by(PaymentRefundReceipt.currency))).all()
+    refunds_by_currency = [
+        {"currency": str(currency or "UNKNOWN"), "count": int(count or 0),
+         "amount_cents": int(amount or 0)}
+        for currency, count, amount in refund_rows]
+
+    money = {}
+    for row in gmv_by_currency:
+        money.setdefault(row["currency"], {})["gmv"] = row["amount_cents"]
+    for row in refunds_by_currency:
+        money.setdefault(row["currency"], {})["refund"] = row["amount_cents"]
+    net_by_currency = [
+        {"currency": currency, "count": 0,
+         "amount_cents": values.get("gmv", 0) - values.get("refund", 0)}
+        for currency, values in sorted(money.items())]
+    return {
+        "paid_count": sum(row["count"] for row in gmv_by_currency),
+        "gmv_by_currency": gmv_by_currency,
+        "refunds_by_currency": refunds_by_currency,
+        "net_by_currency": net_by_currency,
+        "paid_where": paid_where,
+    }
+
+
 @router.get("/analytics/merchant-funnel", dependencies=[Depends(verify_internal)])
 async def merchant_funnel(
         tenant_id: str = Query(..., min_length=1, max_length=36),
-        days: int = Query(7, ge=1, le=90), db=Depends(get_db)):
+        days: int = Query(7, ge=1, le=90), market: str = Query("", max_length=2),
+        since: str = Query("", max_length=64), until: str = Query("", max_length=64),
+        db=Depends(get_db)):
     """Return the merchant-safe portion of the storefront conversion funnel.
 
     Only v2 browser events with a Catalog/Platform verified seller identity
@@ -1430,8 +1554,13 @@ async def merchant_funnel(
     filtering. Money remains sourced only from Order and refund receipts.
     """
     tenant_id = _require_scoped_tenant(tenant_id)
-    end = datetime.now(timezone.utc).replace(tzinfo=None)
-    start = end - timedelta(days=days)
+    market = str(market or "").strip().upper()
+    if market and not re.fullmatch(r"[A-Z]{2}", market):
+        raise HTTPException(422, "market must be an ISO 3166-1 alpha-2 code")
+    end = _parse_time(until, "until") if until else datetime.now(timezone.utc).replace(tzinfo=None)
+    start = _parse_time(since, "since") if since else end - timedelta(days=days)
+    if start is None or end is None or start >= end:
+        raise HTTPException(422, "since must be before until")
     owned = _tenant_order_filter(tenant_id)
     production = Order.is_test.is_(False)
 
@@ -1440,36 +1569,17 @@ async def merchant_funnel(
             owned, production, *where))
         return int(value or 0)
 
+    market_where = ([func.upper(Order.address["country"].as_string()) == market]
+                    if market else [])
     order_created = await count_orders(
-        Order.created_at >= start, Order.created_at < end)
+        Order.created_at >= start, Order.created_at < end, *market_where)
     payment_session_created = await count_orders(
         Order.created_at >= start, Order.created_at < end,
-        Order.checkout_url != "")
+        Order.checkout_url != "", *market_where)
 
-    paid_where = (owned, production, Order.paid_at.is_not(None),
-                  Order.paid_at >= start, Order.paid_at < end)
-    paid_rows = (await db.execute(
-        select(Order.currency, func.count(), func.coalesce(func.sum(Order.total_cents), 0))
-        .where(*paid_where).group_by(Order.currency).order_by(Order.currency))).all()
-    paid_by_currency = [{"currency": str(currency or "UNKNOWN"),
-                         "count": int(count or 0),
-                         "amount_cents": int(amount or 0)}
-                        for currency, count, amount in paid_rows]
-    paid_count = sum(row["count"] for row in paid_by_currency)
-
-    refund_rows = (await db.execute(
-        select(PaymentRefundReceipt.currency, func.count(),
-               func.coalesce(func.sum(PaymentRefundReceipt.amount_cents), 0))
-        .join(Order, Order.id == PaymentRefundReceipt.order_id)
-        .where(owned, production,
-               PaymentRefundReceipt.provider_verified_at >= start,
-               PaymentRefundReceipt.provider_verified_at < end)
-        .group_by(PaymentRefundReceipt.currency)
-        .order_by(PaymentRefundReceipt.currency))).all()
-    refunds_by_currency = [{"currency": str(currency or "UNKNOWN"),
-                            "count": int(count or 0),
-                            "amount_cents": int(amount or 0)}
-                           for currency, count, amount in refund_rows]
+    transaction_facts = await merchant_transaction_facts(
+        db, tenant_id, start, end, market)
+    paid_where = transaction_facts["paid_where"]
 
     # Source is attribution only, never a money authority. It is exposed for
     # this seller's already-paid orders and empty values remain explicitly
@@ -1485,6 +1595,11 @@ async def merchant_funnel(
             ShopSession.session_id == Order.marketing_session_id))
         .where(*paid_where)
         .group_by(source_expr).order_by(source_expr))).all()
+    content_source_rows = (await db.execute(
+        select(Order.marketing_content_source_id, func.count())
+        .where(*paid_where, Order.marketing_content_source_id != "")
+        .group_by(Order.marketing_content_source_id)
+        .order_by(Order.marketing_content_source_id))).all()
 
     # Buyer analytics is RLS-owned by the platform tenant. Bind that authority
     # only around this aggregate, then restore the entry context before return.
@@ -1520,13 +1635,19 @@ async def merchant_funnel(
     browser_fact = (
         "仅计 0198 后经 Catalog 商品权属、在售状态及 Platform 营业店铺校验的"
         "同意事件；count 为事件次数，不是去重访客数。")
+    if market:
+        browser_counts = {}
+        browser_fact = (
+            "当前 market 筛选只适用于 Order/provider 交易事实；浏览事件没有受控"
+            "目的国事实，因此本视图不把未分市场的浏览数冒充为市场漏斗。")
     redirect_fact = (
         "仅计 Order 签发的短期 payment_redirect proof 已验签、绑定真实 order.id "
         "及卖家归属的同意事件；count 为事件次数，不是支付成功。")
     return {
         "tenant_id": tenant_id,
         "window": {"days": days, "start": _iso(start), "end": _iso(end),
-                   "timezone": "UTC", "end_exclusive": True},
+                   "timezone": "UTC", "end_exclusive": True,
+                   "market": market},
         "stages": [
             {"key": "product_view", "label": "浏览",
              "count": browser_counts.get("product_view", 0),
@@ -1550,28 +1671,34 @@ async def merchant_funnel(
              "count": payment_session_created, "status": "available",
              "fact_source": "order.checkout_url",
              "reason": "仅表示服务端已生成托管支付会话，不表示买家已跳转或支付成功。"},
-            {"key": "paid", "label": "支付已确认", "count": paid_count,
-             "status": "available", "fact_source": "order.paid_at"},
+            {"key": "paid", "label": "支付已确认",
+             "count": transaction_facts["paid_count"],
+             "status": "available", "fact_source": "order.paid_at+payment_ref"},
         ],
         "money": {
-            "payment_fact": "Order.paid_at（支付提供方确认后由服务端写入）",
-            "gmv_by_currency": paid_by_currency,
-            "refund_fact": "PaymentRefundReceipt.provider_verified_at（支付提供方退款确认）",
-            "refunds_by_currency": refunds_by_currency,
-            "currency_note": "金额按币种分别汇总，未做跨币种相加。",
+            "payment_fact": "Order.status（paid 状态集合）+ paid_at + payment_ref；由支付提供方确认后服务端写入",
+            "gmv_by_currency": transaction_facts["gmv_by_currency"],
+            "refund_fact": "PaymentRefundReceipt.status=succeeded + provider_verified_at（支付提供方退款确认）",
+            "refunds_by_currency": transaction_facts["refunds_by_currency"],
+            "net_by_currency": transaction_facts["net_by_currency"],
+            "dedupe_note": "订单按唯一 Order.id 汇总；退款按不可变 provider/idempotency/order-position 收据汇总，重复回调不新增金额。",
+            "currency_note": "GMV、退款、净额按币种分别汇总；净额仅为同币种 GMV - 退款，未做跨币种相加。",
         },
         "attribution": {
-            "basis": "已支付订单关联的 ShopSession.last_utm_source",
+            "basis": "已支付订单上的服务端验证 journal 来源；没有来源的订单按 ShopSession.last_utm_source 展示",
             "unknown_label": "unknown",
             "paid_orders_by_source": [
                 {"source": str(source or "unknown"), "count": int(count or 0)}
                 for source, count in source_rows],
+            "paid_orders_by_content": [
+                {"source_id": str(source_id), "count": int(count or 0)}
+                for source_id, count in content_source_rows],
         },
         "limitations": [
             browser_fact,
             "历史 seller_tenant_id 为空的事件不会回填或猜测商家，并被商家漏斗排除。",
             redirect_fact,
-            "支付确认、GMV 与退款只使用 Order 和 PaymentRefundReceipt；浏览器事件不参与钱款计算。",
+            "支付确认、GMV、退款与净额只使用 Order 和 PaymentRefundReceipt；浏览器事件不参与钱款计算，买家 consent 只约束可选浏览行为。",
             "缺少 paid_at 的历史已支付订单不计入本时间窗口，避免以订单创建时间伪造支付时间。",
         ],
     }
@@ -1954,6 +2081,148 @@ async def list_refund_requests(
         _refund_snapshot(row, order_no=order_no) for row, order_no in rows]}
 
 
+@router.get("/after-sales-summary", dependencies=[Depends(verify_internal)])
+async def after_sales_summary(
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        db=Depends(get_db)):
+    """Read-only seller-scoped application counts for ERP readiness."""
+    from MAPstore.services.shop_order.after_sales_summary import summarize_after_sales
+    return await summarize_after_sales(db, _require_scoped_tenant(tenant_id))
+
+
+def _return_snapshot(row: ReturnRequest, order: Order | None = None) -> dict:
+    from MAPstore.services.shop_order.platform_admin_api import _return_admin
+
+    decided_at = row.approved_at if row.status == "approved" else row.updated_at
+    return {
+        **_return_admin(row, order=order),
+        "tenant_id": row.tenant_id,
+        "reviewed_by": row.reviewed_by or "",
+        "decision_reason": row.decision_reason or "",
+        "operation_key": row.decision_operation_key or "",
+        "approved_at": _iso(row.approved_at),
+        "updated_at": _iso(row.updated_at),
+        "audit": {
+            "decision": row.status if row.status in {"approved", "rejected"} else "",
+            "actor_id": row.reviewed_by or "",
+            "decided_at": _iso(decided_at) if row.status in {"approved", "rejected"} else None,
+            "decision_reason": row.decision_reason or "" if row.status in {"approved", "rejected"} else "",
+            "operation_key": row.decision_operation_key or "" if row.status in {"approved", "rejected"} else "",
+        },
+    }
+
+
+def _validate_return_status(status: str) -> str:
+    value = str(status or "").strip()
+    if value and value not in {"requested", "approved", "shipped", "received", "refunded", "rejected", "cancelled"}:
+        raise HTTPException(422, "invalid return request status")
+    return value
+
+
+@router.get("/return-requests", dependencies=[Depends(verify_internal)])
+async def list_return_requests(
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        status: str = Query("", max_length=16),
+        page: int = Query(1, ge=1, le=100000),
+        page_size: int = Query(50, ge=1, le=200),
+        db=Depends(get_db)):
+    tenant_id = _require_scoped_tenant(tenant_id)
+    status = _validate_return_status(status)
+    filters = [_tenant_order_filter(tenant_id)]
+    if status:
+        filters.append(ReturnRequest.status == status)
+    total = int(await db.scalar(select(func.count()).select_from(ReturnRequest).join(
+        Order, Order.id == ReturnRequest.order_id).where(*filters)) or 0)
+    rows = (await db.execute(select(ReturnRequest, Order).join(
+        Order, Order.id == ReturnRequest.order_id).where(*filters).order_by(
+            ReturnRequest.created_at.desc()).offset((page - 1) * page_size).limit(page_size))).all()
+    return {
+        "returns": [_return_snapshot(row, order) for row, order in rows],
+        "page": page, "page_size": page_size, "total": total,
+        "has_more": page * page_size < total,
+    }
+
+
+@router.get("/return-requests/{request_id}", dependencies=[Depends(verify_internal)])
+async def return_request_detail(
+        request_id: str,
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        db=Depends(get_db)):
+    tenant_id = _require_scoped_tenant(tenant_id)
+    pair = (await db.execute(select(ReturnRequest, Order).join(
+        Order, Order.id == ReturnRequest.order_id).where(
+            ReturnRequest.id == request_id, _tenant_order_filter(tenant_id)))).one_or_none()
+    if not pair:
+        raise HTTPException(404, "return request not found")
+    row, order = pair
+    return _return_snapshot(row, order)
+
+
+async def _decide_return_request(request_id: str, tenant_id: str,
+                                 target: str, req: ReturnDecisionIn, *, db,
+                                 internal: InternalServiceContext) -> dict:
+    requested_tenant_id = _require_scoped_tenant(tenant_id)
+    claim_tenant_id = _require_scoped_tenant(internal.tenant_id)
+    if (requested_tenant_id != claim_tenant_id or
+            req.actor_id != internal.operator_id):
+        raise HTTPException(403, "internal context does not match decision")
+    # Query/body identity fields remain compatibility checks only.  The signed
+    # claim is the sole authority used for the Order scope and audit actor.
+    tenant_id = claim_tenant_id
+    pair = (await db.execute(select(ReturnRequest, Order).join(
+        Order, Order.id == ReturnRequest.order_id).where(
+            ReturnRequest.id == request_id,
+            _tenant_order_filter(tenant_id)).with_for_update())).one_or_none()
+    if not pair:
+        raise HTTPException(404, "return request not found")
+    row, order = pair
+    decision_reason = req.decision_reason
+    operation_key = req.operation_key.strip() or f"order:return:{request_id}:{target}"
+    if row.status != "requested":
+        if (row.status == target and
+                row.decision_operation_key == operation_key and
+                row.decision_reason == decision_reason):
+            return {"ok": True, "idempotent": True, **_return_snapshot(row, order)}
+        raise HTTPException(409, f"return request is already {row.status}")
+    from MAPstore.services.shop_order.platform_admin_api import _guard_return_transition
+    _guard_return_transition(row.status, target)
+    if target == "approved":
+        address = req.return_address or row.return_address or {}
+        if not address:
+            raise HTTPException(400, "return_address required so the buyer knows where to ship the goods back")
+        row.return_address = address
+        row.approved_at = datetime.utcnow()
+    if req.note.strip():
+        row.note = req.note.strip()
+    row.status = target
+    row.reviewed_by = internal.operator_id
+    row.decision_reason = decision_reason
+    row.decision_operation_key = operation_key
+    row.updated_at = datetime.utcnow()
+    await db.commit()
+    return {"ok": True, "idempotent": False, **_return_snapshot(row, order)}
+
+
+@router.post("/return-requests/{request_id}/approve", dependencies=[Depends(verify_internal)])
+async def approve_return_request(
+        request_id: str, req: ReturnDecisionIn,
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        internal: InternalServiceContext = Depends(verify_after_sales_internal),
+        db=Depends(get_db)):
+    return await _decide_return_request(
+        request_id, tenant_id, "approved", req, db=db, internal=internal)
+
+
+@router.post("/return-requests/{request_id}/reject", dependencies=[Depends(verify_internal)])
+async def reject_return_request(
+        request_id: str, req: ReturnDecisionIn,
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        internal: InternalServiceContext = Depends(verify_after_sales_internal),
+        db=Depends(get_db)):
+    return await _decide_return_request(
+        request_id, tenant_id, "rejected", req, db=db, internal=internal)
+
+
 @router.get("/refund-requests/{request_id}", dependencies=[Depends(verify_internal)])
 async def refund_request_detail(request_id: str,
                                 tenant_id: str = Query(..., min_length=1, max_length=36),
@@ -1969,6 +2238,8 @@ async def refund_request_detail(request_id: str,
 @router.post("/refund-requests/{request_id}/decision", dependencies=[Depends(verify_internal)])
 async def decide_refund(request_id: str, req: RefundDecisionIn,
                         tenant_id: str = Query(..., min_length=1, max_length=36),
+                        internal: InternalServiceContext = Depends(
+                            verify_after_sales_internal),
                         db=Depends(get_db)):
     """Resolve non-money refund decisions only.
 
@@ -1983,27 +2254,42 @@ async def decide_refund(request_id: str, req: RefundDecisionIn,
             409,
             "use the refund approval endpoint to execute the payment refund",
         )
+    requested_tenant_id = _require_scoped_tenant(tenant_id)
+    claim_tenant_id = _require_scoped_tenant(internal.tenant_id)
+    if (requested_tenant_id != claim_tenant_id or
+            req.actor_id != internal.operator_id):
+        raise HTTPException(403, "internal context does not match decision")
+    # Query/body identity fields remain compatibility checks only.  The signed
+    # claim is the sole authority used for the Order scope and audit actor.
+    tenant_id = claim_tenant_id
     row = await db.scalar(select(RefundRequest).join(
         Order, Order.id == RefundRequest.order_id).where(
             RefundRequest.id == request_id, _tenant_order_filter(tenant_id))
         .with_for_update())
     if not row:
         raise HTTPException(404, "refund request not found")
+    decision_reason = req.decision_reason
+    operation_key = req.operation_key.strip() or f"order:refund:{request_id}:{req.status}"
     if row.status != "pending":
-        if row.status == req.status:
-            return _refund_snapshot(row)
+        if (row.status == req.status and
+                row.decision_operation_key == operation_key and
+                row.decision_reason == decision_reason):
+            return {"ok": True, "idempotent": True, **_refund_snapshot(row)}
         raise HTTPException(409, f"refund request is already {row.status}")
     row.status = req.status
-    row.reviewed_by = req.actor_id
+    row.reviewed_by = internal.operator_id
     row.reviewed_at = datetime.utcnow()
+    row.decision_reason = decision_reason
+    row.decision_operation_key = operation_key
     if req.refund_id:
         row.refund_id = req.refund_id
     await db.commit()
-    return _refund_snapshot(row)
+    return {"ok": True, "idempotent": False, **_refund_snapshot(row)}
 
 
 async def approve_refund_request(request_id: str, req: RefundApprovalIn,
-                                 tenant_id: str, *, db) -> dict:
+                                 tenant_id: str, *, db,
+                                 internal: InternalServiceContext) -> dict:
     """Execute and record a buyer-requested refund in the Order authority.
 
     The provider call, order money state, settlement reversal, inventory
@@ -2012,6 +2298,12 @@ async def approve_refund_request(request_id: str, req: RefundApprovalIn,
     fails, ``execute_order_refund`` reuses its stable provider idempotency key
     on retry; a duplicate chargeback is therefore not created.
     """
+    requested_tenant_id = _require_scoped_tenant(tenant_id)
+    claim_tenant_id = _require_scoped_tenant(internal.tenant_id)
+    if (requested_tenant_id != claim_tenant_id or
+            req.actor_id != internal.operator_id):
+        raise HTTPException(403, "internal context does not match decision")
+    tenant_id = claim_tenant_id
     pair = (await db.execute(select(RefundRequest, Order).join(
         Order, Order.id == RefundRequest.order_id).where(
             RefundRequest.id == request_id,
@@ -2019,13 +2311,16 @@ async def approve_refund_request(request_id: str, req: RefundApprovalIn,
     if not pair:
         raise HTTPException(404, "refund request not found")
     row, order = pair
+    decision_reason = req.decision_reason
+    operation_key = req.operation_key.strip() or f"order:refund:{request_id}:approved"
     if row.status != "pending":
         # An acknowledged approval is safely retryable.  A legacy row marked
         # approved without a provider id is intentionally fail-closed instead
         # of being presented as a completed refund.
-        if row.status == "approved" and row.refund_id:
-            return {"ok": True, "status": row.status,
-                    "refund_id": row.refund_id}
+        if (row.status == "approved" and row.refund_id and
+                row.decision_operation_key == operation_key and
+                row.decision_reason == decision_reason):
+            return {"ok": True, "idempotent": True, **_refund_snapshot(row)}
         if row.status == "approved":
             raise HTTPException(
                 409,
@@ -2047,24 +2342,29 @@ async def approve_refund_request(request_id: str, req: RefundApprovalIn,
     if not row.refund_id:
         raise HTTPException(502, "payment provider did not return a refund id")
     row.status = "approved"
-    row.reviewed_by = req.actor_id
+    row.reviewed_by = internal.operator_id
     row.reviewed_at = datetime.utcnow()
+    row.decision_reason = decision_reason
+    row.decision_operation_key = operation_key
     await db.commit()
 
     # Mail is non-critical and self-contained; it cannot turn a successful
     # financial operation into an error response.
     from MAPstore.backend.platform_services.shop_mail import notify_refund_result
     await notify_refund_result(db, order, True)
-    return {"ok": True, "status": row.status, "refund_id": row.refund_id}
+    return {"ok": True, "idempotent": False,
+            **_refund_snapshot(row, order_no=order.order_no)}
 
 
 @router.post("/refund-requests/{request_id}/approve", dependencies=[Depends(verify_internal)])
 async def approve_refund(request_id: str, req: RefundApprovalIn,
                          tenant_id: str = Query(..., min_length=1, max_length=36),
+                         internal: InternalServiceContext = Depends(
+                             verify_after_sales_internal),
                          db=Depends(get_db)):
     """Authenticated ERP RPC for the only valid refund approval path."""
     return await approve_refund_request(
-        request_id, req, tenant_id, db=db)
+        request_id, req, tenant_id, db=db, internal=internal)
 
 
 @router.post("/{order_id}/refund", dependencies=[Depends(verify_internal)])

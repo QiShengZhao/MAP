@@ -26,7 +26,10 @@ TABLE_DB: dict[str, str] = {
     "marketplace_products": CATALOG,
     "marketplace_offers": CATALOG,
     "marketplace_offer_audits": CATALOG,
+    "marketplace_identity_link_audits": CATALOG,
+    "platform_category_mappings": CATALOG,
     "shop_blog_product_links": CATALOG,
+    "shop_saved_searches": CATALOG,
     # ---------------- platform ----------------
     "tenants": PLATFORM,
     "users": PLATFORM,
@@ -90,6 +93,7 @@ TABLE_DB: dict[str, str] = {
     "erp_agent_memories": ERP,
     "erp_outbox_events": ERP,
     "erp_audit_events": ERP,
+    "erp_t15_signal_outbox": ERP,
     # Agent 决策/结果由 Agent 内部 API 持久化，随 PLATFORM 权威库；ERP
     # 只能通过 AgentClient RPC 写入，不能用自身会话直写这些模型。
     "agent_decisions": PLATFORM,

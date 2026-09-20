@@ -111,7 +111,16 @@ def _patch_stripe(monkeypatch):
         self.timeout = timeout
 
     async def fake(self, order_no, currency, items, shipping_fee_cents, **kw):
-        return {"id": "cs_test_1", "url": "https://checkout.stripe.test/c"}
+        # T04 的 Stripe adapter treats the raw ``id`` as provider_ref and
+        # requires the real hosted Checkout URL shape.  Keep this fixture a
+        # provider-shaped Checkout Session rather than bypassing validation.
+        return {
+            "id": "cs_test_shop_round6",
+            "url": "https://checkout.stripe.com/c/pay/cs_test_shop_round6",
+            "status": "open",
+            "payment_status": "unpaid",
+            "mode": "payment",
+        }
     monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
     monkeypatch.setattr(stripe_shop.StripeShopClient,
                         "create_checkout_session", fake)

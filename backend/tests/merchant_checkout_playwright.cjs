@@ -163,6 +163,14 @@ const redirectBody = proof => ({
     check('begin_checkout replay is exact-once and changed same-merchant product set conflicts', firstBegin.status() === 204 && replayBegin.status() === 204
       && stage(twice, 'begin_checkout').count === stage(once, 'begin_checkout').count && conflictBegin.status() === 409);
 
+    const beforeExpired = await funnel(api, merchantA.access_token);
+    assert.equal(rowForKey(proofs.expired.analytics_redirect_idempotency_key), null);
+    const expiredRedirect = await buyer.request.post(trackUrl, { data: redirectBody(proofs.expired) });
+    const afterExpired = await funnel(api, merchantA.access_token);
+    check('expired redirect proof is no-op and creates no row', expiredRedirect.status() === 204
+      && rowForKey(proofs.expired.analytics_redirect_idempotency_key) === null
+      && stage(afterExpired, 'payment_redirect').count === stage(beforeExpired, 'payment_redirect').count);
+
     const acceptedRedirect = await buyer.request.post(trackUrl, { data: redirectBody(proofs.a) });
     const replayRedirect = await buyer.request.post(trackUrl, { data: redirectBody(proofs.a) });
     const afterRedirectA = await funnel(api, merchantA.access_token);
@@ -177,7 +185,6 @@ const redirectBody = proof => ({
     const invalidCases = [
       ['forged', { ...redirectBody(proofs.a), analytics_redirect_token: `${proofs.a.analytics_redirect_token.slice(0, -1)}x`, idempotency_key: `merchant-checkout-forged-${Date.now()}` }],
       ['wrong-order', { ...redirectBody(proofs.a), order_id: proofs.b.order_id, idempotency_key: `merchant-checkout-wrong-order-${Date.now()}` }],
-      ['expired', redirectBody(proofs.expired)],
       ['missing-proof', { event: 'payment_redirect', order_id: proofs.a.order_id, idempotency_key: `merchant-checkout-missing-proof-${Date.now()}`, consent: 'granted', session_id: 'merchant-checkout-acceptance', path: '/store/checkout', context: {}, meta: {} }],
     ];
     for (const [kind, body] of invalidCases) {
@@ -210,7 +217,7 @@ const redirectBody = proof => ({
     const panel = erpPage.getByRole('region', { name: '商家经营漏斗', exact: true });
     await panel.waitFor();
     const panelText = await panel.innerText();
-    check('desktop ERP exposes authenticated A checkout stages, not payment completion', displayed.tenant_id === merchantA.tenant_id
+    check('desktop ERP exposes authenticated A checkout stages, not payment completion', displayed.tenant_id === afterRedirectA.tenant_id
       && panelText.includes(String(stage(displayed, 'begin_checkout').count))
       && panelText.includes(String(stage(displayed, 'payment_redirect').count))
       && JSON.stringify(displayed.money) === moneyBefore);

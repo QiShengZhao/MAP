@@ -7,24 +7,37 @@ service, alongside the tables and their transaction.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 
 from app.config import settings
 from app.infra.db import get_db_for, set_service_context
 from app.infra.db_bindings import ERP
+from app.infra.trace import get_trace_id
+from MAPstore.runtime.auth import AuthContext
+from app.observability.shop_t15_signals import (
+    default_t15_emitter,
+    emit_persisted_t15_exception,
+    emit_storefront_publish_conflict,
+    emit_storefront_publish_failure,
+    make_erp_audit_writer,
+    t15_emitter_scope,
+)
+from MAPstore.services.shop_erp.audit import record_audit
 from MAPstore.backend.domain.c5_storefront_models import ErpWebsitePageVariant
 from MAPstore.backend.domain.erp_models import ErpWebsitePage, ErpWebsiteSite
 from MAPstore.services.shop_erp import storefront_publishing
 router = APIRouter(prefix="/internal/erp/storefront", tags=["internal-erp-storefront"])
+log = logging.getLogger("shop_erp.storefront_internal")
 _raw_get_db = get_db_for(ERP)
 
 
-async def get_db():
+async def get_db(request: Request):
     """Internal storefront calls are service-authorized ERP operations under RLS."""
-    async for db in _raw_get_db():
+    async for db in _raw_get_db(request):
         await set_service_context(db)
         yield db
 
@@ -166,21 +179,14 @@ async def storefront_page(tenant_id: str = Query(..., min_length=1),
                           site_id: str = Query(..., min_length=1),
                           slug: str = Query(..., min_length=1),
                           db=Depends(get_db)):
-    page = await db.scalar(select(ErpWebsitePage).where(
-        ErpWebsitePage.tenant_id == tenant_id,
-        ErpWebsitePage.site_id == site_id,
-        ErpWebsitePage.slug == slug,
-        ErpWebsitePage.status == "published"))
-    if page is None:
+    snapshot = await storefront_publishing.published_page_snapshot(
+        db, tenant_id=tenant_id, site_id=site_id, slug=slug)
+    if snapshot is None:
         return {"page": None}
+    page, release = snapshot
     payload = _page_dto(page)
-    if page.storefront_published_revision:
-        release = await db.scalar(select(storefront_publishing.ErpStorefrontPageRelease).where(
-            storefront_publishing.ErpStorefrontPageRelease.tenant_id == tenant_id,
-            storefront_publishing.ErpStorefrontPageRelease.page_id == page.id,
-            storefront_publishing.ErpStorefrontPageRelease.release_revision == page.storefront_published_revision))
-        payload["published_release"] = (storefront_publishing.release_dto(release)
-                                         if release else None)
+    if release is not None:
+        payload["published_release"] = storefront_publishing.release_dto(release)
     return {"page": payload}
 
 
@@ -296,12 +302,52 @@ async def storefront_publish(page_id: str, req: StorefrontPublishIn,
                               tenant_id: str = Query(..., min_length=1),
                               context: str = Query(...), actor_id: str = Query(..., min_length=1),
                               db=Depends(get_db)):
-    result = await storefront_publishing.publish_draft(
-        db, tenant_id=tenant_id, page_id=page_id, draft_revision=req.draft_revision,
-        expected_published_revision=req.expected_published_revision,
-        context=_storefront_context(context), actor_id=actor_id)
-    await db.commit()
-    return result
+    request_id = get_trace_id()
+    dedupe_key = (f"storefront-publish:{tenant_id}:{page_id}:"
+                  f"{req.draft_revision}:{req.expected_published_revision}")
+    audit_auth = AuthContext(user_id=actor_id, tenant_id=tenant_id,
+                             role="admin", actor_kind="user")
+    request_emitter = default_t15_emitter
+
+    async def persist_failure(emitter, *, rollback: bool) -> None:
+        """Persist the anomaly without committing a partially failed release."""
+        if rollback:
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001 - preserve the original failure
+                log.error("t15 audit rollback unavailable tenant=%s page=%s",
+                          tenant_id, page_id)
+                return
+        kind = ("storefront_publish_conflict"
+                if emitter is emit_storefront_publish_conflict
+                else "storefront_publish_failure")
+        await emit_persisted_t15_exception(
+            db, kind, request_id=request_id, correlation_id=request_id,
+            tenant_id=tenant_id, merchant_id=tenant_id,
+            dedupe_key=dedupe_key, source_db=ERP,
+            trusted_tenant_id=audit_auth.tenant_id,
+            audit_writer_factory=lambda owner_db: make_erp_audit_writer(
+                record_audit, owner_db, audit_auth))
+
+    with t15_emitter_scope(request_emitter):
+        try:
+            result = await storefront_publishing.publish_draft(
+                db, tenant_id=tenant_id, page_id=page_id,
+                draft_revision=req.draft_revision,
+                expected_published_revision=req.expected_published_revision,
+                context=_storefront_context(context), actor_id=actor_id)
+            await db.commit()
+            return result
+        except HTTPException as exc:
+            emitter = (emit_storefront_publish_conflict
+                       if exc.status_code == 409 else emit_storefront_publish_failure)
+            # publish_draft raises HTTPException only during pre-release
+            # validation/conflict, before it mutates the release pointer.
+            await persist_failure(emitter, rollback=False)
+            raise
+        except Exception:  # noqa: BLE001 - retain the existing failure contract
+            await persist_failure(emit_storefront_publish_failure, rollback=True)
+            raise
 
 
 @router.get("/pages/{page_id}/releases", dependencies=[Depends(verify_internal)])

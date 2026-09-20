@@ -1,4 +1,4 @@
-import { useEffect, useState, lazy, Suspense } from "react";
+import { useEffect, useState, lazy, Suspense, useRef, type ReactNode } from "react";
 import {
   BrowserRouter,
   Routes,
@@ -11,6 +11,7 @@ import { ROUTER_BASENAME } from "@/lib/base";
 import { I18nProvider, useI18n } from "@/i18n";
 import { CartProvider } from "@/state/cart";
 import { UIProvider } from "@/state/ui";
+import { useUI } from "@/state/ui";
 import { GlobalSeo } from "@/seo/useSeo";
 import { Header, Footer, CartDrawer, MockBadge } from "@/components/layout";
 import { ScrollProgress } from "@/components/ScrollProgress";
@@ -23,7 +24,6 @@ import { pageViewNavigationId, shouldTrackPageView } from "@/lib/page-view-track
 import { useAnalyticsConsent } from "@/state/analytics-consent";
 import { SupportWidget } from "@/components/SupportWidget";
 import { AnalyticsConsentPreferences } from "@/components/AnalyticsConsentPreferences";
-import { ShopApiError } from "@/api/client";
 import { useStorefrontTheme } from "@/api/hooks";
 
 // 路由级代码分割：除首屏 HomePage 外全部按需加载，首屏 JS 体积显著下降。
@@ -86,9 +86,7 @@ function PageViewTracker() {
 }
 
 function StorefrontTheme() {
-  const { data, error, isError, isFetching, refetch } = useStorefrontTheme();
-  const { t } = useI18n();
-  const [dismissed, setDismissed] = useState(false);
+  const { data, isError } = useStorefrontTheme();
 
   useEffect(() => {
     const root = document.documentElement;
@@ -108,37 +106,9 @@ function StorefrontTheme() {
     if (theme.radius) root.style.setProperty("--theme-radius", theme.radius);
   }, [data, isError]);
 
-  if (!isError) return null;
-  const status = error instanceof ShopApiError ? error.status : undefined;
-  const detail = error instanceof Error ? error.message : t("common.loadError");
-  const retry = () => {
-    setDismissed(false);
-    refetch();
-  };
-  if (dismissed) {
-    return (
-      <div className="border-b border-amber-300 bg-amber-50 px-3 py-1.5 text-center text-xs text-amber-950" data-status="theme-base">
-        <button type="button" className="underline decoration-amber-700 underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-800" onClick={() => setDismissed(false)} aria-label={t("common.loadError")}>
-          {t("common.loadError")}
-        </button>
-      </div>
-    );
-  }
-  return (
-    <div className="border-b border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950" role="status" aria-live="polite" data-status={status === 404 ? "theme-unavailable" : "theme-error"}>
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-center gap-x-3 gap-y-1">
-        <span title={detail}>{t("common.loadError")}</span>
-        <div className="flex items-center gap-2">
-          <button type="button" className="rounded border border-amber-700 px-2 py-1 font-medium hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-800 disabled:opacity-60" onClick={retry} disabled={isFetching}>
-            {t("common.retry")}
-          </button>
-          <button type="button" className="rounded px-2 py-1 hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-800" onClick={() => setDismissed(true)} aria-label={t("common.close")}>
-            {t("common.close")}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+  // Storefront decoration is optional. A transient theme request failure must
+  // never be presented as a page failure or interrupt the buying journey.
+  return null;
 }
 
 // 懒加载路由切换时的兜底骨架，避免布局抖动（CLS）
@@ -150,7 +120,22 @@ function RouteFallback() {
   );
 }
 
+function ShopfrontStateProviders({ children }: { children: ReactNode }) {
+  return (
+    <I18nProvider>
+      <CartProvider>
+        <UIProvider>{children}</UIProvider>
+      </CartProvider>
+    </I18nProvider>
+  );
+}
+
 function Layout() {
+  const { pathname } = useLocation();
+  const { cartOpen } = useUI();
+  const isCheckout = pathname === "/checkout";
+  const safeUtilitySurface = cartOpen || pathname === "/cart" || isCheckout;
+  const mainRef = useRef<HTMLElement>(null);
   return (
     <div className="flex min-h-screen flex-col">
       <ScrollProgress />
@@ -158,15 +143,17 @@ function Layout() {
       <AnnouncementBar />
       <StorefrontTheme />
       <Header />
-      <CartDrawer />
-      <main className="flex-1">
+      <CartDrawer fallbackFocusRef={mainRef} />
+      <div className={["shop-global-utilities", isCheckout && "shop-global-utilities-checkout", safeUtilitySurface && "shop-global-utilities-safe"].filter(Boolean).join(" ")}>
+        <SupportWidget />
+        <AnalyticsConsentPreferences />
+      </div>
+      <main ref={mainRef} id="shop-main" tabIndex={-1} className="flex-1">
         <Suspense fallback={<RouteFallback />}>
           <Outlet />
         </Suspense>
       </main>
       <Footer />
-      <SupportWidget />
-      <AnalyticsConsentPreferences />
     </div>
   );
 }
@@ -177,10 +164,8 @@ const routerBasename = isStorefrontPreviewFrame ? "/" : ROUTER_BASENAME;
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <I18nProvider>
-        <CartProvider>
-          <UIProvider>
-            <BrowserRouter basename={routerBasename}>
+      <BrowserRouter basename={routerBasename}>
+        <ShopfrontStateProviders>
               <GlobalSeo />
               <ScrollToTop />
               <PageViewTracker />
@@ -222,10 +207,8 @@ export default function App() {
                   <Route path="*" element={isStorefrontPreviewFrame ? <StorefrontPreviewFrame /> : <NotFoundPage />} />
                 </Route>
               </Routes>
-            </BrowserRouter>
-          </UIProvider>
-        </CartProvider>
-      </I18nProvider>
+        </ShopfrontStateProviders>
+      </BrowserRouter>
     </QueryClientProvider>
   );
 }

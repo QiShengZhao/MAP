@@ -6,7 +6,7 @@ import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
-import { marketsForLanguage, STOREFRONT_MARKETS } from "@/i18n/markets";
+import { STOREFRONT_MARKETS } from "@/i18n/markets";
 import { useCart } from "@/state/cart";
 import { shouldTrackCurrentProductView, trackFunnel } from "@/api/track";
 import { useUI } from "@/state/ui";
@@ -15,7 +15,7 @@ import { pageUrl } from "@/seo/site";
 import { buildProductLd, buildBreadcrumbLd } from "@/seo/schema";
 import {
   useMarketplaceProducts, useAskProductQuestion, useCategories, useCreateReview, useProduct, useProducts,
-  useProductQa, useReviewableItems, useReviews, useSession, useWishlist,
+  useProductQa, useReviewableItems, useReviews, useSession, useWishlist, useSavedSearches, useSavedSearchMutations,
 } from "@/api/hooks";
 import { shopApi, ShopApiError } from "@/api/client";
 import { guestOrderStore } from "@/api/session";
@@ -23,8 +23,9 @@ import type { CheckoutResult, OrderDetail, OrderSummary, Product } from "@/api/t
 import { cn } from "@/lib/cn";
 import { analyticsSessionId, trackShopEvent } from "@/lib/analytics";
 import { money } from "@/lib/format";
+import { RefundSummaryPanel } from "@/components/RefundSummaryPanel";
 import { compareStore, useCompare, type CompareRef } from "@/state/compare";
-import { checkoutIntentFingerprint, pendingCheckoutStore, usePendingCheckout, type PendingCheckoutItem } from "@/state/pendingCheckout";
+import { checkoutIntentFingerprint, normalizePendingOrderStatus, pendingCheckoutStore, pendingVerificationState, usePendingCheckout, type PendingCheckoutItem } from "@/state/pendingCheckout";
 import {
   parseDiscoveryIntent,
   removeDiscoveryCondition,
@@ -52,7 +53,7 @@ import { variantForOptions, variantGallery } from "@/lib/variant-selection";
 import { ProductOffers } from "@/components/offers";
 import { CartDeliveryEstimate, DeliveryEstimate, DestinationPicker } from "@/components/shopping";
 import { useShippingQuote } from "@/api/shipping-quote";
-import { isShippingQuoteReady, shippingQuoteItems } from "@/lib/shipping-quote";
+import { hasKnownShippingFee, hasServerQuoteId, isShippingQuoteReady, isShippingUnavailableError, shippingQuoteItems } from "@/lib/shipping-quote";
 import { shoppingStore, useShopping, normalizeSavedSearch } from "@/state/shopping";
 import { useAnalyticsConsent } from "@/state/analytics-consent";
 import { StickyBar } from "@/components/experience";
@@ -77,7 +78,7 @@ const REFUNDABLE_ORDER_STATUSES = new Set([
   "paid", "partially_shipped", "shipped", "delivered", "partially_refunded",
 ]);
 const RETURNABLE_ORDER_STATUSES = new Set(["shipped", "delivered", "partially_refunded"]);
-const EMPTY_CHECKOUT_FORM = { email: "", name: "", country: "", address: "", city: "" };
+const EMPTY_CHECKOUT_FORM = { email: "", name: "", country: "", address: "", city: "", state: "", zip: "" };
 
 function RetryableErrorState({ title, hint, onRetry }: { title: string; hint: string; onRetry: () => void }) {
   const { t } = useI18n();
@@ -124,7 +125,7 @@ function CompareButton({ product, shop }: { product: Product; shop?: string }) {
 
 function ProductGridWithCompare({ items, shop }: { items: Product[]; shop?: string }) {
   return (
-    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+    <div className="marketplace-catalog-grid">
       {items.map((product) => (
         <div key={product.id} className="min-w-0">
           <ProductCard p={product} shop={shop} />
@@ -145,12 +146,12 @@ export function ShopPage() {
   const [params] = useSearchParams();
   const { data, isLoading, isError, refetch } = useMarketplaceProducts(catalogParams(params));
   return (
-    <Container className="py-6">
+    <Container className="marketplace-catalog-page py-6 sm:py-8">
       <Breadcrumbs items={[{ label: t("nav.shop") }]} />
       <SectionTitle title={t("nav.shop")} sub={data ? t("shop.productCount", { n: String(data.total) }) : ""} action={<CompareLink />} />
-      <CatalogControls total={data?.total} category={false} currencies={data?.currencies || []} />
+      <CatalogControls total={data?.total} category={false} currencies={data?.currencies || []} brands={(data?.facets as { brands?: string[] } | undefined)?.brands} attributes={(data?.facets as { attributes?: Array<{ key: string; label?: string; values?: string[] }> } | undefined)?.attributes} />
       {isLoading ? (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+        <div className="marketplace-catalog-grid">
           {Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="h-80" />)}
         </div>
       ) : isError ? (
@@ -183,7 +184,7 @@ export function CategoryPage() {
       { label: cat?.name ?? slug ?? "" },
     ]),
   });
-  const { data, isLoading, isError, refetch } = useProducts(cat ? { ...catalogParams(categoryParams), category: cat.id } : undefined,
+  const { data, isLoading, isError, refetch } = useMarketplaceProducts(cat ? { ...catalogParams(categoryParams), category: cat.id } : undefined,
     !categoriesLoading && Boolean(cat));
   if (!categoriesLoading && !cat) {
     return (
@@ -196,13 +197,13 @@ export function CategoryPage() {
     );
   }
   return (
-    <Container className="py-6">
+    <Container className="marketplace-catalog-page py-6 sm:py-8">
       <Breadcrumbs items={[{ label: t("nav.shop"), to: "/shop" }, { label: cat?.name ?? slug ?? "" }]} />
       <SectionTitle title={cat?.name ?? t("nav.shop")} sub={cat?.description} action={<CompareLink />} />
-      <CatalogControls total={data?.total} category={false} />
+      <CatalogControls total={data?.total} category={false} brands={(data?.facets as { brands?: string[] } | undefined)?.brands} attributes={(data?.facets as { attributes?: Array<{ key: string; label?: string; values?: string[] }> } | undefined)?.attributes} />
       {childCategories.length > 0 && <div className="mb-8 flex flex-wrap gap-2">{childCategories.map((category) => <Link key={category.id} to={`/c/${category.slug || category.id}`} className="chip bg-white hover:border-action-300 hover:text-action-700">{category.name}</Link>)}</div>}
       {isLoading ? (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+        <div className="marketplace-catalog-grid">
           {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-80" />)}
         </div>
       ) : isError ? (
@@ -222,10 +223,19 @@ export function ProductPage() {
   const { slug } = useParams();
   const [params, setParams] = useSearchParams();
   const shop = params.get("shop") || "";
+  const contentSourceToken = params.get("content_source") || "";
   const { t } = useI18n();
   const { data: p, isLoading, isError, error, refetch } = useProduct(slug, shop || undefined);
+  const sellerShopQuery = useQuery({
+    queryKey: ["product-seller-shop", shop],
+    queryFn: () => shopApi.getShop(shop),
+    enabled: Boolean(shop),
+    retry: false,
+    staleTime: 60_000,
+  });
   const reviewsQuery = useReviews(slug, shop || undefined);
-  const reviews = reviewsQuery.data;
+  const reviewFeed = reviewsQuery.isSuccess ? reviewsQuery.data : undefined;
+  const reviews = reviewFeed?.reviews;
   const { data: qa } = useProductQa(slug, shop || undefined);
   const askQuestion = useAskProductQuestion(slug, shop || undefined);
   const { add, notice } = useCart();
@@ -283,15 +293,17 @@ export function ProductPage() {
   });
 
   const imgs = combinationUnavailable || requestedVariantUnavailable ? [] : variantGallery(p, selectedVariant);
-  const rating = p?.rating?.average ?? 0;
+  const rating = reviewFeed?.summary?.average ?? 0;
+  const ratingCount = reviewFeed?.summary?.count ?? 0;
+  const seller = p?.seller?.store_slug && p.seller.store_name ? p.seller : sellerShopQuery.data;
 
   // 必须声明在下面的早退之前——hooks 不能条件调用。依赖 p?.id 而非 p，
   // 避免 react-query 后台重取返回新对象引用时重复上报同一次浏览。
   useEffect(() => {
     if (!shouldTrackCurrentProductView(analyticsConsent, p?.id, lastTrackedProductId.current)) return;
     lastTrackedProductId.current = p!.id;
-    trackFunnel("product_view", { product_id: p!.id });
-  }, [analyticsConsent, p?.id]);
+    trackFunnel("product_view", { product_id: p!.id, contentSourceToken });
+  }, [analyticsConsent, p?.id, contentSourceToken]);
 
   if (isLoading) {
     return (
@@ -336,37 +348,49 @@ export function ProductPage() {
   }
 
   return (
-    <Container className="py-6">
+    <Container className="marketplace-product-page py-6 sm:py-8">
       <Breadcrumbs items={[{ label: t("nav.shop"), to: "/shop" }, { label: p.name }]} />
-      <div className="grid gap-10 lg:grid-cols-2">
-        <div>
-          <div className="aspect-[4/5] overflow-hidden rounded-2xl bg-action-50">
-            <Img src={imgs[activeImg]} alt={p.name} priority className="h-full w-full" />
+      <div className="marketplace-product-layout">
+        <div className="marketplace-product-gallery">
+          <div className="marketplace-product-image" data-pdp-image-stage>
+            <Img src={imgs[activeImg]} alt={p.name} fallback="product" priority className="h-full w-full" />
           </div>
           {imgs.length > 1 && (
-            <div className="mt-3 flex gap-2">
+            <div className="marketplace-product-thumbnails">
               {imgs.map((u, i) => (
                 <button type="button" key={i} aria-label={t("product.imageNumber", { name: p.name, n: i + 1 })} aria-current={i === activeImg ? "true" : undefined} onClick={() => setActiveImg(i)} className={cn("h-16 w-16 overflow-hidden rounded-xl border-2", i === activeImg ? "border-action-600" : "border-line")}>
-                  <Img src={u} alt="" className="h-full w-full" />
+                  <Img src={u} alt={p.name} fallback="product" className="h-full w-full" />
                 </button>
               ))}
             </div>
           )}
         </div>
-        <div>
-          <h1 className="font-sans text-3xl font-semibold text-ink">{p.name}</h1>
-          {rating > 0 && (
-            <div className="mt-2 flex items-center gap-2 text-sm text-action-600">
+        <div className="marketplace-product-panel">
+          <h1 data-pdp-title className="marketplace-product-title font-sans text-3xl font-semibold text-ink">{p.name}</h1>
+          {seller?.store_slug && seller.store_name && (
+            <Link
+              to={`/shop/${encodeURIComponent(seller.store_slug)}`}
+              data-seller-link={seller.store_slug}
+              data-pdp-seller
+              dir="auto"
+              className="mt-3 inline-flex max-w-full items-center rounded-full border border-line bg-surface-50 px-3 py-1.5 text-sm font-medium text-ink transition hover:border-primary hover:text-primary"
+            >
+              {seller.store_name}
+            </Link>
+          )}
+          {rating > 0 && ratingCount > 0 && (
+            <div className="mt-2 flex items-center gap-2 text-sm text-action-600" data-review-summary="published" data-review-count={ratingCount}>
               <RatingStars value={rating} />
-              <span className="text-ink-faint">({p.rating?.count ?? 0} {t("product.reviews")})</span>
+              <span className="text-ink-faint">({ratingCount} {t("product.reviews")})</span>
             </div>
           )}
-          <div className="mt-4">
+          <div className="marketplace-product-price-summary mt-4" data-pdp-price-summary>
             {combinationUnavailable ? <p className="text-sm text-err" role="alert">{t("product.combinationUnavailable")}</p> : <PriceTag cents={selectedPrice} compare={p.compare_at_price_cents} currency={p.currency} from={!selectedVariant && p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} size="lg" />}
+            <p className="mt-1 text-xs text-ink-faint" data-currency-role="catalog">{t("market.currency")}: {p.currency}</p>
           </div>
           {requestedVariantUnavailable && <p className="text-sm text-err" role="alert">{t("offers.variantUnavailable")} <button type="button" className="underline" onClick={() => { const next = new URLSearchParams(params); next.delete("variant"); setSelectedVariantId(""); setSelectedOptions(null); setParams(next, {replace:true}); }}>{t("offers.resetVariant")}</button></p>}
-          {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && <ProductOffers key={`${p.id}:${selectedVariant?.id || ""}`} productId={p.id} shop={shop} variantId={selectedVariant?.id} />}
-          {(!p.sale_policy || p.sale_policy.kind === "physical") && <DeliveryEstimate productId={p.id} variantId={selectedVariant?.id} quantity={qty} shop={shop || undefined} inStock={selectedInStock} />}
+          {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && <div className="marketplace-product-offer-summary" data-pdp-offer-summary><ProductOffers key={`${p.id}:${selectedVariant?.id || ""}`} productId={p.id} shop={shop} variantId={selectedVariant?.id} /></div>}
+          {(!p.sale_policy || p.sale_policy.kind === "physical") && <div className="marketplace-product-delivery-summary" data-pdp-delivery-summary><DeliveryEstimate productId={p.id} variantId={selectedVariant?.id} quantity={qty} shop={shop || undefined} inStock={selectedInStock} currency={p.currency} /></div>}
           {p.description && <div className="mt-4"><p className="text-xs font-medium uppercase tracking-[0.16em] text-ink-faint">{t("product.merchantInfo")}</p><p className="mt-1 leading-relaxed text-ink-dim">{p.description}</p></div>}
 
           <SupportLink productId={p.id} />
@@ -401,7 +425,7 @@ export function ProductPage() {
                         onClick={() => setSelectedOptions({ ...currentOptions, [name]: value })}
                         aria-pressed={selected}
                         title={!match ? t("product.combinationUnavailable") : !match.in_stock ? t("common.outOfStock") : variantText(value, t)}
-                        className={cn("inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors", unavailable && "border-dashed", selected ? "border-action-600 bg-action-600 text-white" : "border-line text-ink hover:border-action-300")}>
+                        className={cn("pdp-option-button inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors", unavailable && "border-dashed", selected ? "border-action-600 bg-action-600 text-white" : "border-line text-ink hover:border-action-300")}>
                         {thumbnail && <img src={thumbnail} alt="" className="h-9 w-9 rounded object-contain bg-white" />}
                         <span className={unavailable ? "line-through decoration-current/40" : ""}>{variantText(value, t)}</span>
                         {unavailable && <span className="sr-only">{!match ? t("product.combinationUnavailable") : t("common.outOfStock")}</span>}
@@ -428,17 +452,17 @@ export function ProductPage() {
           {notice && <p role="alert" className="mt-3 text-sm text-err">{notice}</p>}
           <div className="mt-6 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3">
             <div className="flex items-center rounded-full border border-line" role="group" aria-label={t("cart.qty")}>
-              <button type="button" aria-label={t("product.qtyDec")} disabled={qty <= 1} onClick={() => setQty((q) => Math.max(1, q - 1))} className="flex h-11 w-10 items-center justify-center text-ink-dim transition-colors hover:text-action-700 disabled:cursor-not-allowed disabled:opacity-40">
+              <button type="button" aria-label={t("product.qtyDec")} disabled={qty <= 1} onClick={() => setQty((q) => Math.max(1, q - 1))} className="pdp-quantity-stepper flex items-center justify-center text-ink-dim transition-colors hover:text-action-700 disabled:cursor-not-allowed disabled:opacity-40">
                 <Minus className="h-4 w-4" aria-hidden="true" />
               </button>
               <span className="w-8 text-center text-sm font-medium" aria-live="polite">{qty}</span>
-              <button type="button" aria-label={t("product.qtyInc")} disabled={maxQty != null && qty >= maxQty} onClick={() => setQty((q) => maxQty == null ? q + 1 : Math.min(maxQty, q + 1))} className="flex h-11 w-10 items-center justify-center text-ink-dim transition-colors hover:text-action-700 disabled:cursor-not-allowed disabled:opacity-40">
+              <button type="button" aria-label={t("product.qtyInc")} disabled={maxQty != null && qty >= maxQty} onClick={() => setQty((q) => maxQty == null ? q + 1 : Math.min(maxQty, q + 1))} className="pdp-quantity-stepper flex items-center justify-center text-ink-dim transition-colors hover:text-action-700 disabled:cursor-not-allowed disabled:opacity-40">
                 <Plus className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
             <button
               className="btn-primary flex-1"
-              onClick={() => { if (add(p, qty, selectedVariant, shop, customization)) openCart(); }}
+              onClick={() => { if (add(p, qty, selectedVariant, shop, customization, contentSourceToken)) openCart(); }}
               disabled={!selectedInStock}
             >
               {selectedInStock ? t("product.addToCart") : (requestedVariantUnavailable ? t("offers.unavailable") : t("common.outOfStock"))}
@@ -458,7 +482,7 @@ export function ProductPage() {
           <button
             className="btn-outline mt-3 w-full"
             disabled={!selectedInStock}
-            onClick={() => { if (add(p, qty, selectedVariant, shop, customization)) navigate(checkoutPath(productShop(p, shop), p.currency)); else openCart(); }}
+            onClick={() => { if (add(p, qty, selectedVariant, shop, customization, contentSourceToken)) navigate(checkoutPath(productShop(p, shop), p.currency)); else openCart(); }}
           >
             {t("product.buyNow")}
           </button>
@@ -524,12 +548,12 @@ export function ProductPage() {
               <Skeleton className="h-24 w-full" />
             </div>
           ) : reviewsQuery.isError ? (
-            <div className="mt-4 rounded-xl border border-err/30 bg-err/10 p-4 text-sm text-err" role="alert">
+            <div className="mt-4 rounded-xl border border-err/30 bg-err/10 p-4 text-sm text-err" role="alert" data-review-state="error">
               <p>{t("product.reviewsLoadError")}</p>
               <button type="button" className="btn-outline mt-3 border-err/40 px-3 py-1.5 text-xs text-err hover:border-err hover:text-err" onClick={() => reviewsQuery.refetch()}>{t("common.retry")}</button>
             </div>
           ) : !reviews || reviews.length === 0 ? (
-            <p className="mt-3 text-sm text-ink-dim">{t("reviews.empty")}</p>
+            <p className="mt-3 text-sm text-ink-dim" data-review-state="empty">{t("reviews.empty")}</p>
           ) : (
             <ul className="mt-4 flex flex-col gap-4">
               {reviews.map((r) => (
@@ -578,7 +602,7 @@ export function ProductPage() {
           </div>
         </section>
       ) : null}
-      {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && <StickyBar p={p} variant={selectedVariant} onAdd={() => { if (add(p, qty, selectedVariant, shop, customization)) openCart(); }} />}
+      {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && <StickyBar p={p} variant={selectedVariant} onAdd={() => { if (add(p, qty, selectedVariant, shop, customization, contentSourceToken)) openCart(); }} />}
     </Container>
   );
 }
@@ -830,7 +854,7 @@ export function CartPage() {
           <DestinationPicker />
           <CartReviewPanel review={cartReview} />
           {groups.map(group => <section key={group.key} className="card-surface p-4">
-          <h2 className="mb-4 text-lg font-semibold">{t("cart.groupLabel", { seller: group.shop || t("cart.platformStore"), currency: group.currency })}</h2>
+          <h2 className="mb-4 text-lg font-semibold" data-currency-role="checkout-group">{t("cart.groupLabel", { seller: group.shop || t("cart.platformStore"), currency: group.currency })}</h2>
           <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
           <ul className="flex flex-col gap-4">
             {group.items.map((i) => (
@@ -843,9 +867,9 @@ export function CartPage() {
                   {i.variant_label && <span className="text-xs text-ink-faint">{variantText(i.variant_label, t)}{i.variant_sku ? ` · ${i.variant_sku}` : ""}</span>}
                   <span className="text-sm text-action-700">{money(i.price_cents, i.currency)}</span>
                   <div className="mt-auto flex items-center gap-2">
-                    <button type="button" aria-label={t("product.qtyDec")} disabled={i.qty <= 1} className="flex h-9 w-9 items-center justify-center rounded-full border border-line disabled:cursor-not-allowed disabled:opacity-40" onClick={() => setQty(i.id, i.qty - 1)}><Minus className="h-4 w-4" aria-hidden="true" /></button>
+                    <button type="button" aria-label={t("product.qtyDec")} disabled={i.qty <= 1} className="flex h-11 min-w-11 w-11 items-center justify-center rounded-full border border-line disabled:cursor-not-allowed disabled:opacity-40" onClick={() => setQty(i.id, i.qty - 1)}><Minus className="h-4 w-4" aria-hidden="true" /></button>
                     <span className="w-6 text-center text-sm" aria-live="polite">{i.qty}</span>
-                    <button type="button" aria-label={t("product.qtyInc")} disabled={i.qty >= 99} className="flex h-9 w-9 items-center justify-center rounded-full border border-line" onClick={() => setQty(i.id, i.qty + 1)}><Plus className="h-4 w-4" aria-hidden="true" /></button>
+                    <button type="button" aria-label={t("product.qtyInc")} disabled={i.qty >= 99} className="flex h-11 min-w-11 w-11 items-center justify-center rounded-full border border-line" onClick={() => setQty(i.id, i.qty + 1)}><Plus className="h-4 w-4" aria-hidden="true" /></button>
                     <button type="button" aria-label={t("cart.removeItem", { name: i.name })} className="ml-auto text-xs text-ink-faint hover:text-err" onClick={() => remove(i.id)}>{t("cart.remove")}</button>
                   </div>
                 </div>
@@ -860,7 +884,7 @@ export function CartPage() {
 
             <CartDeliveryEstimate items={group.items} shop={group.shop || undefined} currency={group.currency} />
 
-            <button className="btn-primary mt-4 w-full" onClick={() => navigate(checkoutPath(group.shop, group.currency))}>{t("cart.checkoutGroup")}</button>
+            <button className="btn-primary mt-4 w-full" data-action="checkout-group" onClick={() => navigate(checkoutPath(group.shop, group.currency))}>{t("cart.checkoutGroup")}</button>
             <Link to="/shop" className="mt-3 block text-center text-sm link-action">{t("common.viewAll")}</Link>
           </div>
           </div></section>)}
@@ -903,39 +927,37 @@ export function CheckoutPage() {
   const setCountry = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const nextCountry = e.target.value.trim().toUpperCase();
     shoppingStore.setCountry(nextCountry);
-    setForm((current) => ({ ...current, country: nextCountry }));
+    setForm((current) => ({ ...current, country: nextCountry, state: "", zip: "" }));
   };
   useEffect(() => {
-    setForm((current) => current.country === destinationCountry ? current : { ...current, country: destinationCountry });
+    setForm((current) => ({ ...current, country: destinationCountry, state: "", zip: "" }));
   }, [destinationCountry]);
   const quoteLines = items.map((item) => ({ productId: item.productId, variantId: item.variant_id, quantity: item.qty }));
   const quoteItems = shippingQuoteItems(quoteLines);
   const country = form.country.trim().toUpperCase();
+  const addressCopy = country === "US"
+    ? { region: t("checkout.state"), postal: t("checkout.zipCode"), postalMode: "numeric" as const }
+    : country === "CA"
+      ? { region: t("checkout.province"), postal: t("checkout.postalCode"), postalMode: "text" as const }
+      : { region: t("checkout.stateProvince"), postal: t("checkout.postalCode"), postalMode: country === "DE" ? "numeric" as const : "text" as const };
   const paymentCurrency = currency.trim().toUpperCase();
   const zones = useQuery({
     queryKey: ["checkout-shipping-zones"],
     queryFn: shopApi.getShippingZones,
     retry: false,
   });
-  const serverCountries = new Set(
-    (zones.data?.zones ?? []).flatMap((zone) => zone.countries.map((code) => code.toUpperCase())),
-  );
   const allDigital = items.length > 0 && items.every(i => ["digital","subscription"].includes(i.sale_policy?.kind || ""));
-  if (allDigital) STOREFRONT_MARKETS.forEach(market=>serverCountries.add(market.code));
-  const configuredMarkets = marketsForLanguage(lang);
-  const availableMarkets = configuredMarkets.filter((market) => serverCountries.has(market.code));
-  const remainingMarkets = STOREFRONT_MARKETS.filter(
-    (market) => serverCountries.has(market.code) && !availableMarkets.some((item) => item.code === market.code),
-  );
-  const checkoutMarkets = [...availableMarkets, ...remainingMarkets];
+  const checkoutMarkets = STOREFRONT_MARKETS;
   const quote = useShippingQuote({
     country,
     shop: shop || undefined,
     lines: quoteLines,
     revision: `${currency}:${subtotalCents}`,
+    currency,
     enabled: items.length > 0,
   });
-  const quoteReady = isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency);
+  const quoteReady = hasServerQuoteId(quote.data?.quote_id) && isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency, quote.data?.shipping_fee_cents, quote.data?.tax, quote.data?.charges);
+  const quoteDisplay = quote.isCurrent && quote.data?.currency === currency && hasKnownShippingFee(quote.data.shipping_fee_cents) ? quote.data : undefined;
   const paymentMethods = useQuery({
     // The Order service owns payment routing. Do not infer a payment option
     // from a language, shipping zone, or a previously selected provider.
@@ -965,6 +987,7 @@ export function CheckoutPage() {
   const checkoutItems = items.map((item) => ({
     product_id: item.productId,
     ...(item.variant_id ? { variant_id: item.variant_id } : {}),
+    ...(item.content_source_token ? { content_source_token: item.content_source_token } : {}),
   })).slice(0, 50);
 
   const cartIntentItems: PendingCheckoutItem[] = items.map((item) => ({
@@ -1017,12 +1040,32 @@ export function CheckoutPage() {
   const verifiedOrder: OrderSummary | undefined = isLoggedIn
     ? memberOrders.data?.orders.find((candidate) => candidate.order_no === pendingOrderNo)
     : guestOrder.data;
-  const paymentConfirmed = Boolean(verifiedOrder && PAYMENT_CONFIRMED_STATUSES.has(verifiedOrder.status));
+  const verifiedOrderStatus = normalizePendingOrderStatus(verifiedOrder);
+  const paymentConfirmed = Boolean(verifiedOrder && PAYMENT_CONFIRMED_STATUSES.has(verifiedOrderStatus));
   const pendingStatusQuery = isLoggedIn ? memberOrders : guestOrder;
+  const [verificationTimedOut, setVerificationTimedOut] = useState(false);
+  const verificationState = pendingVerificationState({
+    hasOrder: Boolean(verifiedOrder),
+    isLoading: pendingStatusQuery.isLoading,
+    isFetching: pendingStatusQuery.isFetching,
+    isError: pendingStatusQuery.isError,
+    confirmed: paymentConfirmed,
+    timedOut: verificationTimedOut,
+  });
+
+  useEffect(() => {
+    if (!pendingOrderNo || paymentConfirmed || !pendingStatusQuery.isFetching) {
+      if (!pendingStatusQuery.isFetching) setVerificationTimedOut(false);
+      return;
+    }
+    setVerificationTimedOut(false);
+    const timeout = window.setTimeout(() => setVerificationTimedOut(true), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [paymentConfirmed, pendingOrderNo, pendingStatusQuery.isFetching]);
 
   useEffect(() => {
     if (!pendingOrderNo || !verifiedOrder || handledOrder.current === pendingOrderNo) return;
-    if (verifiedOrder.status === "cancelled") {
+    if (verifiedOrderStatus === "cancelled") {
       // The failed order cannot be replayed safely. Keep the cart and allow a
       // fresh idempotency key on the next submit.
       pendingCheckoutStore.clear();
@@ -1041,7 +1084,7 @@ export function CheckoutPage() {
     consume(pending.items);
     pendingCheckoutStore.clear();
     setDone(true);
-  }, [consume, pending.items, paymentConfirmed, pendingOrderNo, verifiedOrder?.id, verifiedOrder?.status]);
+  }, [consume, pending.items, paymentConfirmed, pendingOrderNo, verifiedOrder?.id, verifiedOrderStatus]);
 
   // A checkout navigation is one buyer action. Wait for the current selected
   // group to pass its real cart review and for cookie-backed consent; do not
@@ -1060,18 +1103,20 @@ export function CheckoutPage() {
 
   if (done) {
     return (
-      <Container className="py-20 text-center">
-        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-action-50 text-action-700">
-          <CircleCheckBig className="h-8 w-8" aria-hidden="true" />
-        </div>
-        <h1 className="font-sans text-3xl text-ink">{t("checkout.success")}</h1>
-        <p className="mt-2 text-ink-dim">#{order?.order_no}</p>
-        <div className="mt-6 flex justify-center gap-3">
-          <Link to="/orders" className="btn-outline">{t("account.orders")}</Link>
-          {allItems.length > 0 && <Link to="/cart" className="btn-outline">{t("cart.reviewGroups")}</Link>}
-          <Link to="/shop" className="btn-primary">{t("nav.shop")}</Link>
-        </div>
-      </Container>
+      <div data-status="payment-confirmed" data-payment-confirmation="confirmed">
+        <Container className="py-20 text-center">
+          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-action-50 text-action-700">
+            <CircleCheckBig className="h-8 w-8" aria-hidden="true" />
+          </div>
+          <h1 className="font-sans text-3xl text-ink">{t("checkout.success")}</h1>
+          <p className="mt-2 text-ink-dim">#{order?.order_no}</p>
+          <div className="mt-6 flex justify-center gap-3">
+            <Link to="/orders" className="btn-outline">{t("account.orders")}</Link>
+            {allItems.length > 0 && <Link to="/cart" className="btn-outline">{t("cart.reviewGroups")}</Link>}
+            <Link to="/shop" className="btn-primary">{t("nav.shop")}</Link>
+          </div>
+        </Container>
+      </div>
     );
   }
 
@@ -1089,7 +1134,7 @@ export function CheckoutPage() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || !quoteReady || !quote.data || !selectedGroup || items.length > 50) return;
+    if (submitting || !quoteReady || !hasServerQuoteId(quote.data?.quote_id) || !selectedGroup || items.length > 50) return;
     if (!cartReviewReady) { setSubmitError(t("cart.reviewBlocked")); return; }
     // Keep this guard in the submit path as well as on the disabled button:
     // pressing Enter, a stale DOM event, or a future UI change must never
@@ -1119,11 +1164,12 @@ export function CheckoutPage() {
       session_id: analyticsSessionId(),
       address: {
         name: form.name, country, line1: form.address,
-        city: form.city, state: "", zip: "", phone: "", line2: "",
+        city: form.city, state: form.state, zip: form.zip, phone: "", line2: "",
       },
       items: items.map((i) => ({ product_id: i.productId, variant_id: i.variant_id, qty: i.qty, customization: i.customization })),
       currency,
       shop: shop || undefined,
+      quote_id: quote.data.quote_id,
     };
     const meta = { item_count: items.length, subtotal_cents: subtotalCents, currency };
     try {
@@ -1189,19 +1235,27 @@ export function CheckoutPage() {
     && hasAvailablePaymentMethod && cartReviewReady && !submitting && items.length <= 50 && !pendingOrderNo
     && (!pending.idempotency_key || pendingMatches);
   const pendingBanner = pendingOrderNo && !paymentConfirmed ? (
-    <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950" role={pendingStatusQuery.isError ? "alert" : "status"} aria-live={pendingStatusQuery.isError ? "assertive" : "polite"} data-status={pendingStatusQuery.isError ? "error" : "pending-payment"}>
-      <p className="font-medium">{pendingStatusQuery.isLoading
+    <div
+      className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+      role={verificationState === "unknown" || verificationState === "no_access" ? "alert" : "status"}
+      aria-live={verificationState === "unknown" || verificationState === "no_access" ? "assertive" : "polite"}
+      data-status={verificationState === "unknown" ? "payment-unknown" : verificationState === "no_access" ? "payment-no-access" : verificationState === "checking" ? "payment-checking" : "payment-pending"}
+      data-payment-confirmation="unconfirmed"
+    >
+      <p className="font-medium">{verificationState === "checking"
         ? t("checkout.pendingChecking")
-        : pendingStatusQuery.isError
+        : verificationState === "unknown"
           ? t("checkout.pendingVerificationError")
-          : verifiedOrder
-            ? t("checkout.pendingPayment", { status: verifiedOrder.status })
-            : t("checkout.pendingNoAccess")}</p>
+          : verificationState === "no_access"
+            ? t("checkout.pendingNoAccess")
+            : verifiedOrder
+              ? t("checkout.pendingPayment", { status: verifiedOrderStatus })
+              : t("checkout.pendingNoAccess")}</p>
       <p className="mt-1">{t("checkout.pendingOrder", { value: pendingOrderNo })}</p>
       {verifiedOrder && !verifiedOrder.checkout_url && <p className="mt-1">{t("checkout.pendingNoResume")}</p>}
       <div className="mt-3 flex flex-wrap items-center gap-3">
         {verifiedOrder?.checkout_url && <a href={verifiedOrder.checkout_url} className="btn-outline border-amber-500 px-3 py-1.5 text-xs text-amber-950 hover:border-amber-700">{t("checkout.continuePayment")}</a>}
-        {(isLoggedIn || guestAccess) && <button type="button" className="btn-outline border-amber-500 px-3 py-1.5 text-xs text-amber-950 hover:border-amber-700" onClick={() => pendingStatusQuery.refetch()}>{t("common.retry")}</button>}
+        {(isLoggedIn || guestAccess) && <button type="button" className="btn-outline border-amber-500 px-3 py-1.5 text-xs text-amber-950 hover:border-amber-700" data-action="retry-payment-verification" onClick={() => { setVerificationTimedOut(false); void pendingStatusQuery.refetch(); }}>{t("common.retry")}</button>}
         <button type="button" className="btn-outline border-amber-500 px-3 py-1.5 text-xs text-amber-950 hover:border-amber-700" onClick={startFreshCheckout}>{t("checkout.startNew")}</button>
       </div>
     </div>
@@ -1237,13 +1291,17 @@ export function CheckoutPage() {
             <input className="input" required type="email" autoComplete="email" aria-label={t("account.email")} placeholder={t("account.email")} value={form.email} onChange={set("email")} />
             <input className="input" required autoComplete="name" aria-label={t("checkout.name")} placeholder={t("checkout.name")} value={form.name} onChange={set("name")} />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <select className="input" required autoComplete="country" aria-label={t("checkout.country")} value={form.country} onChange={setCountry} disabled={zones.isLoading || zones.isError}>
-                <option value="">{zones.isLoading ? `${t("common.loading")}…` : t("checkout.country")}</option>
+              <select className="input" required autoComplete="country" aria-label={t("market.destination")} value={form.country} onChange={setCountry} disabled={zones.isLoading || zones.isError}>
+                <option value="">{zones.isLoading ? `${t("common.loading")}…` : t("market.destination")}</option>
                 {checkoutMarkets.map((market) => <option key={market.code} value={market.code}>{market.name} ({market.code})</option>)}
               </select>
               {!allDigital && <input className="input" required autoComplete="address-level2" aria-label={t("checkout.city")} placeholder={t("checkout.city")} value={form.city} onChange={set("city")} />}
             </div>
             {!allDigital && <input className="input" required autoComplete="address-line1" aria-label={t("checkout.address")} placeholder={t("checkout.address")} value={form.address} onChange={set("address")} />}
+            {!allDigital && <div className="grid grid-cols-1 gap-4 sm:grid-cols-2" data-address-country={country}>
+              <input className="input" autoComplete="address-level1" aria-label={addressCopy.region} placeholder={addressCopy.region} data-address-field="region" value={form.state} onChange={set("state")} />
+              <input className="input" autoComplete="postal-code" aria-label={addressCopy.postal} placeholder={addressCopy.postal} inputMode={addressCopy.postalMode} data-address-field="postal" value={form.zip} onChange={set("zip")} />
+            </div>}
             {zones.isError && (
               <div className="rounded-xl border border-err/30 bg-err/10 p-4 text-sm text-err" role="alert">
                 <p>{t("checkout.zonesError")}</p>
@@ -1252,39 +1310,35 @@ export function CheckoutPage() {
             )}
           </div>
           <div className="card-surface h-fit p-5">
-            <h2 className="mb-3 font-semibold">{t("cart.groupLabel", { seller: shop || t("cart.platformStore"), currency })}</h2>
+            <h2 className="mb-3 font-semibold" data-currency-role="payment">{t("cart.groupLabel", { seller: shop || t("cart.platformStore"), currency })}</h2>
             <ul className="mb-3 space-y-2 text-sm">{items.map(item => <li key={item.id} className="flex justify-between gap-3"><span>{item.name}{item.variant_label ? ` · ${variantText(item.variant_label, t)}` : ""} × {item.qty}</span><span>{money(item.price_cents * item.qty, item.currency)}</span></li>)}</ul>
             <div className="flex items-center justify-between text-sm">
               <span className="text-ink-dim">{t("cart.subtotal")}</span>
               <span className="text-xl font-semibold text-action-700">{money(subtotalCents, currency)}</span>
             </div>
-            {quoteReady && quote.data && (
-              <div className="mt-3 space-y-1 border-t border-line pt-3 text-sm text-ink-dim">
-                <div className="flex justify-between"><span>{t("policy.shipping")} · {quote.data.zone}</span><span>{money(quote.data.shipping_fee_cents, quote.data.currency)}</span></div>
-                <div className="flex justify-between"><span>{t("product.shipping")}</span><span>{quote.data.service_level || "Tracked standard"}</span></div>
-                <div className="flex justify-between"><span>{t("policy.shipping")}</span><span>{quote.data.eta_min_business_days}-{quote.data.eta_max_business_days} business days</span></div>
-                {quote.data.zone_details && quote.data.zone_details.free_shipping_threshold_cents > 0 && (
-                  <p className="text-xs text-ink-faint">Free shipping at {money(quote.data.zone_details.free_shipping_threshold_cents, quote.data.currency)}{quote.data.zone_details.free_shipping_max_weight_g > 0 ? ` (up to ${quote.data.zone_details.free_shipping_max_weight_g}g)` : ""}.</p>
-                )}
-                {quote.data.tax.collected ? (
-                  <div className="flex justify-between"><span>{t("price.taxCollected")}</span><span>{money(quote.data.tax.payable_cents, quote.data.currency)}</span></div>
-                ) : (
-                  <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900" role="note">
-                    {t("checkout.dduDisclosure")}
-                    {quote.data.tax.due_on_delivery_cents > 0 && (
-                      <span className="mt-1 block">{t("checkout.estimatedDueOnDelivery", { amount: money(quote.data.tax.due_on_delivery_cents, quote.data.currency) })}</span>
-                    )}
-                  </div>
-                )}
-                <div className="flex justify-between font-medium text-ink"><span>{t("checkout.title")}</span><span>{money(quote.data.total_cents, quote.data.currency)}</span></div>
+            {quoteDisplay && (
+              <div className="mt-3 space-y-1 border-t border-line pt-3 text-sm text-ink-dim" data-status="quote-current" data-quote-state={quoteReady ? "ready" : "not_quoted"}>
+                <div className="flex justify-between"><span>{t("policy.shipping")} · {quoteDisplay.zone}</span><span>{money(quoteDisplay.shipping_fee_cents, quoteDisplay.currency)}</span></div>
+                <div className="flex justify-between"><span>{t("product.shipping")}</span><span>{quoteDisplay.service_level || "Tracked standard"}</span></div>
+                <div className="flex justify-between"><span>{t("policy.shipping")}</span><span>{quoteDisplay.eta_min_business_days}-{quoteDisplay.eta_max_business_days} business days</span></div>
+                {quoteDisplay.tax?.status === "confirmed" ? <>
+                  <div className="flex justify-between"><span>Tax</span><span>{quoteDisplay.tax.tax_cents == null ? "—" : money(quoteDisplay.tax.tax_cents, quoteDisplay.currency)}</span></div>
+                  <div className="flex justify-between"><span>Duty</span><span>{quoteDisplay.tax.duty_cents == null ? "—" : money(quoteDisplay.tax.duty_cents, quoteDisplay.currency)}</span></div>
+                </> : <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">Import tax and duty are not quoted.</div>}
+                {quoteDisplay.brokerage?.status === "confirmed" && quoteDisplay.brokerage.amount_cents != null
+                  ? <div className="flex justify-between" data-charge-kind="brokerage" data-charge-status={quoteDisplay.brokerage.status} data-charge-source={quoteDisplay.brokerage.source} data-charge-currency={quoteDisplay.brokerage.currency}><span>Brokerage</span><span>{money(quoteDisplay.brokerage.amount_cents, quoteDisplay.brokerage.currency)}</span></div>
+                  : <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900" data-status="fee-quote-incomplete" data-charge-kind="brokerage" data-charge-status={quoteDisplay.brokerage?.status || "unknown"} data-charge-source={quoteDisplay.brokerage?.source || "none"} data-charge-currency={quoteDisplay.brokerage?.currency || quoteDisplay.currency}>Tax, duty, and brokerage must be quoted before checkout. Refresh the quote to continue.</div>}
+                {quoteReady && <div className="flex justify-between font-medium text-ink"><span>{t("checkout.title")}</span><span>{money(quoteDisplay.total_cents, quoteDisplay.currency)}</span></div>}
               </div>
             )}
             {!quote.isCurrent && !quote.isError && country.length === 2 && (
-              <p className="mt-3 text-sm text-ink-dim" role="status" aria-live="polite">{t("checkout.quoteLoading")}</p>
+              <p className="mt-3 text-sm text-ink-dim" role="status" aria-live="polite" data-status="quote-refreshing">{t("checkout.quoteLoading")}</p>
             )}
             {(quote.isError || (quote.isCurrent && !quoteReady)) && country.length === 2 && (
-              <div className="mt-3 rounded-xl border border-err/30 bg-err/10 p-3 text-sm text-err" role="alert">
-                <p>{t("checkout.quoteError")}</p>
+              <div className="mt-3 rounded-xl border border-err/30 bg-err/10 p-3 text-sm text-err" role="alert" data-status={isShippingUnavailableError(quote.error) ? "destination-unavailable" : "quote-unavailable"} data-quote-reason={isShippingUnavailableError(quote.error) ? "shipping-unavailable" : undefined}>
+                <p>{quote.isCurrent && quote.data && !quoteReady
+                  ? "Tax, duty, and brokerage must be quoted before checkout. Refresh the quote to continue."
+                  : isShippingUnavailableError(quote.error) && quote.error instanceof Error ? quote.error.message : t("checkout.quoteError")}</p>
                 <button type="button" className="btn-outline mt-2 border-err/40 px-3 py-1.5 text-xs text-err hover:border-err hover:text-err" onClick={() => quote.refetch()}>{t("common.retry")}</button>
               </div>
             )}
@@ -1351,18 +1405,19 @@ function searchEvidence(product: Product, query: string, lang: string, t: (key: 
   return { reason, listedOn };
 }
 
-function SearchResultGrid({ items, query, lang, t }: { items: Product[]; query: string; lang: string; t: (key: string, vars?: Record<string, any>) => string }) {
+function SearchResultGrid({ items, query, lang, t, region = "results", showEvidence = true }: { items: Product[]; query: string; lang: string; t: (key: string, vars?: Record<string, any>) => string; region?: "results" | "recommendations"; showEvidence?: boolean }) {
+  const sparse = items.length > 0 && items.length <= 2;
   return (
-    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+    <div className={sparse ? "search-result-grid search-result-grid--sparse" : "search-result-grid grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4"} data-search-region={region} data-search-density={sparse ? "sparse" : "full"} data-search-count={items.length}>
       {items.map((product) => {
         const evidence = searchEvidence(product, query, lang, t);
         return (
           <div key={product.id} className="min-w-0">
             <ProductCard p={product} searchQuery={query} />
-            <div className="px-1 pt-2 text-[11px] leading-4 text-ink-faint" role="note">
+            {showEvidence && <div className="px-1 pt-2 text-[11px] leading-4 text-ink-faint" role="note">
               <p>{evidence.reason}</p>
               {evidence.listedOn && <p>{evidence.listedOn}</p>}
-            </div>
+            </div>}
           </div>
         );
       })}
@@ -1395,15 +1450,21 @@ export function SearchPage() {
   const [draft, setDraft] = useState(q);
   const [undoStack, setUndoStack] = useState<DiscoveryCondition[]>([]);
   useEffect(() => setDraft(q), [q]);
-  const { searches } = useShopping();
+  const { searches: localSearches, country } = useShopping();
+  const { isLoggedIn } = useSession();
+  const serverSearches = useSavedSearches();
+  const savedActions = useSavedSearchMutations();
+  const [saveError, setSaveError] = useState("");
   const savedParams = new URLSearchParams(params); savedParams.delete("page");
-  const savedQuery = normalizeSavedSearch(savedParams.toString());
+  const savedQuery = normalizeSavedSearch(savedParams.toString(), country);
+  const searches = isLoggedIn ? serverSearches.searches : localSearches;
   const saved = searches.some(item => item.search === savedQuery);
+  const hasSearchFilters = ["category", "brand", "attribute_key", "attribute_value", "in_stock", "min_rating", "min_price_cents", "max_price_cents"].some((key) => params.has(key));
   const intent = parseDiscoveryIntent(q);
   const { data, isLoading, isError, refetch } = useMarketplaceProducts(catalogParams(params));
-  const noExactMatch = !!q && !isLoading && !!data && data.total === 0;
+  const noExactMatch = !!q && !isLoading && !isError && !!data && data.total === 0;
   const { data: fallback, isLoading: fallbackLoading } = useMarketplaceProducts(
-    { ...catalogParams(params), q: undefined, page: 1, sort: "rating", limit: 8, currency: params.get("currency") || "USD" },
+    { page: 1, sort: "rating", limit: 8, currency: params.get("currency") || "USD" },
     noExactMatch && !(data?.suggestions?.length),
   );
   useEffect(() => {
@@ -1444,8 +1505,13 @@ export function SearchPage() {
     updated.set("q", next); updated.delete("page");
     setParams(updated);
   };
+  const clearSearchFilters = () => {
+    const next = new URLSearchParams(params);
+    ["category", "brand", "attribute_key", "attribute_value", "in_stock", "min_rating", "min_price_cents", "max_price_cents", "page"].forEach((key) => next.delete(key));
+    setParams(next);
+  };
   const serverSuggestions = data?.suggestions ?? [];
-  const fallbackItems = serverSuggestions.length ? serverSuggestions : (fallback?.items ?? []);
+  const recommendationItems = serverSuggestions.length ? serverSuggestions : (fallback?.items ?? []);
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("nav.search") }]} />
@@ -1455,8 +1521,8 @@ export function SearchPage() {
         <input id="shop-search-query" maxLength={128} className="input min-w-0" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={t("common.searchPlaceholder")} />
         <button type="submit" className="btn-primary shrink-0">{t("nav.search")}</button>
       </form>
-      <CatalogControls total={data?.total} category={false} currencies={data?.currencies || []} />
-      {q && <button type="button" className="btn-ghost mb-4" aria-pressed={saved} onClick={() => saved ? shoppingStore.removeSearch(savedQuery) : shoppingStore.saveSearch({ query: q, search: savedQuery })}>{t(saved ? "market.removeSearch" : "market.saveSearch")}</button>}
+      <CatalogControls total={data?.total} category={false} currencies={data?.currencies || []} brands={(data?.facets as { brands?: string[] } | undefined)?.brands} attributes={(data?.facets as { attributes?: Array<{ key: string; label?: string; values?: string[] }> } | undefined)?.attributes} />
+      {q && <><button type="button" className="btn-ghost mb-4" aria-pressed={saved} onClick={async () => { setSaveError(""); try { if (isLoggedIn) { const current = searches.find(item => item.search === savedQuery); if (current?.id) await savedActions.remove.mutateAsync(current.id); else await savedActions.save.mutateAsync({ query: q, search: savedQuery }); } else if (saved) shoppingStore.removeSearch(savedQuery); else shoppingStore.saveSearch({ query: q, search: savedQuery }); } catch { setSaveError(lang.startsWith("zh") ? "无法确认账号保存状态，搜索未改变。" : "Could not update the account saved search; nothing changed."); } }}>{t(saved ? "market.removeSearch" : "market.saveSearch")}</button>{saveError && <p className="mb-4 text-sm text-err" role="alert">{saveError}</p>}</>}
       {intent.conditions.length > 0 && (
         <section className="mb-7 rounded-2xl border border-action-100 bg-action-50/60 p-4" aria-label={t("search.intentTitle")}>
           <div className="flex flex-wrap items-center gap-2">
@@ -1479,29 +1545,39 @@ export function SearchPage() {
       ) : isError ? (
         <SearchErrorState title={t("common.loadError")} hint={t("search.manualRecovery")} onRetry={() => refetch()} retryLabel={t("common.retry")} />
       ) : data?.items.length ? (
-        <SearchResultGrid items={data.items} query={q} lang={lang} t={t} />
+        <section aria-label={t("search.resultsRegion")} data-search-state="results" data-search-region="results" data-result-count={data.total}>
+          <SearchResultGrid items={data.items} query={q} lang={lang} t={t} />
+          {data.items.length <= 2 && <div className="search-results-end" data-search-end="results"><p>{t("search.resultsEnd", { count: data.items.length })}</p><div className="search-results-end-links"><Link to="/shop?sort=new">{t("search.browseCatalog")}</Link><Link to="/shops">{t("search.browseMerchants")}</Link></div></div>}
+        </section>
       ) : q ? (
-        <div>
-          <div className="mb-8 rounded-2xl border border-action-100 bg-action-50/60 p-6">
-            <div className="eyebrow">{t("home.aiBadge")}</div>
+        <div data-search-state="empty">
+          <section aria-label={t("search.resultsRegion")} data-search-region="results" data-result-count={data?.total ?? 0}>
+            <div className="mb-8 rounded-2xl border border-action-100 bg-action-50/60 p-6">
+            <div className="eyebrow">{t("search.scopeLabel")}</div>
             <h2 className="mt-2 font-sans text-2xl font-semibold text-ink">{t("search.noExact")}</h2>
             <p className="mt-2 text-ink-dim">{t("search.noExactSub")}</p>
+            <p className="mt-2 text-sm text-ink-dim">{t("search.scopeDescription")}</p>
             {data?.did_you_mean && (
               <button type="button" className="mt-3 text-sm font-medium text-action-700 underline underline-offset-4" onClick={() => { setDraft(data.did_you_mean || ""); const next = new URLSearchParams(params); next.set("q", data.did_you_mean || ""); next.delete("page"); setParams(next); }}>
                 {t("search.didYouMean", { value: data.did_you_mean })}
               </button>
             )}
-            <div className="mt-4 flex flex-wrap gap-2">
-              <Link to="/shop?sort=new" className="chip bg-white">{t("home.discoverNew")}</Link>
-              <Link to="/shop?sort=rating" className="chip bg-white">{t("home.discoverPopular")}</Link>
-              <Link to="/sale" className="chip bg-white">{t("home.discoverDeals")}</Link>
-              <Link to="/kits" className="chip bg-white">{t("home.discoverGifts")}</Link>
+            <div className="mt-5 flex flex-wrap gap-2" aria-label={t("search.recoveryActions")}>
+              {hasSearchFilters && <button type="button" className="btn-outline" onClick={clearSearchFilters}>{t("search.clearFilters")}</button>}
+              <Link to="/shop" className="chip bg-white">{t("search.browseCategories")}</Link>
+              <Link to="/shops" className="chip bg-white">{t("search.browseMerchants")}</Link>
             </div>
-          </div>
+            </div>
+          </section>
           {fallbackLoading ? (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-80" />)}</div>
-          ) : fallbackItems.length > 0 ? (
-            <><h3 className="mb-2 font-sans text-2xl font-semibold text-ink">{t("search.fallbackTitle")}</h3><p className="mb-5 text-sm text-ink-dim">{serverSuggestions.length ? t("search.serverSuggestions") : t("search.manualRecovery")}</p><SearchResultGrid items={fallbackItems} query={q} lang={lang} t={t} /></>
+          ) : recommendationItems.length > 0 ? (
+            <section aria-labelledby="search-recommendations-title" data-search-state="suggestions" data-search-region="recommendations">
+              <h3 id="search-recommendations-title" className="mb-2 font-sans text-2xl font-semibold text-ink">{t(serverSuggestions.length ? "search.recommendationsTitle" : "search.catalogBrowseTitle")}</h3>
+              <p className="mb-5 text-sm text-ink-dim">{serverSuggestions.length ? t("search.serverSuggestions") : t("search.catalogBrowseSub")}</p>
+              <SearchResultGrid items={recommendationItems} query="" lang={lang} t={t} region="recommendations" showEvidence={false} />
+              {recommendationItems.length <= 2 && <div className="search-results-end" data-search-end="recommendations"><p>{t("search.recommendationsEnd", { count: recommendationItems.length })}</p><div className="search-results-end-links"><Link to="/shop?sort=rating">{t("search.browseCatalog")}</Link><Link to="/shops">{t("search.browseMerchants")}</Link></div></div>}
+            </section>
           ) : null}
         </div>
       ) : (
@@ -1681,13 +1757,17 @@ export function OrderDetailPage() {
   }, false);
 
   if (!isLoggedIn) {
-    return <Container className="py-16"><EmptyState title={t("order.signInRequired")}><Link to="/account" className="btn-primary mt-4">{t("account.login")}</Link></EmptyState></Container>;
+    return <Container className="py-16"><EmptyState headingLevel="h1" title={t("order.signInRequired")}><Link to="/account" className="btn-primary mt-4">{t("account.login")}</Link></EmptyState></Container>;
   }
   if (order.isLoading) return <Container className="py-12"><Spinner /></Container>;
   if (order.isError || !order.data) {
     return <Container className="py-12"><EmptyState title={t("order.notFound")}><Link to="/orders" className="btn-primary mt-4">{t("account.orders")}</Link></EmptyState></Container>;
   }
   const detail: OrderDetail = order.data;
+  const localized = (key: string, fallback: string) => {
+    const value = t(key);
+    return value === key ? fallback : value;
+  };
   const canCancel = detail.status === "pending_payment";
   const canRefund = REFUNDABLE_ORDER_STATUSES.has(detail.status) && detail.refund_request !== "pending";
   const canCancelRefund = detail.refund_request === "pending";
@@ -1716,20 +1796,59 @@ export function OrderDetailPage() {
           </ul>
           <div className="mt-4 space-y-2 border-t border-line pt-4 text-sm">
             {detail.subtotal_cents != null && <div className="flex justify-between"><span>{t("order.subtotal")}</span><span>{money(detail.subtotal_cents, detail.currency)}</span></div>}
-            {detail.shipping_fee_cents != null && <div className="flex justify-between"><span>{t("order.shipping")}</span><span>{money(detail.shipping_fee_cents, detail.currency)}</span></div>}
-            {(detail.tax_collected_cents ?? 0) > 0 && <div className="flex justify-between"><span>{t("price.taxCollected")}</span><span>{money(detail.tax_collected_cents!, detail.currency)}</span></div>}
-            {["DDU", "DAP"].includes((detail.incoterm || "").toUpperCase()) && <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900" role="note">{t("checkout.dduDisclosure")}{(detail.duty_cents ?? 0) > 0 && <span className="mt-1 block">{t("checkout.estimatedDueOnDelivery", { amount: money(detail.duty_cents!, detail.currency) })}</span>}</div>}
+            {(["shipping", "tax", "duty", "brokerage"] as const).map((key) => {
+              const charge = detail.charges?.[key];
+              if (!charge) return null;
+              const label = key === "shipping" ? t("order.shipping") : key[0].toUpperCase() + key.slice(1);
+              const amount = charge.status === "confirmed" && charge.amount_cents != null
+                ? money(charge.amount_cents, charge.currency || detail.currency) : "Not quoted";
+              return <div key={key} className="border-b border-line pb-2" data-charge-status={charge.status} data-charge-source={charge.source} data-charge-currency={charge.currency}>
+                <div className="flex justify-between"><span>{label}</span><span>{amount}</span></div>
+                <div className="mt-1 text-[11px] text-ink-faint">{charge.status} · {charge.source} · {charge.currency}</div>
+              </div>;
+            })}
             <div className="flex justify-between font-medium text-ink"><span>{t("order.total")}</span><span>{money(detail.total_cents, detail.currency)}</span></div>
           </div>
         </section>
         <section className="card-surface p-5">
           <h2 className="font-sans text-2xl text-ink">{t("order.shipments")}</h2>
-          {detail.shipments?.length ? <div className="mt-4 space-y-4">{detail.shipments.map((shipment) => <article key={shipment.id} className="rounded-xl border border-line p-3 text-sm"><p className="font-medium text-ink">{shipment.carrier || t("order.unknownCarrier")} · {shipment.status}</p>{shipment.tracking_no && <p className="mt-1 text-ink-dim">{t("order.tracking")}: {shipment.tracking_no}</p>}<ul className="mt-2 space-y-1 text-xs text-ink-faint">{shipment.events.map((event, index) => <li key={`${event.occurred_at}-${index}`}>{event.occurred_at ? new Date(event.occurred_at).toLocaleString() : ""}{event.location ? ` · ${event.location}` : ""}{event.description ? ` · ${event.description}` : ""}</li>)}</ul></article>)}</div> : <p className="mt-4 text-sm text-ink-faint">{t("order.noShipments")}</p>}
+          {detail.fulfillment_summary && detail.fulfillment_summary.shipment_count > 0 && <p className="mt-3 text-sm text-ink-dim" data-testid="order-fulfillment-summary">{t("order.fulfillmentProgress", {
+            delivered: String(detail.fulfillment_summary.delivered_shipment_count),
+            total: String(detail.fulfillment_summary.shipment_count),
+          })}</p>}
+          {detail.shipments?.length ? <div className="mt-4 space-y-4">{detail.shipments.map((shipment, shipmentIndex) => {
+            const exceptionEvent = shipment.events.find((event) => /exception|failed|delay|returned/i.test(event.description || ""));
+            const exceptionReason = exceptionEvent?.description || (/exception|failed|returned/i.test(shipment.status) ? shipment.events[0]?.description : "");
+            return <article key={shipment.id} className="rounded-xl border border-line p-3 text-sm" data-testid="order-shipment" data-shipment-status={shipment.status}>
+              <p className="font-medium text-ink">Package {shipmentIndex + 1} · {shipment.carrier || t("order.unknownCarrier")} · {shipment.status}</p>
+              {shipment.tracking_no
+                ? <p className="mt-1 text-ink-dim" data-tracking-present="true">{t("order.tracking")}: {shipment.tracking_no}</p>
+                : <p className="mt-1 text-ink-faint" data-tracking-present="false">{localized("order.trackingUnavailable", "Tracking not provided")}</p>}
+              {shipment.items.length > 0 && <ul className="mt-2 space-y-1 text-xs text-ink-dim" data-testid="shipment-items">{shipment.items.map((item) => <li key={`${shipment.id}-${item.order_item_id}`}>{item.product_name} × {item.qty}</li>)}</ul>}
+              {exceptionReason && <p className="mt-2 rounded border border-err/30 bg-err/10 p-2 text-xs text-err" role="alert" data-testid="shipment-exception">{localized("order.exceptionReason", "Exception reason")}: {exceptionReason}</p>}
+              <ol className="mt-2 space-y-2 border-l border-line pl-3 text-xs text-ink-faint" data-testid="shipment-events">{shipment.events.map((event, index) => <li key={`${event.occurred_at}-${index}`}>
+                <span className="font-medium text-ink-dim">{event.occurred_at ? new Date(event.occurred_at).toLocaleString() : localized("order.eventTimeUnavailable", "Time not provided")}</span>
+                {event.location && ` · ${event.location}`}{event.description && ` · ${event.description}`}
+              </li>)}</ol>
+            </article>;
+          })}</div> : <p className="mt-4 text-sm text-ink-faint">{t("order.noShipments")}</p>}
         </section>
       </div>
       {actionError && <p className="mt-5 rounded-xl border border-err/30 bg-err/10 p-3 text-sm text-err" role="alert">{actionError}</p>}
       {actionMessage && <p className="mt-5 rounded-xl border border-success/30 bg-success/10 p-3 text-sm text-success" role="status">{actionMessage}</p>}
       <section className="card-surface mt-6 p-5">
+        {detail.refund_summary && <RefundSummaryPanel
+          summary={detail.refund_summary}
+          orderCurrency={detail.currency}
+          formatMoney={money}
+          labels={{
+            title: t("order.refundSummary"), request: t("order.refundRequestStatus"),
+            requestedAmount: t("order.refundRequestedAmount"), fullOrder: t("order.refundFullOrder"),
+            providerVerified: t("order.refundProviderVerified"), providerPending: t("order.refundProviderPending"),
+            verifiedAmount: t("order.refundVerifiedAmount"), noReceipt: t("order.refundNoReceipt"),
+            currencyMismatch: t("order.refundCurrencyMismatch"),
+          }}
+        />}
         <h2 className="font-sans text-2xl text-ink">{t("order.actions")}</h2>
         <div className="mt-4 flex flex-wrap gap-3">
           {canCancel && <OrderActionButton label={t("order.cancel")} busy={action === "cancel"} onClick={() => run("cancel", () => shopApi.cancelOrder(detail.id))} />}

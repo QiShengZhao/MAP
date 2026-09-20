@@ -40,6 +40,8 @@ const fr: Record<string, string> = {
 
   "cart.mixedCurrency": "Veuillez régler le panier actuel avant d’ajouter des articles dans une autre devise.",
   "market.currency": "Devise des produits",
+  "market.attribute": "Attribut",
+  "market.value": "Valeur",
   "market.merchants": "Découvrir les boutiques",
   "market.merchantsHint": "Découvrez les vendeurs actifs et leurs produits.",
   "compare.title": "Comparer les produits",

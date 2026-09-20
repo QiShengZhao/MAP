@@ -132,6 +132,7 @@ async def list_audit(tenant_id: str = "", actor_kind: str = "",
         "entity_id": row.entity_id,
         "before_json": row.before_json,
         "after_json": row.after_json,
+        "metadata_json": row.metadata_json,
         "created_at": row.created_at.isoformat(),
     } for row in rows]}
 

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { createServer } from "vite";
+import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 
 const originalWindow = globalThis.window;
 const originalLocalStorage = globalThis.localStorage;
 const originalFetch = globalThis.fetch;
-const vite = await createServer({ root: process.cwd(), server: { middlewareMode: true }, appType: "custom" });
+const vite = await createTestViteServer({ root: process.cwd(), appType: "custom" });
 try {
   const { analyticsConsentStore } = await vite.ssrLoadModule("/src/state/analytics-consent.ts");
   const { trackFunnel, shouldTrackCurrentProductView } = await vite.ssrLoadModule("/src/api/track.ts");

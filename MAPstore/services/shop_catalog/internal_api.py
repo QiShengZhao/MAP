@@ -10,7 +10,7 @@ import re
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, case, delete, func, or_, select, text, update
+from sqlalchemy import Integer, String, case, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -1243,6 +1243,26 @@ async def categories(tenant_id: str, include_inactive: bool = False,
                              "active": bool(c.active)} for c in rows]}
 
 
+@router.get("/collections/{handle}", dependencies=[Depends(verify_internal)])
+async def collection_product_ids(handle: str, tenant_id: str = Query(...),
+                                 db=Depends(get_db)):
+    """Resolve current active product membership of a real tenant collection."""
+    key = (handle or "").strip().lower()
+    if not key or len(key) > 64 or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key):
+        raise HTTPException(422, "invalid collection handle")
+    from MAPstore.backend.domain.catalog_models import Product
+    stmt = select(Product.id).where(Product.tenant_id == tenant_id,
+                                    Product.active.is_(True))
+    if key == "sale":
+        stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
+    elif key not in {"all", "new", "trending"}:
+        tags = func.cast(Product.tags, String)
+        stmt = stmt.where(tags.like(f'%"{key}"%'))
+    product_ids = list((await db.scalars(stmt.limit(5000))).all())
+    return {"tenant_id": tenant_id, "handle": key,
+            "exists": bool(product_ids), "product_ids": product_ids}
+
+
 @router.post("/categories/list", dependencies=[Depends(verify_internal)])
 async def categories_list(req: CategoriesListIn, db=Depends(get_db)):
     """POST form for callers that standardize all bulk reads on JSON."""
@@ -1300,32 +1320,25 @@ async def products_brief(req: IdsIn, db=Depends(get_db)):
 
 @router.post("/bundle-lines", dependencies=[Depends(verify_internal)])
 async def bundle_lines(req: BundleLinesIn, db=Depends(get_db)):
-    from sqlalchemy import select
-    from MAPstore.backend.domain.c4_product_model import ProductBundleItem
-    from MAPstore.backend.domain.catalog_models import Product
-    parent = await db.scalar(select(Product).where(
-        Product.id == req.product_id, Product.tenant_id == req.tenant_id))
-    if parent is None or getattr(parent, "product_kind", "simple") != "bundle":
-        return {"lines": []}
-    items = (await db.scalars(select(ProductBundleItem).where(
-        ProductBundleItem.parent_id == req.product_id,
-        ProductBundleItem.tenant_id == req.tenant_id))).all()
-    if not items:
-        raise HTTPException(409, "bundle has no child items")
-    children = (await db.scalars(select(Product).where(
-        Product.id.in_([item.child_id for item in items]),
-        Product.tenant_id == req.tenant_id, Product.active.is_(True)))).all()
-    by_id = {child.id: child for child in children}
-    lines = []
-    for item in items:
-        child = by_id.get(item.child_id)
-        if child is None:
-            raise HTTPException(409, f"bundle child unavailable: {item.child_id}")
-        qty = item.qty * req.quantity
-        if (child.stock or 0) < qty:
-            raise HTTPException(409, f"bundle child out of stock: {child.name}")
-        lines.append({"product_id": child.id, "qty": qty})
-    return {"lines": lines}
+    from MAPstore.services.shop_catalog.product_model import (
+        BundleStockError, bundle_snapshot_for_order)
+    try:
+        snapshot = await bundle_snapshot_for_order(
+            db, tenant_id=req.tenant_id, product_id=req.product_id,
+            requested_qty=req.quantity)
+    except BundleStockError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    # ``lines`` remains the existing stock-adjustment shape plus immutable
+    # Catalog facts. Order owns quote composition; Catalog owns this snapshot.
+    return {
+        "lines": snapshot["lines"],
+        "bundle": {
+            "parent_id": snapshot["parent_id"],
+            "bundle_version": snapshot["bundle_version"],
+            "composition_version": snapshot["composition_version"],
+            "components": snapshot["components"],
+        },
+    }
 
 
 @router.get("/variants/{variant_id}", dependencies=[Depends(verify_internal)])

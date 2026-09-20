@@ -40,6 +40,8 @@ const nl: Record<string, string> = {
 
   "cart.mixedCurrency": "Reken de huidige winkelwagen af voordat je artikelen in een andere valuta toevoegt.",
   "market.currency": "Productvaluta",
+  "market.attribute": "Attribuut",
+  "market.value": "Waarde",
   "market.merchants": "Winkels ontdekken",
   "market.merchantsHint": "Ontdek actieve verkopers en hun producten.",
   "compare.title": "Producten vergelijken",

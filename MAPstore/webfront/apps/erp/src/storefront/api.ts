@@ -34,6 +34,12 @@ export class StorefrontConflictError extends Error {
   constructor(public readonly server: StorefrontWorkspace) { super("The storefront draft changed on the server."); }
 }
 
+export class StorefrontRestoreConflictError extends Error {
+  constructor(public readonly server: StorefrontWorkspace, public readonly requestedRevision: number) {
+    super("The storefront published revision changed on the server.");
+  }
+}
+
 const prefix = "/v1/erp/storefront/pages";
 const pagePath = (pageId: string) => `${prefix}/${encodeURIComponent(pageId)}`;
 
@@ -101,7 +107,16 @@ export const storefrontEditorApi = {
     api.get<StorefrontReleaseDiff>(`${pagePath(pageId)}/releases/${encodeURIComponent(String(releaseRevision))}/diff`, baseReleaseRevision ? { base_release_revision: baseReleaseRevision } : undefined),
   publicationLog: (api: ErpClient, pageId: string) =>
     api.get<{ events: StorefrontPublicationEvent[]; total: number }>(`${pagePath(pageId)}/publication-log`, { limit: 100 }),
-  restore: (api: ErpClient, pageId: string, releaseRevision: number, expectedPublishedRevision: number | null) => api.post<{ published_revision: number; release: StorefrontRelease }>(`${pagePath(pageId)}/restore`, { release_revision: releaseRevision, expected_published_revision: expectedPublishedRevision }),
+  restore: async (api: ErpClient, pageId: string, releaseRevision: number, expectedPublishedRevision: number | null) => {
+    try {
+      return await api.post<{ published_revision: number; release: StorefrontRelease }>(`${pagePath(pageId)}/restore`, { release_revision: releaseRevision, expected_published_revision: expectedPublishedRevision });
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 409) {
+        throw new StorefrontRestoreConflictError(await storefrontEditorApi.workspace(api, pageId), releaseRevision);
+      }
+      throw error;
+    }
+  },
   schedule: async (api: ErpClient, pageId: string, input: StorefrontScheduleInput) => {
     const response = await api.post<StorefrontScheduleResponse>(`${pagePath(pageId)}/schedule`, input);
     if (response.schedule) return { schedule: response.schedule };

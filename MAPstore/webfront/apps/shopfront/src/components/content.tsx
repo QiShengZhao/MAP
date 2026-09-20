@@ -5,9 +5,21 @@ import { useContent, useStorefrontPage } from "@/api/hooks";
 import { SmartLink } from "@/router/SmartLink";
 import { Container } from "@/components/ui";
 
+function ContentLoadError({ retry }: { retry: () => unknown }) {
+  const { t } = useI18n();
+  return (
+    <div data-boundary="platform-content-error" role="alert" className="border-b border-err/30 bg-err/5 px-4 py-2 text-center text-sm text-err">
+      <span>{t("common.loadError")}</span>
+      <button type="button" className="ms-3 underline" onClick={() => void retry()}>{t("common.retry")}</button>
+    </div>
+  );
+}
+
 /** 顶部公告条：只取一条（sort_order 最小），整条可点击 */
 export function AnnouncementBar() {
-  const { data } = useContent("announcement");
+  const content = useContent("announcement");
+  if (content.isError) return <ContentLoadError retry={content.refetch} />;
+  const data = content.data;
   const item = data?.[0];
   if (!item?.title) return null;
   const inner = (
@@ -31,7 +43,9 @@ export function AnnouncementBar() {
 
 /** 首页 banner 轮播：CSS scroll-snap 横向滚动（无第三方依赖） */
 export function BannerCarousel() {
-  const { data } = useContent("banner");
+  const content = useContent("banner");
+  if (content.isError) return <ContentLoadError retry={content.refetch} />;
+  const data = content.data;
   const banners = (data ?? []).filter((b) => b.image_url);
   if (banners.length === 0) return null;
   return (
@@ -64,9 +78,11 @@ export function CmsPage() {
   const { t } = useI18n();
   const { handle = "" } = useParams();
   const storefront = useStorefrontPage(handle);
-  const { data, isLoading } = useContent("cms_page");
+  const content = useContent("cms_page");
+  const { data, isLoading } = content;
   const page = (data ?? []).find((p) => p.handle === handle);
   const paragraphs = (page?.body ?? "").split(/\n\s*\n/).filter(Boolean);
+  if (content.isError && !storefront.data) return <ContentLoadError retry={content.refetch} />;
   if (storefront.isLoading || (storefront.isError && isLoading)) return null;
   if (storefront.data) {
     return (

@@ -5,6 +5,7 @@ import { MessageCircle, X, ArrowLeft, Send, ChevronRight, Headphones, Store, Ref
 import { useSession } from '@/api/hooks';
 import { buyerSupport, type Message, type Start } from '@/api/support';
 import { useSupportCopy } from './support-copy';
+import { useUI } from '@/state/ui';
 import './support-widget.css';
 
 function identity(token:string){try{const p=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));return `${p.tid||p.tenant_id||''}:${p.sub}`;}catch{return token?'signed-in':'guest';}}
@@ -15,6 +16,7 @@ function saveDraft(key:string,d:{body:string;key:string}){try{if(d.body)sessionS
 
 export function SupportWidget(){
  const auth=useSession();const copy=useSupportCopy();const navigate=useNavigate();const location=useLocation();const [params,setParams]=useSearchParams();
+ const { cartOpen } = useUI();
  const user=identity(auth.token);const [offset,setOffset]=useState(0);const dialog=useRef<HTMLDialogElement>(null);const trigger=useRef<HTMLButtonElement>(null);
  const mode=params.get('support')||(location.pathname==='/messages'?'history':'');const open=Boolean(mode);const selected=params.get('supportTicket')||'';
  const target:Start={channel:mode==='merchant'?'merchant':'platform',...(params.get('supportProduct')?{product_id:params.get('supportProduct')!}:{}),...(params.get('supportOrder')?{order_id:params.get('supportOrder')!}:{})};
@@ -30,7 +32,7 @@ export function SupportWidget(){
  const login=()=>{try{sessionStorage.setItem('map.support.pending-target',params.toString()||'support=platform');}catch{}navigate('/account');};
  const history=()=>change({support:'history'});const choose=(id:string)=>change({support:'history',supportTicket:id});
  return <>
-  <button ref={trigger} className="support-launch" onClick={()=>change({support:'platform'})} aria-label={copy.platform} aria-haspopup="dialog"><MessageCircle size={22}/><span>{copy.platform}</span>{Boolean(list.data?.unread_count)&&<b aria-label={copy.unread}>{Math.min(list.data!.unread_count,99)}</b>}</button>
+  <button ref={trigger} className="support-launch" data-support-placement={cartOpen||location.pathname==='/cart'||location.pathname==='/checkout'?'flow':'floating'} onClick={()=>change({support:'platform'})} aria-label={copy.platform} aria-haspopup="dialog"><MessageCircle size={22}/><span>{copy.platform}</span>{Boolean(list.data?.unread_count)&&<b aria-label={copy.unread}>{Math.min(list.data!.unread_count,99)}</b>}</button>
   {open&&<dialog ref={dialog} className="support-dialog" aria-labelledby="support-heading" onCancel={e=>{e.preventDefault();close();}} onClick={e=>{if(e.target===e.currentTarget){const r=e.currentTarget.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();}}}>
    <header className="support-top"><span className="support-brand"><Headphones size={23}/></span><div><h2 id="support-heading">{copy.messages}</h2><small>MAP Shop</small></div><button aria-label={copy.close} onClick={close}><X size={22}/></button></header>
    {!auth.isLoggedIn?<section className="support-welcome"><Headphones size={40}/><h3>{copy.intro}</h3><p>{copy.loginHint}</p><button className="support-primary" onClick={login}>{copy.login}</button><Link to="/orders" onClick={()=>{}}>{copy.guest}</Link><p className="support-muted">{copy.noOrder}</p><Link to="/contact">{copy.contact}</Link></section>:

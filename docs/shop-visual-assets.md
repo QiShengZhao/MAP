@@ -1,5 +1,41 @@
 # Shop visual assets
 
+## Self-operated brand collection v1 (2026-09-12)
+
+- Purpose: nine generated editorial hero artworks underpin 21 pre-authored self-operated storefront profiles. Each profile has a distinct name, voice, palette, composition and theme assignment; assets are decorative and never represent product availability, price, rating, merchant provenance, or delivery terms.
+- Generator: built-in imagegen, generated during this development session and copied into the versioned Shopfront public bundle.
+- Web delivery: `marketplace-atelier-v5.png` for the marketplace home; `self-atelier-v3.png`, `self-ritual-v3.png`, `self-travel-v3.png`, `self-pantry-v3.png`, `self-maker-v3.png`, `self-garden-v3.png`, `self-tech-v3.png`, `self-outdoor-v3.png`, and `self-fashion-v3.png` for the self-operated profile mastheads. These names supersede the first delivery names because a failed candidate response had been cached as HTML at the original URLs.
+- Binding: `src/storefront/self-operated-brands.tsx` maps 21 approved self-operated slug slots (`self-01` through `self-21`, with platform aliases) to visual profiles. Unknown and third-party shop slugs are not themed by this registry.
+- Accessibility: all generated imagery is decorative with empty alt text; the shop name, narrative, item count and navigation remain live HTML.
+- Review: no generated artwork contains readable logos, prices, discount claims, product identifiers, stock figures or watermarks. It must never be represented as actual catalog photography.
+
+## Product image unavailable v1 (2026-09-12)
+
+- Purpose: an honest visual fallback for catalog products whose merchant has not supplied an image, or whose real image request fails. It is not a product photograph, SKU, brand, price, inventory, certification or fulfillment claim.
+- Generator: built-in imagegen; source was supplied from the current development session and copied into the versioned Shopfront asset bundle.
+- Original: `MAPstore/webfront/apps/shopfront/public/images/marketplace/product-image-unavailable-v1.png`, 1254 x 1254.
+- Web delivery: 320/640/960 AVIF responsive derivatives in the same versioned directory; the PNG remains the format fallback.
+- Consumers: shared `Img` product fallback used by `/store/shop`, merchant store pages, search result cards and PDP gallery/thumbnail states. Real product URLs remain authoritative when available.
+- Accessibility: the abstract artwork is decorative; the surrounding image role preserves the product alt/name and the visible localized status text `Merchant has not provided a product image` / `商家暂未提供商品图片`. If the fallback asset itself fails, the component stops after one failure and keeps the text state.
+- Review: neutral abstract still life with no merchandise, text, logos, prices, discounts, stock, geographic or delivery claims. It must never be presented as a real product image.
+- Prompt record: the exact source prompt was not included with the supplied file; the ledger records this honestly as a brief-source prompt and records the intended role above rather than inventing prompt text.
+
+## Global marketplace v2 (2026-09-11)
+
+- Purpose: production homepage and optional storefront decorative marketing hero for MAP's general cross-border multi-merchant marketplace. It is not a product listing, price, inventory claim, brand endorsement or shipping promise.
+- Generator: built-in imagegen, generated during this development session rather than substituted with CSS or a placeholder.
+- Original: `docs/assets/shop/global-marketplace-v2.png`.
+- Web delivery: `MAPstore/webfront/apps/shopfront/public/images/marketplace/global-marketplace-v2.jpg`; 1672 x 941, plus 640/1280/1672 AVIF derivatives.
+- Consumers: Shopfront homepage and ERP desktop storefront artwork picker; the Shopfront remains responsive at desktop and mobile widths.
+- Accessibility: decorative image with empty alt; all copy and actions remain localized HTML.
+- Review: inspected output contains a varied unbranded retail assortment and global-travel visual cues. It contains no text, logos, prices, discounts, stock claims or watermarks. Generated objects are decorative and are never bound to catalog SKUs.
+
+Generation prompt (built-in tool):
+
+```text
+Use case: ads-marketing. Asset type: responsive homepage hero for a general cross-border multi-merchant marketplace. Create a premium editorial still life that communicates global discovery and trustworthy independent merchants without resembling a single-category boutique. Use a warm limestone tabletop, subtle route/map paper shapes, and an unbranded assortment spanning a travel pouch, ceramic cup, folded textile, small skincare bottle, wireless headphones case and packaged pantry item. High-end natural product photography with realistic scale, tactile materials and soft directional morning light. Very wide 16:9 landscape; leave the left 40 percent calm for live HTML copy and place the assortment center-right with a safe mobile crop. Palette: sand, chalk, muted teal, tomato-red accents and warm amber; no purple bias. No people, text, letters, logos, trademarks, watermarks, UI, discount labels or currency symbols.
+```
+
 ## Global discovery v1 (2026-09-10)
 
 - Purpose: decorative artwork in the compact marketplace discovery header. It is not a product image, carrier endorsement or shipping service promise.

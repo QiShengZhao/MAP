@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from app.infra.internal_service_auth import build_internal_context_headers
 from app.infra.service_client import ServiceClient
 
 
@@ -27,6 +28,13 @@ class ErpOrderClient(ServiceClient):
     @staticmethod
     def _time(value: datetime | str | None) -> str:
         return value.isoformat() if isinstance(value, datetime) else (value or "")
+
+    @staticmethod
+    def _after_sales_headers(*, method: str, path: str, tenant_id: str,
+                             actor_id: str) -> dict[str, str]:
+        return build_internal_context_headers(
+            method=method, path=path, tenant_id=tenant_id,
+            operator_id=actor_id)
 
     async def tenant_orders(self, tenant_id: str, *, since=None, until=None,
                             status: str = "", limit: int = 50, offset: int = 0,
@@ -171,10 +179,18 @@ class ErpOrderClient(ServiceClient):
                                 params=params)
 
     async def merchant_funnel(self, tenant_id: str, *, days: int = 7,
+                              market: str = "", since=None, until=None,
                               db=None) -> dict:
+        params = {"tenant_id": tenant_id, "days": days}
+        if market:
+            params["market"] = market
+        if since:
+            params["since"] = self._time(since)
+        if until:
+            params["until"] = self._time(until)
         return await self._call(
             "GET", "/internal/orders/analytics/merchant-funnel",
-            params={"tenant_id": tenant_id, "days": days})
+            params=params)
     async def sales(self, tenant_id: str, *, since=None, until=None,
                     limit: int = 500, db=None) -> dict:
         params = {"tenant_id": tenant_id, "limit": limit}
@@ -313,6 +329,45 @@ class ErpOrderClient(ServiceClient):
             params["status"] = status
         return await self._call("GET", "/internal/orders/refund-requests",
                                 params=params)
+
+    async def after_sales_summary(self, tenant_id: str, *, db=None) -> dict:
+        """Fetch Order-owned refund/return application status counts."""
+        return await self._call(
+            "GET", "/internal/orders/after-sales-summary",
+            params={"tenant_id": tenant_id})
+
+    async def return_requests(self, tenant_id: str, *, status: str = "",
+                              page: int = 1, page_size: int = 50,
+                              db=None) -> dict:
+        params = {"tenant_id": tenant_id, "page": page, "page_size": page_size}
+        if status:
+            params["status"] = status
+        return await self._call("GET", "/internal/orders/return-requests",
+                                params=params)
+
+    async def return_detail(self, request_id: str, tenant_id: str,
+                            *, db=None) -> dict:
+        return await self._call(
+            "GET", f"/internal/orders/return-requests/{request_id}",
+            params={"tenant_id": tenant_id})
+
+    async def decide_return(self, request_id: str, tenant_id: str,
+                            action: str, *, actor_id: str = "",
+                            return_address: dict | None = None,
+                            note: str = "", decision_reason: str = "",
+                            operation_key: str = "", db=None) -> dict:
+        if action not in {"approve", "reject"}:
+            raise ValueError("unsupported return action")
+        path = f"/internal/orders/return-requests/{request_id}/{action}"
+        return await self._call(
+            "POST", path, params={"tenant_id": tenant_id},
+            headers=self._after_sales_headers(
+                method="POST", path=path, tenant_id=tenant_id,
+                actor_id=actor_id),
+            json={"actor_id": actor_id, "return_address": return_address or {},
+                  "note": note, "decision_reason": decision_reason,
+                  "operation_key": operation_key})
+
     async def list_refunds(self, tenant_id: str, **kwargs) -> dict:
         return await self.refund_requests(tenant_id, **kwargs)
 
@@ -324,28 +379,46 @@ class ErpOrderClient(ServiceClient):
             params=params)
     async def decide_refund(self, request_id: str, tenant_id: str,
                             status: str, *, actor_id: str = "",
-                            refund_id: str = "", db=None) -> dict:
-        body = {"status": status, "actor_id": actor_id, "refund_id": refund_id}
+                            refund_id: str = "", decision_reason: str = "",
+                            operation_key: str = "", db=None) -> dict:
+        body = {"status": status, "actor_id": actor_id, "refund_id": refund_id,
+                "decision_reason": decision_reason,
+                "operation_key": operation_key}
         params = {"tenant_id": tenant_id}
+        path = f"/internal/orders/refund-requests/{request_id}/decision"
         return await self._call(
-            "POST", f"/internal/orders/refund-requests/{request_id}/decision",
-            params=params, json=body)
+            "POST", path, params=params,
+            headers=self._after_sales_headers(
+                method="POST", path=path, tenant_id=tenant_id,
+                actor_id=actor_id), json=body)
 
     async def approve_refund(self, request_id: str, tenant_id: str,
-                             *, actor_id: str = "", db=None) -> dict:
+                             *, actor_id: str = "", decision_reason: str = "",
+                             operation_key: str = "", db=None) -> dict:
         """Execute a provider-confirmed approval inside the Order authority."""
         params = {"tenant_id": tenant_id}
+        path = f"/internal/orders/refund-requests/{request_id}/approve"
         return await self._call(
-            "POST", f"/internal/orders/refund-requests/{request_id}/approve",
-            params=params, json={"actor_id": actor_id})
+            "POST", path, params=params,
+            headers=self._after_sales_headers(
+                method="POST", path=path, tenant_id=tenant_id,
+                actor_id=actor_id), json={"actor_id": actor_id,
+                                 "decision_reason": decision_reason,
+                                 "operation_key": operation_key})
 
     async def refund(self, request_id: str, tenant_id: str, status: str = "approved",
-                     *, actor_id: str = "", refund_id: str = "", db=None) -> dict:
+                     *, actor_id: str = "", refund_id: str = "",
+                     decision_reason: str = "", operation_key: str = "",
+                     db=None) -> dict:
         if status == "approved":
             return await self.approve_refund(
-                request_id, tenant_id, actor_id=actor_id, db=db)
+                request_id, tenant_id, actor_id=actor_id,
+                decision_reason=decision_reason, operation_key=operation_key,
+                db=db)
         return await self.decide_refund(request_id, tenant_id, status,
                                         actor_id=actor_id, refund_id=refund_id,
+                                        decision_reason=decision_reason,
+                                        operation_key=operation_key,
                                         db=db)
 
     async def refund_order(self, order_id: str, tenant_id: str,

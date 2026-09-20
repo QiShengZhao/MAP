@@ -22,7 +22,8 @@ async def test_curated_offers_live_prices_and_identity_invalidation(client, db_s
         snapshot = (await client.get('/v1/shop/marketplace/admin/source',headers=admin,params={'shop':slug,'product_id':products[slug].id,'variant_id':variant_id})).json()
         r = await client.post('/v1/shop/marketplace/admin/offers', headers=admin, json={
             'catalog_product_id': master, 'shop': slug,
-            'product_id': products[slug].id, 'variant_id':variant_id, 'identity_hash':snapshot['identity_hash']})
+            'product_id': products[slug].id, 'variant_id':variant_id, 'identity_hash':snapshot['identity_hash'],
+            'reason': 'initial catalog review'})
         assert r.status_code == 200, r.text
     url = f"/v1/shop/marketplace/product-offers/{products['alpha'].id}"
     params = {'shop':'alpha', 'variant_id':variant.id}
@@ -30,6 +31,12 @@ async def test_curated_offers_live_prices_and_identity_invalidation(client, db_s
     assert r.status_code == 200, r.text
     assert [o['shop'] for o in r.json()['offers']] == ['alpha','beta']
     assert r.json()['offers'][0]['variant_id'] == variant.id
+    for offer in r.json()['offers']:
+        assert offer['price_basis'] == 'item_price_only'
+        assert offer['fees'] == {
+            'shipping': {'status': 'not_quoted', 'amount_cents': None},
+            'tax': {'status': 'not_quoted', 'amount_cents': None},
+        }
     # Commercial changes stay live, not copied into Offer rows.
     products['beta'].price_cents = 500
     await db_session.commit()
@@ -49,7 +56,8 @@ async def test_curated_offers_live_prices_and_identity_invalidation(client, db_s
 async def test_offer_admin_authorization_exact_sku_and_revocation(client, db_session):
     products, admin, master, variant = await setup(client, db_session)
     _, buyer = await _register(client,'buyer-curator-test@example.com','buyer-curator')
-    body = {'catalog_product_id':master,'shop':'alpha','product_id':products['alpha'].id,'identity_hash':'0'*64}
+    body = {'catalog_product_id':master,'shop':'alpha','product_id':products['alpha'].id,'identity_hash':'0'*64,
+            'reason': 'authorization review'}
     assert (await client.post('/v1/shop/marketplace/admin/offers',json=body)).status_code == 401
     assert (await client.post('/v1/shop/marketplace/admin/offers',headers=buyer,json=body)).status_code == 403
     assert (await client.get('/v1/shop/marketplace/admin/products',headers=buyer)).status_code == 403
@@ -74,6 +82,7 @@ async def test_offer_audit_history_pagination_reason_and_batch_validation(client
     approved = await client.post('/v1/shop/marketplace/admin/offers', headers=admin, json={
         'catalog_product_id': master, 'shop': 'alpha', 'product_id': products['alpha'].id,
         'variant_id': variant.id, 'identity_hash': source.json()['identity_hash'],
+        'reason': 'history review',
     })
     assert approved.status_code == 200, approved.text
     offer_id = approved.json()['id']
@@ -103,6 +112,15 @@ async def test_offer_audit_history_pagination_reason_and_batch_validation(client
     assert history.json()['total'] == 2
     assert history.json()['history'][0]['action'] == 'revoked'
     assert history.json()['history'][0]['reason'] == 'duplicate listing'
+    assert history.json()['history'][0]['reviewed_by']
+    assert history.json()['history'][0]['source_snapshot']
+    history_page_2 = await client.get(f'/v1/shop/marketplace/admin/offers/{offer_id}/history',
+                                      headers=admin, params={'page': 2, 'page_size': 1})
+    assert history_page_2.status_code == 200, history_page_2.text
+    assert history_page_2.json()['history'][0]['action'] == 'approved'
+    assert history_page_2.json()['history'][0]['reason'] == 'history review'
+    assert history_page_2.json()['history'][0]['reviewed_by']
+    assert history_page_2.json()['history'][0]['source_snapshot']
 
 
 async def test_review_snapshot_race_and_offer_eligibility(client, db_session):
@@ -112,7 +130,8 @@ async def test_review_snapshot_race_and_offer_eligibility(client, db_session):
         snapshot = (await client.get(base+'/admin/source',headers=admin,params={
             'shop':slug,'product_id':products[slug].id,'variant_id':variant_id})).json()
         return {'catalog_product_id':master,'shop':slug,'product_id':products[slug].id,
-                'variant_id':variant_id,'condition':condition,'identity_hash':snapshot['identity_hash']}
+                'variant_id':variant_id,'condition':condition,'identity_hash':snapshot['identity_hash'],
+                'reason':'snapshot race review'}
     alpha_body=await approval('alpha',variant.id)
     variant.options={'Layout':'UK'}
     await db_session.commit()

@@ -40,6 +40,8 @@ const it: Record<string, string> = {
 
   "cart.mixedCurrency": "Completa il pagamento del carrello prima di aggiungere articoli in un’altra valuta.",
   "market.currency": "Valuta dei prodotti",
+  "market.attribute": "Attributo",
+  "market.value": "Valore",
   "market.merchants": "Esplora i negozi",
   "market.merchantsHint": "Scopri i venditori attivi e i loro prodotti.",
   "compare.title": "Confronta prodotti",

@@ -10,8 +10,11 @@ const shopApp = fs.readFileSync(new URL("../../../shopfront/src/App.tsx", import
 for (const suffix of ["/workspace", "/draft", "/preview", "/publish", "/releases", "/restore", "/previews/"]) assert(api.includes(suffix), `missing storefront operation ${suffix}`);
 assert(api.includes("base_revision"), "draft writes use optimistic concurrency");
 assert(api.includes("expected_published_revision"), "publication pointer writes use optimistic concurrency");
+assert(api.includes("StorefrontRestoreConflictError"), "restore conflicts reload the authoritative workspace");
 assert(api.includes("frame_url"), "preview response carries a browser-rendered frame URL");
 assert(editor.includes("src={preview.frame_url}"), "editor iframes the HTML frame rather than preview JSON");
+assert(editor.includes("publishedRevision={workspace.published_revision}"), "release diff panel receives the live published revision");
+assert(editor.includes("使用最新线上版本重试恢复"), "restore conflict has an explicit recovery action");
 assert(!editor.includes("src={`/v1/shop/storefront/previews/"), "editor does not iframe preview JSON data");
 assert(shopPreview.includes("__MAP_STOREFRONT_PREVIEW__") && shopPreview.includes("meta!.dataUrl"), "Shop renderer consumes the HTML frame bootstrap data URL");
 assert(shopApp.includes("isStorefrontPreviewFrame") && shopApp.includes("StorefrontPreviewFrame"), "Shop routing enters the shared renderer from the preview frame shell");
