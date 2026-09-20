@@ -2,6 +2,18 @@
 
 Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数据隔离，支持以插件形式接入多个垂直应用。
 
+## 下一阶段开发规格
+
+2026-09-20 讨论整理：以当前 Thor 为基础，规划通用应用注册、动态 Agent 群协作、Agent/Workflow 四向调用、多级执行经验记忆和全体系 RSI。
+
+- [开发总纲与源码现状](docs/system-rsi/README.md)：产品边界、核心对象、调用/记忆/治理契约。
+- [Skill、MCP 与 Harness 接入设计](docs/system-rsi/skill-mcp-harness.md)：DeepSeek Harness 借鉴边界、方法包与按需加载、受管双向 MCP、最小授权、版本证据及全体系 RSI；包含待执行专项验收。
+- [已有 webfront 原型开发映射](docs/system-rsi/frontend-integration.md)：逐页承接现有页面，区分已挂载入口与可复用但未挂载的源码，不重新制作原型。
+- [前端标准化 V1 规格](docs/system-rsi/frontend-standardization-v1.md)：统一 Thor 工作上下文，不按用户等级分层；细化主对话页、记忆页、跨视图关联及分阶段接线，详细设计待审阅。
+- [分阶段开发与验收路线](docs/system-rsi/delivery-roadmap.md)：M0–M7 依赖、前后端交付、故障恢复及验收矩阵。
+
+以上为设计与待开发规格，不代表相关目标能力已实现、已通过运行验证或已上线；本次仅更新文档，未安装外部 Harness 或修改运行代码。
+
 ## 架构
 
 ```
