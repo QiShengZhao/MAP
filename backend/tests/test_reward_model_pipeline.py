@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from agent.intelligence.reward_model.pipeline import (
+from thor.intelligence.reward_model.pipeline import (
     RewardEvaluation,
     RewardModelPipeline,
     RewardPipelineError,

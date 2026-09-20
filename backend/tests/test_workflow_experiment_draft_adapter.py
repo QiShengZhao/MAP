@@ -10,16 +10,16 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.intelligence_models import Experiment, Variant
-from app.domain.optimization_models import (OptimizationCandidateRecord,
+from thor.domain.intelligence_models import Experiment, Variant
+from thor.domain.optimization_models import (OptimizationCandidateRecord,
                                             OptimizationJobRecord)
-from agent.engine.contracts import ContractError, EvalCase, EvalSuite, Expr, Snapshot
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.harness.evidence import CriticObjection
-from agent.engine.loop.critic import CriticVerdict
-from agent.engine.rsi.structure_optimizer import FailureClusterEvidence
-from agent.engine.rsi.workflow_experiment_adapter import (
+from thor.engine.contracts import ContractError, EvalCase, EvalSuite, Expr, Snapshot
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.harness.evidence import CriticObjection
+from thor.engine.loop.critic import CriticVerdict
+from thor.engine.rsi.structure_optimizer import FailureClusterEvidence
+from thor.engine.rsi.workflow_experiment_adapter import (
     WorkflowDraftEvidenceReceipt,
     WorkflowExperimentDraftAdapter,
     WorkflowExperimentDraftReceipt,
@@ -29,7 +29,7 @@ from agent.engine.rsi.workflow_experiment_adapter import (
     WorkflowHumanReviewReceipt,
     WorkflowOptimizationDraftService,
 )
-from agent.engine.rsi.workflow_path import (
+from thor.engine.rsi.workflow_path import (
     WorkflowProposal,
     WorkflowStructure,
     WorkflowStructureChange,
@@ -213,8 +213,8 @@ def test_adapter_has_no_execution_or_apply_import_path():
     source = Path("../agent/engine/rsi/workflow_experiment_adapter.py").read_text(
         encoding="utf-8")
     tree = ast.parse(source)
-    banned = ("agent.execution", "agent.intelligence.experiment.execution",
-              "agent.intelligence.experiment.rollout")
+    banned = ("thor.execution", "thor.intelligence.experiment.execution",
+              "thor.intelligence.experiment.rollout")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

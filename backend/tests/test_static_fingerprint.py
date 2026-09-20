@@ -28,7 +28,7 @@ def test_fingerprint_script_produces_hashed_copies(tmp_path, monkeypatch):
         '<script src="/js/api.js"></script>'
         '<link href="/css/console.css">', encoding="utf-8")
 
-    from app.platform_services.static_fingerprint import fingerprint_static
+    from thor.platform.platform_services.static_fingerprint import fingerprint_static
     manifest = fingerprint_static(root)
     assert manifest["hashed_files"] >= 2
     assert any(p.endswith(".js") and re.search(r"\.[0-9a-f]{8}\.js$", p)
@@ -41,7 +41,7 @@ def test_fingerprint_script_produces_hashed_copies(tmp_path, monkeypatch):
 
 def test_cache_control_immutable_for_hashed_assets():
     """中间件规则：带内容哈希的静态 URL 应走长缓存 immutable。"""
-    from app.platform_services.static_fingerprint import cache_control_for_path
+    from thor.platform.platform_services.static_fingerprint import cache_control_for_path
     assert "immutable" in cache_control_for_path("/js/api.abcdef12.js")
     assert "no-cache" in cache_control_for_path("/admin/index.html")
     assert "no-cache" in cache_control_for_path("/js/api.js")

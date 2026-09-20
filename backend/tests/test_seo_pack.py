@@ -16,14 +16,14 @@ exogenous_shocks 字段从「声明」变成「真的改变判定」的证据。
 """
 import pytest
 
-from agent.engine.contracts import ContractError, Expr, NoiseModel, SignalSpec
-from agent.engine.eval.runner import run_suite
-from agent.engine.registry import ToolRegistry
-from MAPstore.packs.commerce import cart_recovery as cr
-from MAPstore.packs.commerce.sim import CartRecoverySim
-from MAPstore.packs.commerce.sim import build_handlers as build_commerce_handlers
-from app.packs.seo import pack as seo
-from app.packs.seo.sim import SeoSim, build_handlers, evaluate_effect
+from thor.engine.contracts import ContractError, Expr, NoiseModel, SignalSpec
+from thor.engine.eval.runner import run_suite
+from thor.engine.registry import ToolRegistry
+from thor.packs.commerce import cart_recovery as cr
+from thor.packs.commerce.sim import CartRecoverySim
+from thor.packs.commerce.sim import build_handlers as build_commerce_handlers
+from thor.packs.seo import pack as seo
+from thor.packs.seo.sim import SeoSim, build_handlers, evaluate_effect
 
 
 def _sim(scenario: str = "decayed", seed: int = 7) -> SeoSim:

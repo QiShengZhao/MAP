@@ -12,21 +12,21 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from agent.control_plane import api as control_api
-from agent.control_plane.contracts import (
+from thor.control_plane import api as control_api
+from thor.control_plane.contracts import (
     AgentBindingContract,
     CapabilityContract,
     ConnectorContract,
 )
-from agent.control_plane.policy import PolicyEvent, redact_event_payload
-from agent.control_plane.registry import (
+from thor.control_plane.policy import PolicyEvent, redact_event_payload
+from thor.control_plane.registry import (
     ApplicationView,
     BindingView,
     ConnectorView,
     DataSourceView,
     RegistryAuditEvent,
 )
-from agent.control_plane.runtime import (
+from thor.control_plane.runtime import (
     AuthorizationRuntimeError,
     BindingContext,
     ConnectorRuntime,
@@ -165,7 +165,7 @@ async def test_openapi_and_console_output_surfaces_are_secret_safe():
     for field in ('"password"', '"api_key"', '"private_key"', '"client_secret"'):
         assert field not in schema_text
 
-    console_root = Path(__file__).parents[2] / "webfront/apps/agent-console"
+    console_root = Path(__file__).parents[2] / "thor/webfront/apps/agent-console"
     source = "\n".join((console_root / path).read_text()
                         for path in ("src/api.ts", "src/redaction.ts", "src/App.tsx"))
     assert MARKER not in source

@@ -18,12 +18,12 @@ test_engine_rsi_optimization_adapters.py。
 """
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
+from thor.engine.contracts import ContractError
+from thor.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
                                          ChangeType)
-from agent.engine.rsi.guard import RSIPermissionError
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.optimization_job import (CandidateEvaluation,
+from thor.engine.rsi.guard import RSIPermissionError
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.optimization_job import (CandidateEvaluation,
                                              HumanConfirmation, JobStateError,
                                              JobStatus, OptimizationCandidate,
                                              OptimizationJob,

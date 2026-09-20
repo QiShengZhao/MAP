@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { inputCls } from "../components/ui";
 import { trackEvent } from "../lib/analytics";

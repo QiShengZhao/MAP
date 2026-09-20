@@ -11,9 +11,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.config import settings
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ERP
+from thor_platform.config import settings
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpWarehouse
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
 

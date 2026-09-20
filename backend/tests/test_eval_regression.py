@@ -12,9 +12,9 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from app.domain.eval_models import EvalRegistryCase
-from app.infra import eval_registry_repo as repo
-from agent.intelligence.eval_registry import regression as regr
+from thor.domain.eval_models import EvalRegistryCase
+from thor.governance import eval_registry_repo as repo
+from thor.intelligence.eval_registry import regression as regr
 
 pytestmark = pytest.mark.asyncio
 
@@ -300,7 +300,7 @@ async def test_detect_regression_rejects_run_from_other_suite(db_session):
 # ================================================================== API 端点
 
 async def _make_admin(client, db_session, email="regr-admin@x.com"):
-    from app.domain.models import User
+    from thor.domain.models import User
 
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",

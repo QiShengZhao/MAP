@@ -2,8 +2,8 @@
 
 import pytest
 
-from agent.control_plane.contracts import CapabilityContract
-from agent.control_plane.policy import (
+from thor.control_plane.contracts import CapabilityContract
+from thor.control_plane.policy import (
     ApprovalEvidence,
     ControlPlanePolicy,
     PolicyActor,

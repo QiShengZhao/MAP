@@ -11,8 +11,8 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException
 from sqlalchemy import select, update, func
 
-from app.infra.db import session_for, set_service_context
-from app.infra.db_bindings import ERP
+from thor_platform.db import session_for, set_service_context
+from thor_platform.db_bindings import ERP
 from MAPstore.backend.domain.c5_storefront_models import (
     ErpStorefrontPageDraft, ErpStorefrontPageRelease,
     ErpStorefrontPreview, ErpStorefrontPublicationSchedule,

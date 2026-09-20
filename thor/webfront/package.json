@@ -1,0 +1,27 @@
+{
+  "name": "thor-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Thor 平台前端：终端用户客户端 (client) + 管理员后台 (console)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:client": "npm run dev --workspace @thor/client",
+    "dev:console": "npm run dev --workspace @thor/console",
+    "dev": "npm run dev:client & npm run dev:console",
+    "build": "npm run build --workspace @thor/client && npm run build --workspace @thor/console",
+    "build:client": "npm run build --workspace @thor/client",
+    "build:console": "npm run build --workspace @thor/console",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "route-smoke": "node scripts/run-route-smoke.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

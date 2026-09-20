@@ -2,9 +2,9 @@
 import jwt
 from sqlalchemy import select
 
-from app.config import settings
-from app.domain.models import User
-from app.security.jwt_keys import verify
+from thor_platform.config import settings
+from thor.domain.models import User
+from thor.security.jwt_keys import verify
 
 
 async def test_platform_admin_can_create_platform_rule(client, db_session):

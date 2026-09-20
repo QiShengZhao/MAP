@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy import select
 
-from agent.intelligence.training.reproducibility import (
+from thor.intelligence.training.reproducibility import (
     ReproducibilityError,
     ReproducibleTrainingRun,
     TrainingOrchestrator,
@@ -11,8 +11,8 @@ from agent.intelligence.training.reproducibility import (
     compare_metrics,
     compare_reproducibility,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
+from thor.domain.dataset_models import Dataset, DatasetVersion
+from thor.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
 
 
 def _spec(**overrides):

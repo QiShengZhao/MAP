@@ -4,20 +4,8 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.model_registry_models import (
-    MODEL_TYPES,
-    DEPLOYMENT_STATUSES,
-    Model,
-    ModelArtifact,
-    ModelBenchmark,
-    ModelCapability,
-    ModelCost,
-    ModelDeployment,
-    ModelProvider,
-    ModelRoutePolicy,
-    ModelVersion,
-)
-from app.infra.db_bindings import PLATFORM, TABLE_DB
+from thor.domain.model_registry_models import MODEL_TYPES, DEPLOYMENT_STATUSES, Model, ModelArtifact, ModelBenchmark, ModelCapability, ModelCost, ModelDeployment, ModelProvider, ModelRoutePolicy, ModelVersion
+from thor_platform.db_bindings import PLATFORM, TABLE_DB
 
 
 def _provider(**overrides):

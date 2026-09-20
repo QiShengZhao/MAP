@@ -8,8 +8,8 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 
-from app.infra.db import session_for
-from app.infra.db_bindings import ORDER
+from thor_platform.db import session_for
+from thor_platform.db_bindings import ORDER
 from MAPstore.backend.domain.order_models import OrderErpStockOutbox
 
 log = logging.getLogger("shop_order.erp_stock_outbox")
@@ -85,7 +85,7 @@ async def dispatch_pending_stock_adjustments(*, limit: int = 50, db=None) -> int
         row.attempts = int(row.attempts or 0) + 1
     await db.commit()
 
-    from app.infra.erp_inventory_client import erp_inventory_client
+    from thor.platform.infra.erp_inventory_client import erp_inventory_client
     groups = defaultdict(list)
     for row in rows:
         groups[(row.tenant_id, row.order_id, row.operation_key,

@@ -12,14 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.harness.evidence import CriticObjection
-from agent.engine.loop.critic import CriticVerdict
-from agent.engine.rsi.guard import RSIPermissionError
-from agent.engine.rsi.optimization_job import HumanConfirmation
-from agent.engine.rsi.structure_optimizer import (FailureClusterEvidence,
+from thor.engine.contracts import ContractError
+from thor.engine.harness.evidence import CriticObjection
+from thor.engine.loop.critic import CriticVerdict
+from thor.engine.rsi.guard import RSIPermissionError
+from thor.engine.rsi.optimization_job import HumanConfirmation
+from thor.engine.rsi.structure_optimizer import (FailureClusterEvidence,
                                                 OutcomeStatsEvidence)
-from agent.engine.rsi.workflow_path import (WorkflowProposal,
+from thor.engine.rsi.workflow_path import (WorkflowProposal,
                                           WorkflowReviewRecord,
                                           WorkflowStructure,
                                           WorkflowStructureChange,
@@ -247,8 +247,8 @@ async def test_apply_is_a_tripwire_even_with_an_approved_review():
 def test_module_does_not_import_the_execution_engine():
     src = Path("../agent/engine/rsi/workflow_path.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("agent.execution", "app.packs", "app.runtime", "app.domain",
-              "agent.intelligence", "app.infra", "services")
+    banned = ("thor.execution", "thor.packs", "thor.runtime", "thor.domain",
+              "thor.intelligence", "thor.platform.infra", "services")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

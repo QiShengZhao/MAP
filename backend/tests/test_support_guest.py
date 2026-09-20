@@ -6,7 +6,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant, User
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant, User
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import ShippingZone
 from MAPstore.backend.domain.support_models import SupportTicket

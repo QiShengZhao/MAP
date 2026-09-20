@@ -3,15 +3,15 @@ from datetime import datetime
 
 import pytest
 
-from agent.intelligence.dataset.metadata import DatasetMetadataService
-from agent.intelligence.dataset.metadata_access import (
+from thor.intelligence.dataset.metadata import DatasetMetadataService
+from thor.intelligence.dataset.metadata_access import (
     DatasetMetadataAccessAuditAck,
     DatasetMetadataAccessAuthorizationReceipt,
     DatasetMetadataAccessError,
     DatasetMetadataAccessRequest,
     DatasetMetadataAccessService,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
+from thor.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
 
 
 TENANT = "tenant-1"

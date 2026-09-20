@@ -5,8 +5,8 @@ import ast
 from pathlib import Path
 from fastapi import HTTPException
 
-from app.config import settings
-from app.infra import service_client
+from thor_platform.config import settings
+from thor.platform.infra import service_client
 from MAPstore.backend.domain.commerce_order_models import Order, Shipment
 from MAPstore.services.shop_erp.order_client import ErpOrderClient
 
@@ -258,7 +258,7 @@ def test_order_operations_rpc_routes_and_erp_boundary():
                if isinstance(node, ast.ImportFrom) and node.module]
     names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
     assert "MAPstore.services.shop_order.order_operations" not in imports
-    assert "app.domain.models" not in imports
+    assert "thor.domain.models" not in imports
     assert "MAPstore.services.shop_order" not in path.read_text(encoding="utf-8")
     assert "session_for" not in names
     # The facade never binds or passes a local domain session to Order code.

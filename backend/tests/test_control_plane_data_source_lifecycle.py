@@ -11,23 +11,23 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.control_plane import api as control_api
-from agent.control_plane.contracts import (
+from thor.control_plane import api as control_api
+from thor.control_plane.contracts import (
     ApplicationManifest,
     CapabilityContract,
     ConnectorContract,
     DataSourceContract,
     AgentBindingContract,
 )
-from agent.control_plane.registry import (
+from thor.control_plane.registry import (
     ControlPlaneRegistry,
     DataSourceView,
     RegistryIdempotencyConflict,
     RegistryValidationError,
 )
-from app.api.deps import AuthContext, get_auth
-from app.domain.agent_control_models import AgentBinding, DataSource
-from app.infra.db_bindings import AGENT_CONTROL
+from thor.api.deps import AuthContext, get_auth
+from thor.domain.agent_control_models import AgentBinding, DataSource
+from thor_platform.db_bindings import AGENT_CONTROL
 
 
 def _manifest() -> ApplicationManifest:

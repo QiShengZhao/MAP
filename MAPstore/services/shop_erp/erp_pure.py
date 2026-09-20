@@ -1,6 +1,6 @@
 """ERP 执行体里可独立求值的纯计算/决策函数（批次 F · wave-7 · 任务 S，TOP#8 燃尽）。
 
-背景：``backend/app/packs/commerce/erp_handlers.py`` 的 ``UNBOUND_TOOLS`` 逐条
+背景：``thor/packs/commerce/erp_handlers.py`` 的 ``UNBOUND_TOOLS`` 逐条
 记录了旧执行体为什么绑不上统一注册表——多数理由是「纯计算和 DB 写入/HTTP/
 审批流揉在一个函数体里，没有独立可 import 的纯函数」。本模块把这类工具里
 能剥离出来的「给定已知输入 -> 算出确定输出」部分逐个提炼出来：
@@ -28,7 +28,7 @@ def recheck_margin(product_id: str, price_cents: float, old_cost: float,
                     new_cost: float) -> dict[str, Any]:
     """供应商报价变化后的毛利重算。
 
-    旧执行体：``backend/app/packs/commerce/erp_triggers.py``
+    旧执行体：``thor/packs/commerce/erp_triggers.py``
     ``_handle_supplier_offer_changed`` 里内嵌的 margin 计算表达式，逐行搬移。
     该函数体在原分支里紧跟着「查 product」这一步 DB 读，这里把查出来的
     ``product.price_cents`` 和事件 payload 里的新旧成本作为参数传入，
@@ -161,7 +161,7 @@ def build_purchase_track_output(milestone: str, existing_milestones: list,
 
     旧执行体：``MAPstore/services/shop_erp/agent_dispatch.py`` 的 ``dispatch_event``
     里 ``purchase_order.*`` 前缀分支（未收编进
-    ``MAPstore.packs.commerce.erp_triggers.TRIGGER_TABLE``——见该模块
+    ``thor.packs.commerce.erp_triggers.TRIGGER_TABLE``——见该模块
     ``UNCOLLECTED_EVENT_TYPES`` 的理由：这是有状态多事件累加器，与
     TRIGGER_TABLE『按 event_type 精确查表、单次派发』的模型不匹配，本次
     任务不动 TRIGGER_TABLE 结构）里 ``milestones.append(...)`` +
@@ -169,7 +169,7 @@ def build_purchase_track_output(milestone: str, existing_milestones: list,
     output_json 里的 milestones 和这次里程碑，算出新 milestones/status），
     与「该不该新建/复用哪个 ErpAgentRun」的控制流无关，所以能在不碰
     TRIGGER_TABLE 结构的前提下单独抽出——``commerce.purchase.track``
-    handler（``backend/app/packs/commerce/erp_handlers.py``）与
+    handler（``thor/packs/commerce/erp_handlers.py``）与
     ``agent_dispatch.py`` 原分支共用这一个函数。ErpAgentRun 的建/复用、
     ErpAgentAction 记账仍留在 ``agent_dispatch.py`` 原地不动。
     """

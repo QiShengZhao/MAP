@@ -1,7 +1,7 @@
 """engine/graph/dag.py：最小图执行器。"""
 import pytest
 
-from agent.engine.graph.dag import (Graph, GraphError, GraphExecutionError,
+from thor.engine.graph.dag import (Graph, GraphError, GraphExecutionError,
                                   GraphNode)
 
 pytestmark = pytest.mark.asyncio

@@ -1,5 +1,5 @@
 from sqlalchemy import select
-from app.domain.models import SellerShop
+from thor.domain.models import SellerShop
 from MAPstore.backend.domain.catalog_models import ProductVariant
 from test_shop_marketplace import _seed
 from test_shop_catalog import _make_admin, _register

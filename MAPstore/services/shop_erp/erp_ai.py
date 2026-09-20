@@ -35,7 +35,7 @@ import logging
 import time
 from uuid import uuid4
 
-from app.config import settings
+from thor_platform.config import settings
 
 log = logging.getLogger("api.shop.erp.ai")
 
@@ -93,9 +93,9 @@ async def _record_token_usage(tenant_id: str, model: str, result) -> None:
 
     不落库失败不抛：计量是旁路，绝不能反过来打断已经成功的业务调用。
     """
-    from app.infra.db import session_for
-    from app.infra.db_bindings import PLATFORM
-    from app.infra.service_client import platform_client
+    from thor_platform.db import session_for
+    from thor_platform.db_bindings import PLATFORM
+    from thor.platform.infra.service_client import platform_client
 
     usage = getattr(result, "usage", None) or {}
     prompt = int(usage.get("prompt") or 0)
@@ -129,11 +129,11 @@ async def _agent_complete_meta(tenant_id: str, db, system: str, user: str, *,
 
     import asyncio
 
-    from app.platform_services.billing import BillingService
-    from app.platform_services.cost_timeseries import CostTimeseries
-    from app.platform_services.policy import PolicyService
-    from app.runtime.budget import BudgetExceeded, BudgetGuard
-    from app.runtime.model_router import ModelRouter
+    from thor.platform_services.billing import BillingService
+    from thor.platform_services.cost_timeseries import CostTimeseries
+    from thor.platform_services.policy import PolicyService
+    from thor.llm_runtime.budget import BudgetExceeded, BudgetGuard
+    from thor.llm_runtime.model_router import ModelRouter
 
     if json_mode:
         system = system + \

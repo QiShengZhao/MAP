@@ -40,11 +40,11 @@ import urllib.parse as _up
 import urllib.request as _ur
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from app.config import settings
-from app.infra.db import session_for
-from app.infra.db_bindings import ERP
+from thor_platform.config import settings
+from thor_platform.db import session_for
+from thor_platform.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpChannelListing
-from app.infra.service_client import CatalogClient, OrderClient
+from thor.platform.infra.service_client import CatalogClient, OrderClient
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
 
 log = logging.getLogger("shop.erp.connectors")

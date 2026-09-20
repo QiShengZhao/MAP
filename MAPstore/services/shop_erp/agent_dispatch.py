@@ -2,7 +2,7 @@
 
 批次 F 第一阶段（docs/phase2/plan.md §4 A0 第 4 条）：原来 6 个
 ``if event.event_type == ...`` 分支写死的触发逻辑，已收编 4 个进
-``MAPstore.packs.commerce.erp_triggers.TRIGGER_TABLE``（声明式：事件类型 →
+``thor.packs.commerce.erp_triggers.TRIGGER_TABLE``（声明式：事件类型 →
 剧本触发器）。剩下 2 个——``agent.source_import.requested`` 与
 ``purchase_order.*`` 前缀分支——原样留在这里，原因见
 ``erp_triggers.UNCOLLECTED_EVENT_TYPES``。
@@ -14,7 +14,7 @@ from sqlalchemy import select
 from MAPstore.backend.domain.erp_models import (
     ErpAgentAction, ErpAgentApproval, ErpAgentRun, ErpReplenishmentPlan,
 )
-from MAPstore.packs.commerce.erp_triggers import TRIGGER_TABLE
+from thor.packs.commerce.erp_triggers import TRIGGER_TABLE
 from MAPstore.services.shop_erp import erp_pure as pure
 
 

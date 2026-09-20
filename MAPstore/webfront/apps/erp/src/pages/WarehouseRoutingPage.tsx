@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button } from "@map/shared";
+import { Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi } from "../api";
 import { Card, PageHeader, Table, inputCls, useToast } from "../components/ui";

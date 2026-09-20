@@ -1,8 +1,8 @@
 """engine/env/simple.py：Environment SDK 的最小通用实现。"""
 import pytest
 
-from agent.engine.contracts import Environment, VirtualClock
-from agent.engine.env.simple import SimpleEnvironment
+from thor.engine.contracts import Environment, VirtualClock
+from thor.engine.env.simple import SimpleEnvironment
 
 
 def test_simple_environment_satisfies_the_protocol():

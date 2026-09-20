@@ -2,7 +2,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import User
+from thor.domain.models import User
 
 pytestmark = pytest.mark.asyncio
 

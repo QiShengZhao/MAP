@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.platform_services.yunexpress_client import (
     YunExpressClient,
     YunExpressResponseError,

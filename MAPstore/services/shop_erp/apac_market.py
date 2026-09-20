@@ -35,14 +35,14 @@ from MAPstore.backend.domain.e3_b2b import B2bPriceTier, B2bQuoteLine, B2bQuoteR
 from MAPstore.backend.domain.e4_apac import (PAYMENT_METHODS, TAX_REGIMES,
                                               ApacCarrierRoute,
                                               ApacSetupRequest)
-from app.infra import db as db_mod
-from app.infra.db_bindings import ERP
-from app.config import settings
-from app.security.mailer import MailNotConfigured, send_email
-from app.security.secret_box import SecretBoxError
+from thor_platform import db as db_mod
+from thor_platform.db_bindings import ERP
+from thor_platform.config import settings
+from thor.security.mailer import MailNotConfigured, send_email
+from thor.security.secret_box import SecretBoxError
 from MAPstore.services.shop_erp.order_client import ErpOrderClient
 from MAPstore.services.shop_erp.membership_b2b import require_active_contact
-from app.security.secret_box import require_secret_box
+from thor.security.secret_box import require_secret_box
 
 log = logging.getLogger("shop_erp.apac_market")
 

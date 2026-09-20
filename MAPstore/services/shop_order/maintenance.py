@@ -15,10 +15,10 @@ from MAPstore.backend.domain.commerce_order_models import (
     Order, ShopFunnelEvent, ShopSession,
 )
 from MAPstore.backend.domain.order_models import CheckoutSaga
-from app.infra.db import session_for
-from app.infra.db_bindings import ORDER
-from app.infra.service_client import catalog_client
-from app.infra.erp_marketing_client import erp_marketing_client
+from thor_platform.db import session_for
+from thor_platform.db_bindings import ORDER
+from thor.platform.infra.service_client import catalog_client
+from thor.platform.infra.erp_marketing_client import erp_marketing_client
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.services.shop_order.api import _restock_order, confirm_shop_order
 from MAPstore.services.shop_common import platform_tenant_id
@@ -368,7 +368,7 @@ async def publish_abandoned_checkouts(db, *, now: datetime | None = None,
 async def abandoned_checkout_loop() -> None:
     """Continuously turn stale unpaid checkouts into ERP Flow triggers."""
     import asyncio
-    from app.config import settings
+    from thor_platform.config import settings
 
     interval = max(30, settings.SHOP_ABANDONED_CHECKOUT_POLL_SECONDS)
     while True:

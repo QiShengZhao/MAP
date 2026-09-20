@@ -8,14 +8,14 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.governance.deletion_ledger import (
+from thor.intelligence.governance.deletion_ledger import (
     DeletionLayerReceipt,
     DeletionLedgerError,
     DeletionRequest,
     DeletionRequestLedger,
 )
-from app.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
-from app.infra.db_bindings import PLATFORM
+from thor.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
+from thor_platform.db_bindings import PLATFORM
 
 
 def _request(**overrides):
@@ -41,7 +41,7 @@ def _receipt(layer, request, *, state="completed", receipt_id=None):
 def test_0150_migration_upgrades_a_stamped_isolated_sqlite_database(tmp_path, monkeypatch):
     """0150 is independently executable; no current-model create_all shortcut."""
     db_path = tmp_path / "ledger-0150.db"
-    backend_root = Path(__file__).resolve().parents[1]
+    backend_root = Path(__file__).resolve().parents[2] / "thor"
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "alembic"))
     config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.as_posix()}")

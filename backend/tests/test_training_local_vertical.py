@@ -8,13 +8,13 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.model_registry.service import BenchmarkEvidence
-from agent.intelligence.training.local_vertical import (
+from thor.intelligence.model_registry.service import BenchmarkEvidence
+from thor.intelligence.training.local_vertical import (
     LocalTrainingArtifactOrchestrator, LocalTrainingVerticalError,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.domain.model_registry_models import Model, ModelArtifact, ModelVersion
-from app.domain.training_models import LocalLoRAAdapter, TrainingConfig, TrainingJob, TrainingRun
+from thor.domain.dataset_models import Dataset, DatasetVersion
+from thor.domain.model_registry_models import Model, ModelArtifact, ModelVersion
+from thor.domain.training_models import LocalLoRAAdapter, TrainingConfig, TrainingJob, TrainingRun
 
 
 PAYLOAD = b"local-training-artifact-v1"

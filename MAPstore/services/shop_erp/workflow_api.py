@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.runtime.auth import get_auth, require_admin
 
 router = APIRouter(prefix="/v1/erp/agent", tags=["erp-agent-workflow"])

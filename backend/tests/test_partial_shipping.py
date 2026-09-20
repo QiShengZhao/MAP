@@ -31,7 +31,7 @@ async def _drain_catalog_stock_outbox(db_mod) -> None:
     assertion against the Catalog projection must deliberately advance that
     consumer rather than rely on the former in-process cross-service write.
     """
-    from app.infra.db_bindings import ERP
+    from thor_platform.db_bindings import ERP
     from MAPstore.services.shop_erp.stock_sync import dispatch_pending_stock_sync
 
     async with db_mod.session_maker(ERP)() as erp_db:
@@ -68,7 +68,7 @@ async def _batch(client, headers, order_id: str) -> str:
 
 async def test_partial_shipment_deducts_only_what_shipped(client):
     """发 3 件里的 1 件：库存扣 1，行上记 1，订单变成 partially_shipped。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps1@x.com", "ps1")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -100,7 +100,7 @@ async def test_second_parcel_creates_a_new_shipment(client):
     覆写会让第一个包裹的运单号消失，买家再也查不到它的轨迹；平台侧也无从
     对账「这批货到底走了几个包裹」。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps2@x.com", "ps2")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -144,7 +144,7 @@ async def test_second_parcel_creates_a_new_shipment(client):
 
 async def test_over_shipping_is_refused_before_anything_is_written(client):
     """超发被挡下，且不留下任何痕迹——库存、行级量、运单都不该变。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps3@x.com", "ps3")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -182,7 +182,7 @@ async def test_legacy_tracking_shape_still_ships_the_whole_order(client):
     ERP 前端与既有集成都在发这个形状。改成必填对象会当场打断发货，而发货是
     不能停的动作。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps4@x.com", "ps4")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -213,7 +213,7 @@ async def test_fully_shipped_order_leaves_the_pending_list(client):
     这是防重复扣库存的**外层**闸门：全发完还能建批次的话，重复点一次「发货」
     就会把库存扣两遍。内层还有 _shipping_plan 的空计划兜底。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps5@x.com", "ps5")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -239,7 +239,7 @@ async def test_fully_shipped_order_leaves_the_pending_list(client):
 
 async def test_partially_shipped_order_stays_in_the_pending_list(client):
     """只发了一部分的订单必须还能建批次，否则剩下的货永远发不出去。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps6@x.com", "ps6")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -312,7 +312,7 @@ def test_shipping_plan_sums_duplicate_lines_before_checking():
 
 async def test_batch_lines_drive_shipping_without_restating_them(client):
     """批次登记了行级拣配，发货请求不带 items 也只发那几件。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps7@x.com", "ps7")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -344,7 +344,7 @@ async def test_batch_lines_drive_shipping_without_restating_them(client):
 
 async def test_request_body_overrides_the_picking_slip(client):
     """请求体优先于批次登记的意图：实际装箱可能因缺货/拆箱临时变化。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps8@x.com", "ps8")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -376,7 +376,7 @@ async def test_one_shipment_per_order_even_with_many_picked_lines(client):
 
     逐条循环会给同一订单发出多条运单——买家收到一个包裹却看到三个运单号。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps9@x.com", "ps9")
     tid = reg["tenant_id"]
     p1 = await _make_product(client, db_mod, tid, stock=10)
@@ -410,7 +410,7 @@ async def test_one_shipment_per_order_even_with_many_picked_lines(client):
 
 async def test_disjoint_lines_may_live_in_two_batches(client):
     """同一订单的不同行分到两个批次是合法拆单，不该被防重闸拒绝。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps10@x.com", "ps10")
     tid = reg["tenant_id"]
     p1 = await _make_product(client, db_mod, tid, stock=10)
@@ -435,7 +435,7 @@ async def test_disjoint_lines_may_live_in_two_batches(client):
 
 async def test_overlapping_lines_are_still_refused(client):
     """行重叠仍拒：同一件货被两张拣货单认领，仓库会拣两遍。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "ps11@x.com", "ps11")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)

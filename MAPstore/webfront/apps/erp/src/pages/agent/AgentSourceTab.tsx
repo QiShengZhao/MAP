@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button, useAuth } from "@shop/shared";
 import { Card } from "../../components/ui";
 import type { SourceSnapshot, SupplierOffer } from "../../api";
 import { agentApi } from "../../agentApi";

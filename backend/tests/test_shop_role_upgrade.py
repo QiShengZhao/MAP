@@ -9,8 +9,8 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "backend/deploy/upgrade-shop-db-runtime-role.sql"
-BOOTSTRAP = ROOT / "backend/deploy/bootstrap-shop-db-admin.sql"
+SCRIPT = ROOT / "thor/deploy/upgrade-shop-db-runtime-role.sql"
+BOOTSTRAP = ROOT / "thor/deploy/bootstrap-shop-db-admin.sql"
 ENV_EXAMPLE = ROOT / ".env.example"
 
 

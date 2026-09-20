@@ -3,17 +3,17 @@ from datetime import datetime
 
 import pytest
 
-from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from thor.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.registry import ToolRegistry
-from agent.engine.rsi.apply import apply_threshold_proposal
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.registry import ToolRegistry
+from thor.engine.rsi.apply import apply_threshold_proposal
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.pacing import PacingContext, PacingPolicy
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.pacing import PacingContext, PacingPolicy
 
 
 def _pacing() -> PacingContext:

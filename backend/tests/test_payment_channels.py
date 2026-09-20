@@ -14,9 +14,9 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.erp_models import ErpAuditEvent
-from app.domain.models import User
+from thor.domain.models import User
 from MAPstore.backend.domain.commerce_order_models import PaymentChannel
 
 pytestmark = pytest.mark.asyncio
@@ -72,7 +72,7 @@ async def test_create_encrypts_and_never_echoes_plaintext(
         PaymentChannel.provider == "adyen"))
     assert row.secret_ciphertext.startswith("v1:")
     assert SECRET not in row.secret_ciphertext
-    from app.security.secret_box import require_secret_box
+    from thor.security.secret_box import require_secret_box
     assert require_secret_box().decrypt(row.secret_ciphertext) == SECRET
 
     # 列表同样只有掩码：明文、密文都不出 API

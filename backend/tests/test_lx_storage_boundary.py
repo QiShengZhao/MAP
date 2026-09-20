@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.domain.optimization_models import OptimizationCandidateRecord
+from thor.domain.optimization_models import OptimizationCandidateRecord
 
 
 async def test_protected_target_is_rejected_before_insert(db_session):

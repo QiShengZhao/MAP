@@ -41,12 +41,12 @@ class _Policy:
 
 
 def _legacy_view(policy):
-    from agent.runtime.tools import ToolRegistry
+    from thor.runtime.tools import ToolRegistry
     return ToolRegistry.for_tenant(policy)
 
 
 def _unified_view(policy):
-    from agent.execution.tool_registry_bridge import UnifiedRegistryRuntimeView
+    from thor.execution.tool_registry_bridge import UnifiedRegistryRuntimeView
     return UnifiedRegistryRuntimeView(policy)
 
 
@@ -54,9 +54,9 @@ def _unified_view(policy):
 
 def test_every_platform_tool_handler_is_the_same_function_object():
     """全平台名单逐一比对：统一注册表执行体 is 旧表 handler 本体。"""
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
-    from app.packs import assembly
-    from app.packs.platform.tools import LEGACY_NAME_MAP
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.packs import assembly
+    from thor.packs.platform.tools import LEGACY_NAME_MAP
 
     registry = assembly.build_production_registry()
     legacy_names = set(LegacyRegistry._tools)  # noqa: SLF001
@@ -98,7 +98,7 @@ def test_schemas_identical_between_tables(policy_kwargs, only):
     {"allowed_tools": ["run_command"], "approval_required_tools": ["run_command"]},
 ])
 def test_requires_approval_identical_between_tables(policy_kwargs):
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
 
     policy = _Policy(**policy_kwargs)
     legacy_view = _legacy_view(policy)
@@ -123,7 +123,7 @@ async def test_dispatch_reaches_same_function_and_wraps_errors_identically(
     """
     import json
 
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
 
     calls: list[tuple] = []
 
@@ -168,22 +168,22 @@ async def test_dispatch_reaches_same_function_and_wraps_errors_identically(
 
 # ---------------------------------------------------------- 双态入口本身
 
-def test_resolver_default_is_legacy_and_flag_switches(monkeypatch):
+async def test_resolver_default_is_legacy_and_flag_switches(monkeypatch):
     """``resolve_tool_registry``：默认（未设/假值）= 旧表视图——生产零行为
     变化的根据；显式真值 = 统一视图。这是「接线完成但不切换」的钉子。"""
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
-    from agent.execution import tool_registry_bridge as bridge
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.execution import tool_registry_bridge as bridge
 
     policy = _Policy()
 
     monkeypatch.delenv("MAP_TOOL_REGISTRY_UNIFIED", raising=False)
-    assert isinstance(bridge.resolve_tool_registry(policy), LegacyRegistry)
+    assert isinstance(await bridge.resolve_tool_registry(policy), LegacyRegistry)
 
     monkeypatch.setenv("MAP_TOOL_REGISTRY_UNIFIED", "0")
-    assert isinstance(bridge.resolve_tool_registry(policy), LegacyRegistry)
+    assert isinstance(await bridge.resolve_tool_registry(policy), LegacyRegistry)
 
     monkeypatch.setenv("MAP_TOOL_REGISTRY_UNIFIED", "1")
-    assert isinstance(bridge.resolve_tool_registry(policy),
+    assert isinstance(await bridge.resolve_tool_registry(policy),
                       bridge.UnifiedRegistryRuntimeView)
 
 
@@ -194,7 +194,7 @@ def test_erp_side_has_no_runtime_table_to_compare_but_roster_is_complete():
     诚实声明比对边界，同时核对名单完备：统一注册表 ERP pack 16 工具全部
     绑定执行体，且旧目录 15 工具逐一有统一契约（委托一致性由
     test_unified_tool_registry.py 的行为对比测试覆盖）。"""
-    from MAPstore.packs.commerce import erp_handlers, erp_tools
+    from thor.packs.commerce import erp_handlers, erp_tools
 
     bound = erp_handlers.build_erp_handlers()
     assert set(bound) == (set(erp_tools.LEGACY_NAME_MAP.values())

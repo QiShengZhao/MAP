@@ -12,9 +12,9 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain import version_models  # noqa: F401  激活 before_flush 监听器
-from app.domain.models import AgentDef, Base, Skill, WorkflowDef
-from app.domain.version_models import (AgentVersion, PlaybookVersion,
+from thor.domain import version_models  # noqa: F401  激活 before_flush 监听器
+from thor.domain.models import AgentDef, Base, Skill, WorkflowDef
+from thor.domain.version_models import (AgentVersion, PlaybookVersion,
                                        SkillVersion, WorkflowVersion,
                                        write_playbook_version)
 
@@ -243,6 +243,73 @@ async def test_playbook_new_version_is_a_separate_row(session):
         PlaybookVersion.version))).scalars().all()
     assert [r.version for r in rows] == [1, 2]
     assert [r.content_snapshot["a"] for r in rows] == [1, 2]
+
+
+# ---------- 审计元数据（session.info → 版本行 created_by / change_reason） ----------
+
+async def test_version_metadata_flows_from_session_info_to_row(session):
+    """路由层在 commit 前设 ``session.info["version_created_by"/
+    "version_change_reason"]``；before_flush 钩子读它填进版本行。不设则两列
+    为空——这是 Agent/Workflow/Skill 版本表审计元数据的真正写入路径，
+    路由（routes_agent/routes_workflow/routes_skill/platform disable/enable）
+    依赖的就是这条机制。"""
+    a = await _mk_agent(session)
+    session.info["version_created_by"] = "user-123"
+    session.info["version_change_reason"] = "tighten refund policy"
+    a.instructions = "v2 with metadata"
+    await session.commit()
+
+    rows = (await session.execute(select(AgentVersion).where(
+        AgentVersion.entity_id == a.id))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].created_by == "user-123"
+    assert rows[0].change_reason == "tighten refund policy"
+
+
+async def test_version_metadata_absent_when_session_info_unset(session):
+    """不设 session.info 时两列保持空串，版本行仍正常写入（快照不丢）。"""
+    a = await _mk_agent(session)
+    a.instructions = "v2 no metadata"
+    await session.commit()
+
+    rows = (await session.execute(select(AgentVersion).where(
+        AgentVersion.entity_id == a.id))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].created_by == ""
+    assert rows[0].change_reason == ""
+
+
+# ---------- register_pack 保留 Playbook ----------
+
+def test_register_pack_retains_playbooks_for_authority_seeding():
+    """register_pack 此前只保留 tools/signals、丢弃 Playbook；保留后
+    playbooks() 取出可被 seed_playbooks 脚本持久化到 playbooks 版本表。
+
+    用轻量 namespace 绕开 DomainPack.__post_init__ 的跨引用校验（signal/tool
+    必须先声明）——那条契约不是本测试对象；本测试只验「注册阶段是否保留
+    Playbook」。Playbook 本身走 ``playbook_from_dict`` 真实构造（域名命名空间
+    校验仍生效）。
+    """
+    from types import SimpleNamespace
+
+    from thor.engine.playbook import playbook_from_dict
+    from thor.engine.registry import ToolRegistry
+
+    pb = playbook_from_dict({
+        "id": "test-domain.reprice", "version": 1, "domain": "test-domain",
+        "trigger": {"signal": "conv_rate", "condition": "conv_rate < 0.5"},
+        "activation_lag": "1d", "observation_window": "7d",
+        "attribution": "holdout",
+        "candidate_actions": [
+            {"tool": "test_tool", "version": 1, "param_space": {}}],
+        "expected_effect": {"signal": "conv_rate", "direction": "up",
+                            "min_delta": 0.01},
+    })
+    # register_pack 是鸭子类型：迭代 .signals/.tools/.playbooks。
+    pack = SimpleNamespace(signals=(), tools=(), playbooks=(pb,))
+    reg = ToolRegistry()
+    reg.register_pack(pack)
+    assert reg.playbooks() == (pb,)
 
 
 # ---------- 存量数据回填 v1（幂等） ----------

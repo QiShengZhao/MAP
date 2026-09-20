@@ -2,8 +2,8 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from app.domain.models import Run, RunStatus
-from agent.execution.runner import Runner
+from thor.domain.models import Run, RunStatus
+from thor.execution.runner import Runner
 
 
 async def test_resume_uses_cached_tool_result_without_reexecute(db_session):

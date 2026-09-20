@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth } from "../commerceAuth";
 import { supportDeskApi, type DeskMessage, type DeskScope, type DeskTicket } from "../supportDeskApi";
 import { useToast } from "../components/ui";

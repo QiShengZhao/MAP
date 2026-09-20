@@ -2,8 +2,8 @@ import asyncio
 
 import httpx
 
-from app.config import settings
-from app.infra.service_client import PlatformClient
+from thor_platform.config import settings
+from thor.platform.infra.service_client import PlatformClient
 from MAPstore.services import shop_common
 
 
@@ -31,8 +31,8 @@ async def test_platform_read_rpc_retries_one_transient_failure(monkeypatch):
         return None
 
     monkeypatch.setattr(settings, "PLATFORM_SERVICE_URL", "http://platform")
-    monkeypatch.setattr("app.infra.service_client.httpx.AsyncClient", FakeClient)
-    monkeypatch.setattr("app.infra.service_client.asyncio.sleep", no_wait)
+    monkeypatch.setattr("thor.platform.infra.service_client.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("thor.platform.infra.service_client.asyncio.sleep", no_wait)
     assert await PlatformClient().platform_tenant_id(None) == "platform-1"
     assert attempts == 2
 
@@ -56,7 +56,7 @@ async def test_write_rpc_is_not_retried_by_transport(monkeypatch):
             raise httpx.ReadTimeout("write response unknown")
 
     monkeypatch.setattr(settings, "PLATFORM_SERVICE_URL", "http://platform")
-    monkeypatch.setattr("app.infra.service_client.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("thor.platform.infra.service_client.httpx.AsyncClient", FakeClient)
     try:
         await PlatformClient().record_usage({"quantity": 1})
     except Exception:

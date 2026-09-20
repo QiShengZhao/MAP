@@ -8,7 +8,7 @@ import asyncio
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import User
+from thor.domain.models import User
 from MAPstore.backend.domain.support_models import SupportMessage, SupportTicket
 from MAPstore.services.shop_support import support_flow as flow
 
@@ -118,7 +118,7 @@ async def test_tenant_admin_can_work_other_buyers_tickets(client, db_session):
     cred, admin = await _register(client, "shop-admin@x.com", "shop-admin")
     admin_user = await db_session.scalar(select(User).where(
         User.email == cred["email"]))
-    from app.domain.models import TenantMember
+    from thor.domain.models import TenantMember
     membership = await db_session.scalar(select(TenantMember).where(
         TenantMember.user_id == admin_user.id))
     ticket = SupportTicket(

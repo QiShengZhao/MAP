@@ -3,12 +3,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AgentBindingContract,
     CapabilityContract,
     ConnectorContract,
 )
-from agent.control_plane.runtime import (
+from thor.control_plane.runtime import (
     AuthorizationRuntimeError,
     BindingContext,
     CircuitOpenError,

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent
 from MAPstore.services.shop_order.commerce_signal import (
     CommerceSignalError,

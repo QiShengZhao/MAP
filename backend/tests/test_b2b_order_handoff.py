@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect, select
 
-from app.infra.db_base import Base
+from thor_platform.db_base import Base
 from MAPstore.backend.domain.e2_customers import CustomerProfile
 from MAPstore.backend.domain.e2_customers import SubscriptionBillingReceipt
 from MAPstore.backend.domain.e3_b2b import B2bQuoteRequest

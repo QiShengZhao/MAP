@@ -13,9 +13,9 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from MAPstore.services.shop_catalog.seo import router
-from app.domain.models import PLATFORM_TENANT_SLUG, Base, Tenant
+from thor.domain.models import PLATFORM_TENANT_SLUG, Base, Tenant
 from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopCategory
-from app.infra.ai_crawler import AI_CRAWLER_UAS, detect_ai_crawler
+from thor.platform.infra.ai_crawler import AI_CRAWLER_UAS, detect_ai_crawler
 
 ROBOTS = Path(__file__).parent.parent / "app" / "static" / "robots.txt"
 AI_BOTS = ["GPTBot", "OAI-SearchBot", "ClaudeBot", "PerplexityBot",
@@ -43,7 +43,7 @@ def _seo_engine():
 @pytest.fixture()
 def seo_client(_seo_engine, monkeypatch):
     """独立 mini app（不触发 backend lifespan）+ 独立内存库（收尾 dispose）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     engine = _seo_engine
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -420,7 +420,7 @@ def test_html_size_under_100kb(seo_client):
 
 def test_product_cache_hits(seo_client):
     """商品数据服务端缓存：命中后不再查库（simple_cache 生效）。"""
-    from app.infra import simple_cache
+    from thor_platform import simple_cache
     import asyncio
 
     # 第一次请求写入缓存

@@ -9,7 +9,7 @@ import uuid
 import pytest
 from sqlalchemy import create_engine, inspect, text
 
-from app.infra.catalog_search_schema import apply_upgrade, apply_downgrade, search_schema_issues
+from thor.platform.infra.catalog_search_schema import apply_upgrade, apply_downgrade, search_schema_issues
 
 
 def test_search_schema_sqlite_is_unchanged():

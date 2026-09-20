@@ -9,7 +9,7 @@ __pycache__
 .env
 .env.*
 backend/tests
-webfront/node_modules
+thor/webfront/node_modules
 MAPstore/webfront/node_modules
 MAPstore/webfront/apps/*/node_modules
 client/desktop/node_modules

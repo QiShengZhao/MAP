@@ -6,12 +6,12 @@ gated 审批（幅度超线才要人审）、facts 注入的守卫（成本价�
 """
 import pytest
 
-from agent.engine.registry import ToolRegistry
-from agent.engine.eval.runner import run_suite
-from MAPstore.packs.commerce import pricing as pr
-from MAPstore.packs.commerce.pricing_pilot import (ScriptedPricingCaller,
+from thor.engine.registry import ToolRegistry
+from thor.engine.eval.runner import run_suite
+from thor.packs.commerce import pricing as pr
+from thor.packs.commerce.pricing_pilot import (ScriptedPricingCaller,
                                               run_pricing_pilot)
-from MAPstore.packs.commerce.pricing_sim import PricingSim, build_pricing_handlers
+from thor.packs.commerce.pricing_sim import PricingSim, build_pricing_handlers
 
 
 def _sim(scenario: str = "margin_squeeze", seed: int = 7) -> PricingSim:

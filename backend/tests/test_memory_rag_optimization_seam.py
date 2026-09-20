@@ -8,19 +8,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
-from agent.engine.eval import scoring
-from agent.engine.eval.held_out import is_held_out
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.harness.context import ContextMaterial, MemoryItem
-from agent.engine.rsi.context_optimizer import ContextReplay
-from agent.engine.rsi.memory_rag_optimization_seam import (
+from thor.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+from thor.engine.eval import scoring
+from thor.engine.eval.held_out import is_held_out
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.harness.context import ContextMaterial, MemoryItem
+from thor.engine.rsi.context_optimizer import ContextReplay
+from thor.engine.rsi.memory_rag_optimization_seam import (
     ContextReplayEvidence, EvidenceVerificationReceipt, HumanReviewReceipt,
     MemoryRAGGateReceipt, MemoryRAGOptimizationError, MemoryRAGOptimizationRequest,
     MemoryRAGOptimizationService, RetrievalEvidenceReceipt, RetrievalPolicy,
     RetrievalReplayLabel,
 )
-from agent.execution.runner import Runner
+from thor.execution.runner import Runner
 
 
 NOW = datetime(2026, 8, 24, 12, tzinfo=timezone.utc)

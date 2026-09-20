@@ -8,25 +8,68 @@ COPY MAPstore/services/product_edit_version.py /srv/backend/MAPstore/services/pr
 COPY MAPstore/services/${SERVICE}/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
-# Explicit shared runtime allow-list. Never copy backend/app or MAPstore/services
-# as a directory: that would embed platform and sibling implementations.
-COPY backend/app/__init__.py backend/app/config.py backend/app/
-COPY backend/app/infra/__init__.py backend/app/infra/db_base.py backend/app/infra/db.py backend/app/infra/db_bindings.py backend/app/infra/owned_schema.py backend/app/infra/
-COPY backend/app/infra/redis_client.py backend/app/infra/service_client.py backend/app/infra/simple_cache.py backend/app/infra/trace.py backend/app/infra/
-COPY backend/app/infra/readiness.py backend/app/infra/readiness.py
-COPY backend/app/infra/nacos_registry.py backend/app/infra/object_storage.py backend/app/infra/ai_crawler.py backend/app/infra/social_crawler.py backend/app/infra/
-COPY backend/app/infra/lx_storage_guard.py /srv/backend/app/infra/lx_storage_guard.py
-COPY backend/app/infra/erp_customer_client.py backend/app/infra/erp_inventory_client.py backend/app/infra/erp_marketing_client.py backend/app/infra/erp_storefront_client.py backend/app/infra/waffo.py backend/app/infra/
-COPY backend/app/infra/metric_repo.py backend/app/infra/metric_repo.py
-COPY backend/app/security/__init__.py backend/app/security/access_denial.py backend/app/security/hardening.py backend/app/security/jwt_keys.py backend/app/security/mailer.py backend/app/security/secret_box.py backend/app/security/
-COPY backend/app/observability/__init__.py backend/app/observability/tracing.py backend/app/observability/
-COPY backend/app/eventbus/__init__.py backend/app/eventbus/bus.py backend/app/eventbus/avro_serde.py backend/app/eventbus/kafka_client.py backend/app/eventbus/schemas.py backend/app/eventbus/
-COPY backend/app/analytics/__init__.py backend/app/analytics/data_api.py backend/app/analytics/service.py backend/app/analytics/
-COPY backend/app/analytics/metrics backend/app/analytics/metrics
-COPY backend/analytics/__init__.py backend/analytics/doris_client.py backend/analytics/
-COPY backend/app/runtime/__init__.py backend/app/runtime/budget.py backend/app/runtime/guardrails.py backend/app/runtime/model_router.py backend/app/runtime/model_provider.py backend/app/runtime/model_stats.py backend/app/runtime/
-COPY backend/app/domain /srv/backend/app/domain
-COPY backend/app/platform_services /srv/backend/app/platform_services
+# Explicit shared runtime allow-list. Never copy thor/ or thor_platform/ as a
+# whole directory: that would embed platform and sibling implementations.
+# The thor/__init__.py stub is intentionally empty so importing
+# thor.platform.infra.* does not pull in the agent runtime.
+
+# --- thor_platform package (config, db, redis, nacos, observability) ---
+COPY thor_platform/__init__.py thor_platform/config.py thor_platform/nacos_client.py /srv/thor_platform/
+COPY thor_platform/db.py thor_platform/db_base.py thor_platform/db_bindings.py /srv/thor_platform/
+COPY thor_platform/redis_client.py thor_platform/simple_cache.py /srv/thor_platform/
+COPY thor_platform/nacos_registry.py thor_platform/object_storage.py /srv/thor_platform/
+COPY thor_platform/observability/__init__.py thor_platform/observability/tracing.py /srv/thor_platform/observability/
+
+# --- thor stub __init__.py (avoids pulling agent runtime) ---
+RUN mkdir -p /srv/thor/platform/infra /srv/thor/platform/platform_services \
+    /srv/thor/security /srv/thor/data/analytics/metrics /srv/thor/data/eventbus \
+    /srv/thor/governance /srv/thor/analytics /srv/thor/llm_runtime /srv/thor/domain
+RUN touch /srv/thor/__init__.py
+
+# --- thor/platform/infra (service clients, crawlers, schema guards) ---
+COPY thor/platform/__init__.py /srv/thor/platform/__init__.py
+COPY thor/platform/infra/__init__.py thor/platform/infra/owned_schema.py /srv/thor/platform/infra/
+COPY thor/platform/infra/service_client.py thor/platform/infra/trace.py /srv/thor/platform/infra/
+COPY thor/platform/infra/ai_crawler.py thor/platform/infra/social_crawler.py /srv/thor/platform/infra/
+COPY thor/platform/infra/erp_customer_client.py thor/platform/infra/erp_inventory_client.py /srv/thor/platform/infra/
+COPY thor/platform/infra/erp_marketing_client.py thor/platform/infra/erp_storefront_client.py /srv/thor/platform/infra/
+COPY thor/platform/infra/erp_events_client.py thor/platform/infra/waffo.py /srv/thor/platform/infra/
+
+# --- thor/platform/platform_services (ratelimit) ---
+COPY thor/platform/platform_services/__init__.py thor/platform/platform_services/ratelimit.py /srv/thor/platform/platform_services/
+
+# --- thor/security (hardening, jwt, mailer, secret_box, access_denial) ---
+COPY thor/security/__init__.py thor/security/access_denial.py /srv/thor/security/
+COPY thor/security/hardening.py thor/security/jwt_keys.py /srv/thor/security/
+COPY thor/security/mailer.py thor/security/secret_box.py /srv/thor/security/
+
+# --- thor/data/analytics (query service + metric registry) ---
+COPY thor/data/__init__.py /srv/thor/data/__init__.py
+COPY thor/data/analytics/__init__.py thor/data/analytics/data_api.py /srv/thor/data/analytics/
+COPY thor/data/analytics/service.py /srv/thor/data/analytics/service.py
+COPY thor/data/analytics/metrics/__init__.py thor/data/analytics/metrics/registry.py /srv/thor/data/analytics/metrics/
+
+# --- thor/data/eventbus (kafka bus, avro, schemas) ---
+COPY thor/data/eventbus/__init__.py thor/data/eventbus/bus.py /srv/thor/data/eventbus/
+COPY thor/data/eventbus/avro_serde.py thor/data/eventbus/kafka_client.py /srv/thor/data/eventbus/
+COPY thor/data/eventbus/schemas.py /srv/thor/data/eventbus/schemas.py
+
+# --- thor/governance (readiness, storage guard, metric repo) ---
+COPY thor/governance/__init__.py thor/governance/readiness.py /srv/thor/governance/
+COPY thor/governance/lx_storage_guard.py thor/governance/metric_repo.py /srv/thor/governance/
+
+# --- thor/analytics (doris client) ---
+COPY thor/analytics/__init__.py thor/analytics/doris_client.py /srv/thor/analytics/
+
+# --- thor/llm_runtime (budget, model_router — function-level imports in Shop) ---
+COPY thor/llm_runtime/__init__.py thor/llm_runtime/budget.py /srv/thor/llm_runtime/
+COPY thor/llm_runtime/guardrails.py thor/llm_runtime/model_provider.py /srv/thor/llm_runtime/
+COPY thor/llm_runtime/model_stats.py thor/llm_runtime/model_router.py /srv/thor/llm_runtime/
+
+# --- thor/domain (shared ORM models) ---
+COPY thor/domain/__init__.py thor/domain/models.py /srv/thor/domain/
+COPY thor/domain/metric_models.py thor/domain/optimization_models.py /srv/thor/domain/
+
 RUN pip install --no-cache-dir python-multipart==0.0.12
 
 COPY MAPstore/__init__.py MAPstore/__init__.py
@@ -51,7 +94,7 @@ EXPOSE 8000
 
 FROM shop_runtime AS shop_catalog
 # Marketplace runtime checks its narrow public Catalog RLS scope.
-COPY backend/app/infra/public_catalog.py /srv/backend/app/infra/public_catalog.py
+COPY thor/platform/infra/public_catalog.py /srv/thor/platform/infra/public_catalog.py
 # Product market-price display uses the pure tax calculator with Order's DTO.
 COPY MAPstore/backend/platform_services/shop_tax.py /srv/backend/MAPstore/backend/platform_services/shop_tax.py
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
@@ -76,15 +119,14 @@ COPY MAPstore/services/shop_order MAPstore/services/shop_order
 # Dedicated, owner-scoped release runner.  It is deliberately shipped in the
 # Order image rather than the platform image so a Compose/K8s commerce schema
 # release cannot fall back to `scripts/init_db.py` or the Agent migration head.
-COPY backend/scripts/commerce_schema_release.py /srv/backend/scripts/commerce_schema_release.py
+COPY thor/scripts/commerce_schema_release.py /srv/backend/scripts/commerce_schema_release.py
 CMD ["uvicorn", "MAPstore.services.shop_order.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_support
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/support_models.py /srv/backend/MAPstore/backend/domain/
 COPY MAPstore/services/shop_support MAPstore/services/shop_support
-COPY backend/app/infra/support_schema.py backend/app/infra/support_schema.py
-COPY backend/scripts/support_schema_release.py backend/scripts/support_schema_release.py
+COPY thor/scripts/support_schema_release.py /srv/backend/scripts/support_schema_release.py
 CMD ["uvicorn", "MAPstore.services.shop_support.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_erp_source

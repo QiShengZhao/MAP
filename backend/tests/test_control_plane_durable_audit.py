@@ -4,18 +4,18 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AgentBindingContract,
     ApplicationManifest,
     CapabilityContract,
     ConnectorContract,
     DataSourceContract,
 )
-from agent.control_plane.registry import (
+from thor.control_plane.registry import (
     ControlPlaneRegistry,
     RegistryValidationError,
 )
-from app.domain.agent_control_models import ControlPlaneAuditEvent
+from thor.domain.agent_control_models import ControlPlaneAuditEvent
 
 
 def _manifest(*, connector_secret: str | None = "vault://tenant-1/orders"):
@@ -67,7 +67,7 @@ async def test_lifecycle_audit_is_durable_scoped_and_secret_free(db_session, db_
     # Read through a fresh session: process-local ``audit_events`` is not the
     # authority and is intentionally empty on this new registry instance.
     from sqlalchemy.ext.asyncio import async_sessionmaker
-    from app.infra.db_bindings import AGENT_CONTROL
+    from thor_platform.db_bindings import AGENT_CONTROL
     factory = async_sessionmaker(db_engines[AGENT_CONTROL], expire_on_commit=False)
     async with factory() as fresh_session:
         fresh = ControlPlaneRegistry(fresh_session)

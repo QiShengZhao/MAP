@@ -1,8 +1,8 @@
 """engine/loop/replay.py：离线回放对比（零生产风险验证）。"""
 import pytest
 
-from agent.engine.loop.react import ModelTurn, ToolCallRequest
-from agent.engine.loop.replay import InertToolExecutor, replay_run
+from thor.engine.loop.react import ModelTurn, ToolCallRequest
+from thor.engine.loop.replay import InertToolExecutor, replay_run
 
 pytestmark = pytest.mark.asyncio
 

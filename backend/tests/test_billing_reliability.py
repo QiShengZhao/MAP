@@ -1,9 +1,6 @@
 from datetime import datetime
 
-from app.platform_services.billing_reporter import (
-    billable_quantity,
-    usage_batch_key,
-)
+from thor.platform_services.billing_reporter import billable_quantity, usage_batch_key
 
 
 def test_billable_quantity_rounds_up_without_losing_usage():

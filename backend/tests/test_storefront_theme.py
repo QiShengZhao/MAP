@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from app.domain.models import SellerShop
+from thor.domain.models import SellerShop
 from MAPstore.services.shop_catalog.storefront import (
     landing_page, normalize_modules, select_variant, theme_tokens,
     upsert_page_variant,
@@ -144,7 +144,7 @@ async def test_preview_shop_binding_uses_platform_tenant(client, db_session, mon
 
 
 async def test_storefront_preview_frame_is_html_and_never_cacheable(client, monkeypatch, tmp_path):
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.services.shop_catalog import seo, storefront_api
 
     shell = tmp_path / "index.html"

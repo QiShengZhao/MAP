@@ -2,7 +2,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
 from MAPstore.backend.domain.order_models import CheckoutSaga

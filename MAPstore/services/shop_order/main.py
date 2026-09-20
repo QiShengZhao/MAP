@@ -12,11 +12,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.config import settings
-from app.infra.db_bindings import ORDER
-from app.infra.readiness import check_readiness
-from app.observability.tracing import setup_tracing
-from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from thor_platform.config import settings
+from thor_platform.db_bindings import ORDER
+from thor.governance.readiness import check_readiness
+from thor_platform.observability.tracing import setup_tracing
+from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_order import api as order_api
 from MAPstore.services.shop_order import mcp_server as shop_mcp
 from MAPstore.services.shop_order.erp_stock_outbox import stock_outbox_loop
@@ -33,7 +33,7 @@ async def lifespan(app: FastAPI):
     await startup_self_check()
     setup_tracing("shop-order")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from app.infra.nacos_registry import deregister_app, register_app
+    from thor_platform.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-order", port=8011)
     worker = asyncio.create_task(stock_outbox_loop())
     domain_worker = asyncio.create_task(domain_event_loop())

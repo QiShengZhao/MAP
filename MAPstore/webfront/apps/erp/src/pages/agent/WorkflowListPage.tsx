@@ -10,7 +10,7 @@ import {
   useAuth,
   type WorkflowDef,
   type WorkflowRun,
-} from "@map/shared";
+} from "@shop/shared";
 import { agentApi } from "../../agentApi";
 
 const RUN_BADGE: Record<string, string> = {

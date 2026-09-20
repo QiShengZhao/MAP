@@ -5,24 +5,19 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import func, select
 
-from agent.intelligence.continuous.eval import (
+from thor.intelligence.continuous.eval import (
     BaselineDecision,
     ContinuousEvalService,
     EvaluationOutput,
     EvalRun,
     TriggerEvent,
 )
-from agent.intelligence.continuous.eval_registry import (
+from thor.intelligence.continuous.eval_registry import (
     ContinuousEvalRegistryAdapter,
     ContinuousEvalRegistryError,
 )
-from app.domain.eval_models import (
-    EvalRegistryCase,
-    EvalRegistryEvaluator,
-    EvalRegistryResult,
-    EvalRegistryRun,
-)
-from app.infra import eval_registry_repo as repo
+from thor.domain.eval_models import EvalRegistryCase, EvalRegistryEvaluator, EvalRegistryResult, EvalRegistryRun
+from thor.governance import eval_registry_repo as repo
 
 
 pytestmark = pytest.mark.asyncio

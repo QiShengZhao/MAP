@@ -8,21 +8,21 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.continuous.eval import (
+from thor.intelligence.continuous.eval import (
     BaselineDecision,
     ContinuousEvalReport,
     ContinuousEvalService,
     EvalResult,
     EvalRun,
 )
-from agent.intelligence.continuous.eval_trigger import (
+from thor.intelligence.continuous.eval_trigger import (
     ContinuousEvalTriggerConsumer,
     EvalTriggerError,
 )
-from agent.intelligence.continuous.eval_registry import ContinuousEvalRegistryAdapter
-from app.domain.eval_models import EvalRegistryCase, EvalRegistryResult, EvalRegistryRun
-from app.infra import eval_registry_repo as registry_repo
-from app.infra.db_bindings import PLATFORM
+from thor.intelligence.continuous.eval_registry import ContinuousEvalRegistryAdapter
+from thor.domain.eval_models import EvalRegistryCase, EvalRegistryResult, EvalRegistryRun
+from thor.governance import eval_registry_repo as registry_repo
+from thor_platform.db_bindings import PLATFORM
 
 
 BASE = "2026-08-24T12:00:00+00:00"

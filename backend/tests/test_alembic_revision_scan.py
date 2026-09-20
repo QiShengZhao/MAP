@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/check_alembic_revisions.py'
+SCRIPT = Path(__file__).resolve().parents[2] / 'thor/scripts/check_alembic_revisions.py'
 spec = importlib.util.spec_from_file_location('revision_gate', SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)

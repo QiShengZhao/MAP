@@ -6,7 +6,7 @@ import {
   Spinner,
   useAuth,
   type Role,
-} from "@map/shared";
+} from "@shop/shared";
 
 const ROLES: Role[] = ["owner", "admin", "member"];
 

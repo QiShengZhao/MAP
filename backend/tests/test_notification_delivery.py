@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.e1_notifications import NotificationMessage
 from MAPstore.services.shop_erp import apac_market as apac
 

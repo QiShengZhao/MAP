@@ -7,7 +7,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import CreateTable
 from scripts.product_types_schema_release import COLUMNS, NEW_TABLES, Base, migrate, targets
-from app.infra.owned_schema import apply_owner_scoped_rls
+from thor.platform.infra.owned_schema import apply_owner_scoped_rls
 
 
 def test_release_rejects_platform_connections(monkeypatch):

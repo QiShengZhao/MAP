@@ -6,7 +6,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect, text
 
-from app.domain.models import SellerShop, Tenant, TenantMember
+from thor.domain.models import SellerShop, Tenant, TenantMember
 from test_support_desk import account
 
 

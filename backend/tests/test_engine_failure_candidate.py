@@ -14,18 +14,18 @@ from datetime import datetime
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.eval.change_gate import ChangeType
-from agent.engine.failure import adapters
-from agent.engine.failure.candidate import (
+from thor.engine.contracts import ContractError
+from thor.engine.eval.change_gate import ChangeType
+from thor.engine.failure import adapters
+from thor.engine.failure.candidate import (
     ChangeDimensionSuggestion,
     FailureCandidateSuggestion,
     suggest_from_cluster,
     why_no_suggestion,
 )
-from agent.engine.failure.cluster import cluster_signals
-from agent.engine.failure.contracts import FailureSource, VersionQuadruple
-from agent.engine.failure.taxonomy import FailureClass
+from thor.engine.failure.cluster import cluster_signals
+from thor.engine.failure.contracts import FailureSource, VersionQuadruple
+from thor.engine.failure.taxonomy import FailureClass
 
 
 def _cluster_from_signal(*, error: str, occurred_at: datetime, **version_kwargs):
@@ -148,7 +148,7 @@ def test_suggestion_carries_over_llm_suggestion_and_conflict_flag():
     """建议链不重新判断分类，原样透传 3B4-2 的建议/冲突结论。"""
     from dataclasses import replace as _replace
 
-    from agent.engine.failure.cluster import FailureCluster
+    from thor.engine.failure.cluster import FailureCluster
 
     cluster = _cluster_from_signal(
         error="agent turn loop exceeded max_turns=30",

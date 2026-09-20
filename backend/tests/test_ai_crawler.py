@@ -4,9 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
-from app.infra.ai_crawler import (
-    AICrawlerMiddleware, detect_ai_crawler, ga_ai_crawler_gtag_snippet,
-)
+from thor.platform.infra.ai_crawler import AICrawlerMiddleware, detect_ai_crawler, ga_ai_crawler_gtag_snippet
 
 
 def _make_app():

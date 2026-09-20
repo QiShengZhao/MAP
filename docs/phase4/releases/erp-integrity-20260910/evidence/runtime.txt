@@ -1,8 +1,0 @@
-/map-api-1 map-api:screens-phase1-20260909 healthy
-/map-shop-erp-1 map-erp:integrity-20260910 healthy
-/map-shop-catalog-1 map-catalog:integrity-20260910 healthy
-f319285be225b9ceacfbd5a27b975b485596bc3d31c2c0a12a926fa0570bcf86  /srv/backend/MAPstore/services/shop_erp/api.py
-27dd9eb52a5f6ec2d512becedf0bc60c284c72767cf5f97b9a1f0dec7cb14278  /srv/backend/MAPstore/services/shop_erp/product_integrity.py
-a2ecdeb9e695479423474854cc6d42093bc6f2aec8d40b04a5910643e9ba644f  /srv/backend/MAPstore/services/product_edit_version.py
-41ca496078e041d492a25ff5de78587b6d39a362d2b8f88363d979c1c8f01e1c  /srv/backend/MAPstore/services/shop_catalog/internal_api.py
-a2ecdeb9e695479423474854cc6d42093bc6f2aec8d40b04a5910643e9ba644f  /srv/backend/MAPstore/services/product_edit_version.py

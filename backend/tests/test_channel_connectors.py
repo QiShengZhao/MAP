@@ -23,7 +23,7 @@ from MAPstore.services.shop_erp.connectors import (
     _sign_alibaba, _sign_temu, _sign_tiktok,
 )
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
-from app.infra.service_client import CatalogClient
+from thor.platform.infra.service_client import CatalogClient
 
 pytestmark = pytest.mark.asyncio
 
@@ -262,7 +262,7 @@ async def test_default_erp_does_not_mount_legacy_distribution_route(client):
 
 async def test_self_sync_reports_order_owner_outage(client, monkeypatch):
     """Owner RPC outages must not be reported as a connected self channel."""
-    from app.config import settings
+    from thor_platform.config import settings
 
     _, headers = await _register(client, "chan-owner-down@x.com",
                                  "chan-owner-down")
@@ -284,7 +284,7 @@ async def test_self_sync_reports_order_owner_outage(client, monkeypatch):
 
 async def test_unconfigured_and_unknown_syncs_fail_closed(client, monkeypatch):
     """A failed provider/unknown channel is never reported as connected."""
-    from app.config import settings
+    from thor_platform.config import settings
 
     _, headers = await _register(client, "chan-fail-closed@x.com",
                                  "chan-fail-closed")
@@ -324,7 +324,7 @@ def test_sign_helpers_deterministic():
 
 async def test_1688_real_fetch_normalize(monkeypatch, db_session):
     """凭据齐全时走真实分支：_http_json 被替换为桩返回，offer 经 _1688Adapter 归一。"""
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "SUPPLY_1688_APP_KEY", "appkey")
     monkeypatch.setattr(settings, "SUPPLY_1688_API_SECRET", "appsecret")
     calls = []
@@ -365,7 +365,7 @@ async def test_external_connectors_registry(monkeypatch):
 
 async def test_external_connector_not_configured(monkeypatch, db_session):
     """未配置凭据 → 安全桩：返回 success=False + 明确未配置原因，不触网。"""
-    from app.config import settings
+    from thor_platform.config import settings
     for k in ("AMAZON_CLIENT_ID", "AMAZON_CLIENT_SECRET",
               "AMAZON_REFRESH_TOKEN", "AMAZON_MARKETPLACE_ID",
               "TEMU_APP_KEY", "TEMU_APP_SECRET", "TEMU_ACCESS_TOKEN",
@@ -386,7 +386,7 @@ async def test_external_connector_not_configured(monkeypatch, db_session):
 
 
 async def test_amazon_publish_and_sync(client, monkeypatch, db_session):
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "AMAZON_CLIENT_ID", "cid")
     monkeypatch.setattr(settings, "AMAZON_CLIENT_SECRET", "csec")
     monkeypatch.setattr(settings, "AMAZON_REFRESH_TOKEN", "rtok")
@@ -431,7 +431,7 @@ async def test_amazon_publish_and_sync(client, monkeypatch, db_session):
 
 
 async def test_temu_publish_signs_request(client, monkeypatch, db_session):
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "TEMU_APP_KEY", "ak")
     monkeypatch.setattr(settings, "TEMU_APP_SECRET", "as")
     monkeypatch.setattr(settings, "TEMU_ACCESS_TOKEN", "atok")
@@ -463,7 +463,7 @@ async def test_temu_publish_signs_request(client, monkeypatch, db_session):
 
 
 async def test_tiktok_publish_signs_request(client, monkeypatch, db_session):
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "TIKTOK_SHOP_APP_KEY", "tk")
     monkeypatch.setattr(settings, "TIKTOK_SHOP_APP_SECRET", "ts")
     monkeypatch.setattr(settings, "TIKTOK_SHOP_ACCESS_TOKEN", "ttok")
@@ -500,7 +500,7 @@ async def test_tiktok_publish_signs_request(client, monkeypatch, db_session):
 async def test_temu_explicit_failure_is_durably_retryable(
         client, monkeypatch, db_session):
     """A definite Temu rejection releases the durable gate for a safe retry."""
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "TEMU_APP_KEY", "ak")
     monkeypatch.setattr(settings, "TEMU_APP_SECRET", "as")
     monkeypatch.setattr(settings, "TEMU_ACCESS_TOKEN", "atok")
@@ -535,7 +535,7 @@ async def test_temu_explicit_failure_is_durably_retryable(
 async def test_temu_ambiguous_network_failure_blocks_duplicate_create(
         client, monkeypatch, db_session):
     """Without provider idempotency, an unknown result fails closed."""
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "TEMU_APP_KEY", "ak")
     monkeypatch.setattr(settings, "TEMU_APP_SECRET", "as")
     monkeypatch.setattr(settings, "TEMU_ACCESS_TOKEN", "atok")
@@ -568,7 +568,7 @@ async def test_temu_ambiguous_network_failure_blocks_duplicate_create(
 async def test_external_channel_sync_reads_without_publishing(
         client, db_session, monkeypatch):
     """外部渠道同步只拉取订单/库存，不会把旧铺货审批隐式塞回 ERP。"""
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "AMAZON_CLIENT_ID", "cid")
     monkeypatch.setattr(settings, "AMAZON_CLIENT_SECRET", "csec")
     monkeypatch.setattr(settings, "AMAZON_REFRESH_TOKEN", "rtok")

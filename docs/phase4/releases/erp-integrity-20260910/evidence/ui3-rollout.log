@@ -1,9 +1,0 @@
-bash: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
-/bin/sh: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
-bash: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)
-time="2026-09-10T00:42:22Z" level=warning msg="Found orphan containers ([map-db-migrate-release]) for this project. If you removed or renamed this service in your compose file, you can run this command with the --remove-orphans flag to clean it up."
- Container map-api-1  Recreate
- Container map-api-1  Recreated
- Container map-api-1  Starting
- Container map-api-1  Started
-ERP_INTEGRITY_UI_READY

@@ -7,14 +7,14 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.intelligence_models import Experiment
-from app.domain.optimization_models import OptimizationCandidateRecord
-from agent.intelligence.policy.bandit import ContextualBandit
-from agent.intelligence.policy.shadow_adapter import (
+from thor.domain.intelligence_models import Experiment
+from thor.domain.optimization_models import OptimizationCandidateRecord
+from thor.intelligence.policy.bandit import ContextualBandit
+from thor.intelligence.policy.shadow_adapter import (
     ExperimentServiceShadowAuthority,
     PolicyShadowAdapter,
 )
-from agent.intelligence.policy.pipeline import PolicyPipeline
+from thor.intelligence.policy.pipeline import PolicyPipeline
 
 
 class _Signals:

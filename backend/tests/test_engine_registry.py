@@ -6,11 +6,11 @@
 """
 import pytest
 
-from agent.engine.contracts import (
+from thor.engine.contracts import (
     ApprovalRule, CandidateAction, Compensation, ContractError, DomainPack,
     ExpectedEffect, Playbook, SignalSpec, ToolSpec, Trigger,
 )
-from agent.engine.registry import (
+from thor.engine.registry import (
     PolicyView, RegistryError, ToolRegistry, render_idempotency_key,
 )
 

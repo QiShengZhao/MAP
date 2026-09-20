@@ -77,7 +77,7 @@ async def test_public_message_cursor_pages_and_inbox_pagination(client,db_sessio
     assert (await client.get('/v1/support/buyer/tickets?offset=1',headers=buyer[2])).json()['tickets']==[]
 
 async def test_order_conversation_uses_real_owner_rpc(client,db_session):
-    from app.domain.models import SellerShop
+    from thor.domain.models import SellerShop
     from MAPstore.backend.domain.commerce_order_models import Order
     buyer=await account(client,db_session,'buyer-real-order');seller=await account(client,db_session,'seller-real-order')
     db_session.add(SellerShop(tenant_id=seller[1],store_slug='buyer-test-shop',store_name='Order seller',status='active'))

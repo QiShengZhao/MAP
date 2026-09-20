@@ -15,8 +15,8 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from app.infra.db import session_maker, set_tenant_context
-from app.infra.db_bindings import CATALOG
+from thor_platform.db import session_maker, set_tenant_context
+from thor_platform.db_bindings import CATALOG
 from MAPstore.backend.domain.catalog_models import Product
 
 

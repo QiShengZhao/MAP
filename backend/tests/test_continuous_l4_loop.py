@@ -3,14 +3,14 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.intelligence.continuous.automation import (
+from thor.intelligence.continuous.automation import (
     AutomationTrigger, CandidateBatch, CandidateProposal, ContinuousAutomation,
     GateDecision, PaceBudgetDecision,
 )
-from agent.intelligence.continuous.l4_loop import (
+from thor.intelligence.continuous.l4_loop import (
     ContinuousL4Loop, ContinuousL4LoopError,
 )
-from agent.intelligence.continuous.promotion import (
+from thor.intelligence.continuous.promotion import (
     ControlledPromotionService, DowngradeReceipt, PromotionReceipt,
     PromotionRequest, RollbackReceipt,
 )

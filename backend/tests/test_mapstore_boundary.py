@@ -13,7 +13,6 @@ MAPSTORE = REPO_ROOT / "MAPstore"
 
 CANONICAL_DIRECTORIES = (
     MAPSTORE / "services",
-    MAPSTORE / "packs/commerce",
     MAPSTORE / "static/store",
     MAPSTORE / "static/erp",
     MAPSTORE / "webfront/apps/shopfront",
@@ -81,18 +80,24 @@ def test_mapstore_owns_commerce_domain_and_adapter_files() -> None:
     for name in PLATFORM_SERVICE_FILES:
         _assert_canonical(MAPSTORE / "backend/platform_services" / name)
     # Pancake/Waffo 是平台共享支付基础设施，不是 Catalog/Order 的源码。
-    _assert_canonical(REPO_ROOT / "backend/app/infra/waffo.py")
+    _assert_canonical(REPO_ROOT / "thor/platform/infra/waffo.py")
 
 
 def test_agent_implementation_stays_outside_mapstore() -> None:
-    assert (REPO_ROOT / "agent/engine").is_dir()
-    assert (REPO_ROOT / "agent/execution").is_dir()
-    assert (REPO_ROOT / "agent/intelligence").is_dir()
-    assert not (MAPSTORE / "agent").exists()
+    assert (REPO_ROOT / "thor/engine").is_dir()
+    assert (REPO_ROOT / "thor/execution").is_dir()
+    assert (REPO_ROOT / "thor/intelligence").is_dir()
+    assert not (MAPSTORE / "thor").exists()
 
-    dockerfile = (MAPSTORE / "services/Dockerfile.microservice").read_text()
-    assert "COPY agent" not in dockerfile
-    assert (REPO_ROOT / "agent/Dockerfile").is_file()
+    dockerfile = (MAPSTORE / "services/Dockerfile.microservice").read_text(encoding="utf-8")
+    # Commerce images may copy shared infrastructure from thor/ (platform/infra,
+    # security, data/analytics, governance, etc.) but must never embed the
+    # agent implementation (engine, execution, intelligence) or the agent
+    # runtime/memory/skills top-level packages.
+    for forbidden in ("thor/engine", "thor/execution", "thor/intelligence",
+                      "thor/runtime", "thor/memory", "thor/skills", "thor/api"):
+        assert f"COPY {forbidden}" not in dockerfile, forbidden
+    assert (REPO_ROOT / "thor/Dockerfile").is_file()
 
 
 def test_shop_runtime_has_no_eager_agent_implementation_imports() -> None:
@@ -103,7 +108,7 @@ def test_shop_runtime_has_no_eager_agent_implementation_imports() -> None:
     facade embedded in the ERP runtime.
     """
     service_root = MAPSTORE / "services"
-    forbidden = ("agent", "agent.engine", "agent.execution", "agent.intelligence")
+    forbidden = ("thor.engine", "thor.execution", "thor.intelligence")
     violations: list[str] = []
     for path in service_root.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -114,7 +119,7 @@ def test_shop_runtime_has_no_eager_agent_implementation_imports() -> None:
             elif isinstance(node, ast.Import):
                 modules.extend(alias.name for alias in node.names)
             for module in modules:
-                if module == forbidden[0] or module.startswith(forbidden):
+                if module.startswith(forbidden):
                     violations.append(f"{path.relative_to(REPO_ROOT)}: {module}")
     assert not violations, "eager Agent imports in MAPstore services: " + ", ".join(violations)
 
@@ -174,7 +179,7 @@ def test_shop_service_sources_do_not_alias_domain_modules() -> None:
     """Domain module aliases are forbidden because they hide ORM ownership.
 
     ``_models_used`` intentionally reasons about explicit model symbols.  A
-    module alias such as ``import app.domain.models as m`` followed by
+    module alias such as ``import thor.domain.models as m`` followed by
     ``m.Product`` would evade that ownership check, so reject the alias at the
     source boundary instead of adding a whitelist.
     """
@@ -184,21 +189,21 @@ def test_shop_service_sources_do_not_alias_domain_modules() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == "app.domain.models" or alias.name.startswith("MAPstore.backend.domain"):
+                    if alias.name == "thor.domain.models" or alias.name.startswith("MAPstore.backend.domain"):
                         if alias.asname:
                             violations.append(
                                 f"{path.relative_to(REPO_ROOT)}: aliased {alias.name} as {alias.asname}")
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if module == "app.domain" and any(a.name == "models" and a.asname for a in node.names):
-                    violations.append(f"{path.relative_to(REPO_ROOT)}: aliased from app.domain")
+                if module == "thor.domain" and any(a.name == "models" and a.asname for a in node.names):
+                    violations.append(f"{path.relative_to(REPO_ROOT)}: aliased from thor.domain")
                 if module.startswith("MAPstore.backend.domain") and any(a.asname for a in node.names):
                     violations.append(f"{path.relative_to(REPO_ROOT)}: aliased from {module}")
     assert not violations, "aliased domain module bypass: " + ", ".join(violations)
 
 
 def test_microservice_dockerfile_copies_only_selected_shop_service() -> None:
-    dockerfile = (MAPSTORE / "services/Dockerfile.microservice").read_text()
+    dockerfile = (MAPSTORE / "services/Dockerfile.microservice").read_text(encoding="utf-8")
     for service in ("shop_catalog", "shop_order", "shop_support"):
         assert f"FROM shop_runtime AS {service}" in dockerfile
         assert f"COPY MAPstore/services/{service} MAPstore/services/{service}" in dockerfile
@@ -218,7 +223,7 @@ def test_microservice_dockerfile_copies_only_selected_shop_service() -> None:
         assert f"/srv/commerce-erp-source/{omitted}" in dockerfile
     assert "COPY MAPstore MAPstore" not in dockerfile
     assert "COPY backend backend" not in dockerfile
-    assert "COPY backend/app backend/app" not in dockerfile
+    assert "COPY thor/platform thor/platform" not in dockerfile
     assert "COPY MAPstore/backend MAPstore/backend" not in dockerfile
     assert "COPY MAPstore/services MAPstore/services" not in dockerfile
     assert "ARG SERVICE=" in dockerfile
@@ -228,12 +233,12 @@ def test_microservice_dockerfile_copies_only_selected_shop_service() -> None:
 
 def test_shop_auth_is_stateless_and_has_no_platform_orm_dependency() -> None:
     auth = (MAPSTORE / "runtime/auth.py").read_text(encoding="utf-8")
-    assert "app.domain" not in auth
-    assert "app.api.deps" not in auth
+    assert "thor.domain" not in auth
+    assert "thor.api.deps" not in auth
     assert "tenant_session" not in auth
     for path in (MAPSTORE / "services").glob("shop_*/**/*.py"):
         source = path.read_text(encoding="utf-8")
-        assert "from app.api.deps import" not in source, path
+        assert "from thor.api.deps import" not in source, path
 
 
 def test_default_erp_entrypoint_mounts_mcp_not_agent_facades() -> None:
@@ -267,7 +272,7 @@ def test_erp_frontend_does_not_mount_agent_extension() -> None:
 
 
 def test_erp_navigation_separates_traditional_commerce_from_extensions() -> None:
-    source = (MAPSTORE / "webfront/apps/erp/src/navigation.tsx").read_text()
+    source = (MAPSTORE / "webfront/apps/erp/src/navigation.tsx").read_text(encoding="utf-8")
     for section in ('section: "经营"', 'section: "商品"', 'section: "履约"',
                     'section: "客户"', 'section: "增长"', 'section: "自动化"'):
         assert section in source
@@ -286,7 +291,7 @@ def test_erp_navigation_separates_traditional_commerce_from_extensions() -> None
     assert "/agent" not in entries
     assert 'permission: "erp.agent"' not in source
 
-    app = (MAPSTORE / "webfront/apps/erp/src/App.tsx").read_text()
+    app = (MAPSTORE / "webfront/apps/erp/src/App.tsx").read_text(encoding="utf-8")
     assert 'path="/agent' not in app
     assert 'pages/AgentPage' not in app
     assert 'pages/agent/' not in app
@@ -306,9 +311,9 @@ def test_erp_navigation_separates_traditional_commerce_from_extensions() -> None
 
 
 def test_erp_user_facing_name_is_commerce_workspace() -> None:
-    layout = (MAPSTORE / "webfront/apps/erp/src/components/Layout.tsx").read_text()
-    login = (MAPSTORE / "webfront/apps/erp/src/pages/LoginPage.tsx").read_text()
-    html = (MAPSTORE / "webfront/apps/erp/index.html").read_text()
+    layout = (MAPSTORE / "webfront/apps/erp/src/components/Layout.tsx").read_text(encoding="utf-8")
+    login = (MAPSTORE / "webfront/apps/erp/src/pages/LoginPage.tsx").read_text(encoding="utf-8")
+    html = (MAPSTORE / "webfront/apps/erp/index.html").read_text(encoding="utf-8")
     assert "MAP · 电商工作台" in layout
     assert "MAP · 电商工作台" in login
     assert "MAP · 电商工作台" in html
@@ -317,12 +322,12 @@ def test_erp_user_facing_name_is_commerce_workspace() -> None:
 
 def test_split_erp_does_not_depend_on_agent_service() -> None:
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    k8s = (REPO_ROOT / "backend/deploy/k8s-shop.yaml").read_text(
+    k8s = (REPO_ROOT / "thor/deploy/k8s-shop.yaml").read_text(
         encoding="utf-8")
     assert "AGENT_SERVICE_URL:" not in compose
     assert "AGENT_SERVICE_URL" not in k8s
-    domain_init = (REPO_ROOT / "backend/app/domain/__init__.py").read_text()
-    assert "from app.domain import version_models" not in domain_init
+    domain_init = (REPO_ROOT / "thor/domain/__init__.py").read_text(encoding="utf-8")
+    assert "from thor.domain import version_models" not in domain_init
 
 
 def test_production_trusted_hosts_include_internal_service_dns() -> None:
@@ -332,8 +337,8 @@ def test_production_trusted_hosts_include_internal_service_dns() -> None:
         "MAPstore/services/shop_order/main.py": "shop-order",
         "MAPstore/services/shop_support/main.py": "shop-support",
         "MAPstore/services/shop_erp/main.py": "shop-erp",
-        "agent/main.py": "agent",
-        "backend/app/main.py": "api",
+        "thor/main.py": "thor-agent",
+        "thor/platform/main.py": "api",
     }
     for relative, internal_host in expected.items():
         source = (REPO_ROOT / relative).read_text(encoding="utf-8")

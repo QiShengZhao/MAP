@@ -3,9 +3,9 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from app.config import settings
-from app.infra import service_client
-from app.infra.erp_storefront_client import ErpStorefrontClient
+from thor_platform.config import settings
+from thor.platform.infra import service_client
+from thor.platform.infra.erp_storefront_client import ErpStorefrontClient
 from MAPstore.services.shop_catalog.storefront import landing_page
 
 

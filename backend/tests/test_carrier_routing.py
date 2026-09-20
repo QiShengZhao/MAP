@@ -27,7 +27,7 @@ def test_destination_mismatch_uses_ordered_manual_fallback():
 
 
 def test_auto_booking_never_uses_half_configured_api_channel(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "FOURPX_APP_KEY", "")
     monkeypatch.setattr(settings, "FOURPX_APP_SECRET", "")
@@ -47,7 +47,7 @@ def test_auto_booking_never_uses_half_configured_api_channel(monkeypatch):
 
 
 def test_auto_booking_requires_service_code_even_with_credentials(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
@@ -63,7 +63,7 @@ def test_auto_booking_requires_service_code_even_with_credentials(monkeypatch):
 
 def test_4px_is_never_auto_ready_without_implemented_booking_client(
         monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "FOURPX_APP_KEY", "configured-key")
     monkeypatch.setattr(settings, "FOURPX_APP_SECRET", "configured-secret")

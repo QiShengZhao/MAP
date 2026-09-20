@@ -2,7 +2,7 @@
 // 总览 / 联系人列表+筛选 / 客户详情抽屉（AI 富集·多语言跟进草稿·下一步最佳动作+互动时间线+待办任务）
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type CrmAccount, type CrmContact, type CrmContactIn, type CrmDeal, type CrmImportResult, type CrmInteraction, type CrmPipeline, type CrmPipelineBucket, type CrmPipelineStage, type CrmPropertyDefinition, type CrmPropertyDefinitionIn, type CrmTask } from "../api";
 import {

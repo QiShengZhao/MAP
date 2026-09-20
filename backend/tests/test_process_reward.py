@@ -3,8 +3,8 @@ import math
 
 import pytest
 
-from agent.engine.reward.contracts import ProcessRewardSignal
-from agent.intelligence.policy.process_reward import (
+from thor.engine.reward.contracts import ProcessRewardSignal
+from thor.intelligence.policy.process_reward import (
     ProcessRewardError,
     REWARD_MODEL_SOURCE,
     RULE_SOURCE,

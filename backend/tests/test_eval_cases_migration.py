@@ -24,10 +24,10 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.eval_models import EvalRegistryCase
-from app.domain.models import EvalCaseRecord
-from agent.intelligence.eval_registry.backfill import backfill_eval_registry_cases
-from agent.intelligence.eval_registry.capture import (capture_rejection_case,
+from thor.domain.eval_models import EvalRegistryCase
+from thor.domain.models import EvalCaseRecord
+from thor.intelligence.eval_registry.backfill import backfill_eval_registry_cases
+from thor.intelligence.eval_registry.capture import (capture_rejection_case,
                                                      rejection_case_key)
 
 pytestmark = pytest.mark.asyncio

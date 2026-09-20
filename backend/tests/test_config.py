@@ -1,6 +1,6 @@
 import pytest
 
-from app.config import Settings
+from thor_platform.config import Settings
 
 
 def test_cors_allowlist_recovers_compose_unquoted_list(monkeypatch):

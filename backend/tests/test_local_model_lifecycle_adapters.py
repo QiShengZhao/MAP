@@ -5,12 +5,12 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.intelligence.continuous.model_lifecycle_adapters import (
+from thor.intelligence.continuous.model_lifecycle_adapters import (
     CompletedTrainingRunReceipt,
     LocalModelLifecycleAdapters,
     LocalModelLifecycleError,
 )
-from agent.intelligence.continuous.training import (
+from thor.intelligence.continuous.training import (
     ApprovalEvidence,
     ContinuousTrainingService,
     TriggerEvent,

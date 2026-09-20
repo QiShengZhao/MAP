@@ -10,7 +10,7 @@ import {
   type Agent,
   type Skill,
   type TenantPolicy,
-} from "@map/shared";
+} from "@shop/shared";
 
 type SubTab = "policy" | "agents" | "skills";
 

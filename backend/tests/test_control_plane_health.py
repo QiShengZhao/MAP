@@ -4,10 +4,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AgentBindingContract, CapabilityContract,
 )
-from agent.control_plane.health import (
+from thor.control_plane.health import (
     HealthAlert, HealthCacheDenied, HealthAggregator, ProbeResult,
 )
 

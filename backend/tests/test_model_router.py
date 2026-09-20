@@ -1,6 +1,6 @@
 import pytest
 
-from app.runtime.model_router import CircuitBreaker, ModelRouter
+from thor.llm_runtime.model_router import CircuitBreaker, ModelRouter
 
 
 def test_estimate_cost():

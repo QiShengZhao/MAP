@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.commerce_order_models import ShopFunnelEvent, ShopSession
 
 FUNNEL_EVENTS = (

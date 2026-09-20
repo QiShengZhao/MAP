@@ -3,22 +3,19 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from agent.intelligence.dataset.metadata import (
+from thor.intelligence.dataset.metadata import (
     DatasetMetadataDiff,
     DatasetMetadataExport,
     DatasetMetadataService,
     DatasetMetadataView,
 )
-from agent.intelligence.dataset.metadata_access import (
+from thor.intelligence.dataset.metadata_access import (
     DatasetMetadataAccessAuditAck,
     DatasetMetadataAccessAuthorizationReceipt,
     DatasetMetadataAccessService,
 )
-from app.api.deps import AuthContext, get_auth
-from app.api.routes_dataset_metadata import (
-    get_dataset_metadata_access_service,
-    router,
-)
+from thor.api.deps import AuthContext, get_auth
+from thor.platform.api.routes_dataset_metadata import get_dataset_metadata_access_service, router
 
 
 TENANT = "tenant-http"

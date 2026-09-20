@@ -13,8 +13,8 @@
 """
 import pytest
 
-from agent.engine.contracts import ContractError, Snapshot
-from agent.engine.harness.evidence import (
+from thor.engine.contracts import ContractError, Snapshot
+from thor.engine.harness.evidence import (
     CriticObjection, EvidenceRecord, ToolCallEvidence,
 )
 

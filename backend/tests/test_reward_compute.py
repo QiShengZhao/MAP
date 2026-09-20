@@ -20,10 +20,10 @@
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.reward_models import (RewardSpec,
+from thor.domain.reward_models import (RewardSpec,
                                       build_default_composite_template)
-from app.domain.reward_models import RewardRecord
-from agent.intelligence.reward.compute import (MissingSignalError,
+from thor.domain.reward_models import RewardRecord
+from thor.intelligence.reward.compute import (MissingSignalError,
                                              RewardComputation,
                                              RewardComputationError,
                                              compute_reward, persist_reward)

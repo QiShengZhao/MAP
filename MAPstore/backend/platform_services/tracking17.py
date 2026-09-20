@@ -9,7 +9,7 @@ from typing import Protocol, runtime_checkable
 
 import httpx
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.platform_services.carriers import (
     CarrierAdapter, RegistrationResult, TrackInfo, normalize_carrier_status)
 

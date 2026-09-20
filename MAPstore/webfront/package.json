@@ -1,18 +1,19 @@
 {
-  "name": "@map/mapstore-webfront",
+  "name": "@shop/webfront",
   "private": true,
   "version": "1.0.0",
-  "description": "MAPstore commerce frontends",
+  "description": "Commerce frontends (ERP + Shopfront)",
   "workspaces": [
+    "packages/*",
     "apps/*"
   ],
   "scripts": {
     "verify:shop-development": "node scripts/verify-shop-development.mjs",
-    "dev:erp": "npm run dev --workspace @map/erp",
-    "dev:shopfront": "npm run dev --workspace @map/shopfront",
+    "dev:erp": "npm run dev --workspace @shop/erp",
+    "dev:shopfront": "npm run dev --workspace @shop/shopfront",
     "build": "npm run build:erp && npm run build:shopfront",
-    "build:erp": "npm run build --workspace @map/erp",
-    "build:shopfront": "npm run build --workspace @map/shopfront",
+    "build:erp": "npm run build --workspace @shop/erp",
+    "build:shopfront": "npm run build --workspace @shop/shopfront",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "verify:phase4a": "node scripts/verify-phase4a.mjs",
     "verify:phase4g": "node scripts/verify-phase4g.mjs"

@@ -16,9 +16,9 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
-from app.infra import db as db_mod
-from app.infra.db_bindings import ERP
-from app.infra.service_client import platform_client
+from thor_platform import db as db_mod
+from thor_platform.db_bindings import ERP
+from thor.platform.infra.service_client import platform_client
 from MAPstore.backend.domain.erp_models import CrmContact, CrmInteraction
 from MAPstore.contracts import order as order_contract
 from MAPstore.services.shop_erp.order_client import erp_order_client

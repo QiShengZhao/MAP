@@ -12,20 +12,20 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from thor.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.change_gate import ChangeGateReport
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.registry import ToolRegistry
-from agent.engine.rsi.deployment_history import InMemoryDeploymentHistoryRepo
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.change_gate import ChangeGateReport
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.registry import ToolRegistry
+from thor.engine.rsi.deployment_history import InMemoryDeploymentHistoryRepo
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.model_path import (ModelRouteApplyResult,
+from thor.engine.rsi.model_path import (ModelRouteApplyResult,
                                        ModelRouteChange,
                                        apply_model_route_change)
-from agent.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
+from thor.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
 
 
 def _pacing(history=()) -> PacingContext:
@@ -235,9 +235,9 @@ def test_engine_module_does_not_import_packs_or_runtime():
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                assert not alias.name.startswith("app.packs"), alias.name
-                assert not alias.name.startswith("app.runtime"), alias.name
+                assert not alias.name.startswith("thor.packs"), alias.name
+                assert not alias.name.startswith("thor.runtime"), alias.name
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            assert not module.startswith("app.packs"), module
-            assert not module.startswith("app.runtime"), module
+            assert not module.startswith("thor.packs"), module
+            assert not module.startswith("thor.runtime"), module

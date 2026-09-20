@@ -39,12 +39,12 @@ from typing import Any, Iterable
 from aiokafka import AIOKafkaConsumer
 from sqlalchemy import select
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from app.eventbus.avro_serde import avro_decode
-from app.eventbus.kafka_client import _security_kwargs
-from app.infra import db as db_mod
-from app.infra.db_bindings import ERP
+from thor.data.eventbus.avro_serde import avro_decode
+from thor.data.eventbus.kafka_client import _security_kwargs
+from thor_platform import db as db_mod
+from thor_platform.db_bindings import ERP
 
 log = logging.getLogger("eventbus.domain_events_shadow")
 

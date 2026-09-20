@@ -16,16 +16,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 # settler 的 decision.settled 事件落进 erp_outbox_events，与
 # test_outcome_settler.py 同款先例）。
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from app.domain import version_models  # noqa: F401  激活 before_flush 监听器
-from app.domain.lineage_models import (EdgeType, FULL_LINEAGE_CHAIN,
+from thor.domain import version_models  # noqa: F401  激活 before_flush 监听器
+from thor.domain.lineage_models import (EdgeType, FULL_LINEAGE_CHAIN,
                                        FULL_LINEAGE_EDGE_TYPES, LineageEdge)
-from app.domain.models import AgentDef
-from agent.domain.models import AgentDecision, DecisionOutcome
-from app.domain.version_models import AgentVersion
-from agent.intelligence.lineage import (LineageError, edges_from, edges_to,
+from thor.domain.models import AgentDef
+from thor.domain.models import AgentDecision, DecisionOutcome
+from thor.domain.version_models import AgentVersion
+from thor.intelligence.lineage import (LineageError, edges_from, edges_to,
                                       record_edge, record_edge_sync)
-from agent.intelligence.outcome.resolvers import ResolvedSignal
-from agent.intelligence.outcome.settler import OutcomeSettler
+from thor.intelligence.outcome.resolvers import ResolvedSignal
+from thor.intelligence.outcome.settler import OutcomeSettler
 
 # 不设置模块级 pytestmark：pytest.ini 的 asyncio_mode=auto 已经会自动把
 # ``async def test_*`` 识别为异步用例（本文件混有结构性同步用例，比如
@@ -50,7 +50,7 @@ async def db(db_engine, monkeypatch):
     """把 db_mod.SessionLocal 指到测试引擎——session_for(CATALOG)/
     session_for(PLATFORM) 在测试环境下都回落到同一个 sqlite 引擎，settler
     端到端流程需要这个（与 test_outcome_settler.py 同款套路）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", factory)
     return factory
@@ -154,7 +154,7 @@ def test_record_edge_sync_is_idempotent(tmp_path):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    from app.domain.models import Base
+    from thor.domain.models import Base
 
     engine = create_engine(f"sqlite:///{tmp_path / 'lineage_sync.db'}")
     try:

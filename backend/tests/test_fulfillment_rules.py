@@ -43,7 +43,7 @@ async def test_rule_matcher_is_canonical_and_uses_and_semantics():
 
 async def test_rule_crud_preview_and_batch_assignment_are_tenant_scoped(
         client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     reg, headers = await _register(
         client, "fulfillment-rules@x.com", "fulfillment-rules")

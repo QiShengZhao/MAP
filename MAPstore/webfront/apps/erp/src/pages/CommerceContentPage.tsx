@@ -2,7 +2,7 @@ import { usePlatformCommerce } from "../platformCommerce";
 // 平台内容实体：banner / 公告 / CMS 页面（多语言）
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, EmptyState, Spinner, type AdminContent } from "@map/shared";
+import { ApiClientError, Button, EmptyState, Spinner, type AdminContent } from "@shop/shared";
 import { QueryError } from "../components/QueryError";
 
 const LANGS = ["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt", "it", "nl", "ru", "pl", "sv", "tr", "ar", "th", "vi", "id", "hi", "ms", "he"];

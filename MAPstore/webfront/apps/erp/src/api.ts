@@ -1,5 +1,5 @@
 // 电商工作台 API 封装（兼容使用 /v1/erp/* 技术路径）
-import type { ApiClient } from "@map/shared";
+import type { ApiClient } from "@shop/shared";
 
 export interface ErpProduct {
   in_stock_variant_count?: number; min_price_cents?: number; max_price_cents?: number;

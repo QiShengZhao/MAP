@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { Field, inputCls, useToast } from "../components/ui";
 import { storefrontEditorApi, StorefrontConflictError, type StorefrontPreview, type StorefrontTemplate, type StorefrontWorkspace, type StorefrontScheduleInput } from "../storefront/api";

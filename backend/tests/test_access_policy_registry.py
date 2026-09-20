@@ -3,15 +3,15 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from agent.control_plane import AccessPolicyContract as ExportedAccessPolicyContract
-from agent.control_plane.contracts import (
+from thor.control_plane import AccessPolicyContract as ExportedAccessPolicyContract
+from thor.control_plane.contracts import (
     AccessPolicyContract, ApplicationManifest, CapabilityContract,
 )
-from agent.control_plane.registry import (
+from thor.control_plane.registry import (
     ControlPlaneRegistry, RegistryCompatibilityError, RegistryScopeError,
     RegistryValidationError,
 )
-from app.domain.agent_control_models import AccessPolicy
+from thor.domain.agent_control_models import AccessPolicy
 
 
 def test_access_policy_contract_is_exported_from_control_plane_package():

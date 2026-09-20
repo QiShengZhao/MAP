@@ -1,8 +1,8 @@
 """MCP 工具元数据在模型 schema 与执行审批之间的隔离测试。"""
 from types import SimpleNamespace
 
-from app.runtime import mcp_client
-from app.security.jwt_keys import verify
+from thor.llm_runtime import mcp_client
+from thor.security.jwt_keys import verify
 
 
 class _Result:
@@ -77,8 +77,8 @@ async def test_runtime_headers_issue_an_ephemeral_agent_assertion():
 async def test_shop_mcp_auth_rechecks_signed_agent_account(monkeypatch):
     from starlette.requests import Request
     from MAPstore.runtime import auth as shop_auth
-    from app.infra import service_client
-    from app.security.jwt_keys import issue_mcp_agent
+    from thor.platform.infra import service_client
+    from thor.security.jwt_keys import issue_mcp_agent
 
     class Redis:
         async def exists(self, _key):

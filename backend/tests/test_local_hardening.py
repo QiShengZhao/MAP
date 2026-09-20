@@ -5,7 +5,7 @@ import hashlib
 
 import pytest
 
-from agent.intelligence.governance.local_hardening import (
+from thor.intelligence.governance.local_hardening import (
     CHAOS_SCENARIOS,
     HardeningScope,
     LocalAclDrill,

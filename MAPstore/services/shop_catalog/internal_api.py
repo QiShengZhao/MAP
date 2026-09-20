@@ -13,11 +13,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, case, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from app.config import settings
-from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
-from app.infra.service_client import product_snapshot, variant_snapshot
-from app.infra.simple_cache import invalidate_prefix
+from thor_platform.config import settings
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import CATALOG
+from thor.platform.infra.service_client import product_snapshot, variant_snapshot
+from thor_platform.simple_cache import invalidate_prefix
 from MAPstore.services.shop_catalog.synonyms import (delete_synonym,
                                                      list_synonyms,
                                                      upsert_synonym)
@@ -213,7 +213,7 @@ async def _adjust_owned_stock(db, tenant_id: str, lines: list[dict], *,
         from MAPstore.services.sale_policy import policy
         cfg = policy(parent.sale_policy)
         if cfg.lot_tracking and cfg.kind != "preorder" and not release and not fulfill_reserved and not inventory_delta:
-            from app.infra.erp_storefront_client import erp_storefront_client
+            from thor.platform.infra.erp_storefront_client import erp_storefront_client
             lots = await erp_storefront_client.lot_availability(tenant_id=tenant_id,
                 product_id=product_id, variant_id=variant_id, shelf_days=cfg.minimum_shelf_life_days)
             if lots['available'] < int(owned.reserved_stock or 0) + qty:
@@ -450,7 +450,7 @@ async def search_synonym_delete(synonym_id: str, tenant_id: str,
 
 
 def _product_dto(p) -> dict:
-    from app.infra.service_client import product_snapshot
+    from thor.platform.infra.service_client import product_snapshot
     from MAPstore.services.product_edit_version import edit_version
     return product_snapshot(p) | {"slug": getattr(p, "slug", "") or "",
                                   "edit_version": edit_version(product_snapshot(p)),
@@ -611,7 +611,7 @@ async def product_update(req: ProductUpdateIn, db=Depends(get_db)):
         from MAPstore.services.sale_policy import policy
         old, new = policy(row.sale_policy), policy(patch["sale_policy"])
         if old.kind != new.kind:
-            from app.infra.service_client import OrderClient
+            from thor.platform.infra.service_client import OrderClient
             if row.reserved_stock or row.preorder_reserved or await OrderClient().product_has_open_orders(row.id):
                 raise HTTPException(409, "cannot change delivery type with open orders")
         if new.preorder_capacity < int(row.preorder_reserved or 0):
@@ -1609,7 +1609,7 @@ async def variant_update(product_id: str, variant_id: str, req: VariantUpdateIn,
 async def variant_delete(product_id: str, variant_id: str, tenant_id: str,
                          db=Depends(get_db)):
     from MAPstore.backend.domain.catalog_models import ProductVariant
-    from app.infra.service_client import OrderClient
+    from thor.platform.infra.service_client import OrderClient
     await _tenant_product(db, tenant_id, product_id, lock=True)
     row = await db.scalar(select(ProductVariant).where(
         ProductVariant.id == variant_id, ProductVariant.product_id == product_id,
@@ -1819,7 +1819,7 @@ async def review_invites(req: ReviewInvitesIn, db=Depends(get_db)):
 
 async def _guard_product_delete(db, product):
     from MAPstore.backend.domain.catalog_models import ProductVariant
-    from app.infra.service_client import OrderClient
+    from thor.platform.infra.service_client import OrderClient
     reserved = await db.scalar(select(ProductVariant.id).where(
         ProductVariant.tenant_id == product.tenant_id,
         ProductVariant.product_id == product.id,

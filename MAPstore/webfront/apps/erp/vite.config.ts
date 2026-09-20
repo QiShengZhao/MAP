@@ -12,7 +12,7 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
     // MAPstore owns these applications; shared UI remains a deliberate source dependency.
     alias: {
-      "@map/shared": path.resolve(__dirname, "../../../../webfront/packages/shared/src"),
+      "@shop/shared": path.resolve(__dirname, "../../../../webfront/packages/shared/src"),
     },
   },
   // 生产部署在主域 /erp/ 路径下（与 shop 同源打通）；开发时仍走根路径 dev server

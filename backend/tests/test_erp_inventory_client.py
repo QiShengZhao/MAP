@@ -9,9 +9,9 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from starlette.datastructures import QueryParams
 
-from app.config import settings
-from app.infra import service_client
-from app.infra.erp_inventory_client import ErpInventoryClient
+from thor_platform.config import settings
+from thor.platform.infra import service_client
+from thor.platform.infra.erp_inventory_client import ErpInventoryClient
 from MAPstore.backend.domain.order_models import OrderErpStockOutbox
 
 
@@ -98,7 +98,7 @@ async def test_order_erp_outbox_is_durable_and_retries(monkeypatch, db_session):
         async def adjust_order_stock(self, **kwargs):
             raise OSError("erp unavailable")
 
-    import app.infra.erp_inventory_client as client_mod
+    import thor.platform.infra.erp_inventory_client as client_mod
     monkeypatch.setattr(client_mod, "erp_inventory_client", FailingClient())
     assert await dispatch_pending_stock_adjustments(db=db_session) == 0
     await db_session.refresh(row)
@@ -130,7 +130,7 @@ async def test_stale_processing_lease_is_reclaimed(monkeypatch, db_session):
         async def adjust_order_stock(self, **kwargs):
             return {"ok": True}
 
-    import app.infra.erp_inventory_client as client_mod
+    import thor.platform.infra.erp_inventory_client as client_mod
     monkeypatch.setattr(client_mod, "erp_inventory_client", GoodClient())
     assert await dispatch_pending_stock_adjustments(db=db_session) == 1
     await db_session.refresh(row)
@@ -372,7 +372,7 @@ async def test_erp_inventory_rpc_retry_does_not_double_decrement(
     db_session.add(product)
     await db_session.commit()
 
-    import app.infra.service_client as service_client_mod
+    import thor.platform.infra.service_client as service_client_mod
 
     async def catalog_product(*, tenant_id, product_id, db=None):
         assert tenant_id == "seller-1"
@@ -422,7 +422,7 @@ async def test_order_rpc_bootstraps_erp_mirror_from_post_checkout_catalog_stock(
     db_session.add(product)
     await db_session.commit()
 
-    import app.infra.service_client as service_client_mod
+    import thor.platform.infra.service_client as service_client_mod
 
     async def catalog_product(*, tenant_id, product_id, db=None):
         assert tenant_id == "seller-bootstrap"
@@ -488,7 +488,7 @@ async def test_order_restock_rededuct_use_distinct_operation_keys(
     db_session.add(product)
     await db_session.commit()
 
-    import app.infra.service_client as service_client_mod
+    import thor.platform.infra.service_client as service_client_mod
 
     async def catalog_product(*, tenant_id, product_id, db=None):
         assert tenant_id == "seller-flow"

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent.intelligence.continuous.eval import (
+from thor.intelligence.continuous.eval import (
     BaselineDecision,
     ContinuousEvalError,
     ContinuousEvalService,

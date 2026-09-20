@@ -2,7 +2,7 @@
 import pytest
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from app.main import _admin_host_rewrite
+from thor.platform.main import _admin_host_rewrite
 
 @pytest.mark.parametrize("host", ["erp.metaflowing.com", "admin.metaflowing.com"])
 async def test_readiness_reaches_backend_on_product_subdomains(host):

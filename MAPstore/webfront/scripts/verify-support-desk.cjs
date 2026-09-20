@@ -23,7 +23,7 @@ async function buildPage(){
   build.onResolve({filter:/commerceAuth$/},()=>({path:'auth',namespace:'fixture'}));
   build.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:'export function useCommerceAuth(){return globalThis.__deskAuth}',loader:'js'}));
   build.onResolve({filter:/^(react(?:\/.*)?|react-dom(?:\/.*)?|@tanstack\/react-query)$/},args=>({path:appRequire.resolve(args.path),external:true}));
- }}],alias:{'@map/shared':path.join(repo,'webfront/packages/shared/src/index.ts')}});
+ }}],alias:{'@shop/shared':path.join(repo,'webfront/packages/shared/src/index.ts')}});
  return require(path.join(tmp,'SupportPage.cjs')).SupportPage;
 }
 const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});const root=createRoot(document.getElementById('root'));

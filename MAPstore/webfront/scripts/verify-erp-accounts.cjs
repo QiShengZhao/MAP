@@ -13,7 +13,7 @@ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'erp-accounts-'));
 const wait=()=>new Promise(r=>setTimeout(r,40));
 const token=(padm,tid='shop')=>'e30.'+Buffer.from(JSON.stringify({sub:'u',tid,role:'owner',padm})).toString('base64url')+'.sig';
 async function main(){
-  await sharedRequire('esbuild').build({entryPoints:{auth:path.join(repo,'MAPstore/webfront/apps/erp/src/commerceAuth.tsx'),nav:path.join(repo,'MAPstore/webfront/apps/erp/src/navigation.tsx')},outdir:tmp,outExtension:{'.js':'.cjs'},bundle:true,platform:'node',format:'cjs',jsx:'automatic',logLevel:'error',alias:{'@map/shared':path.join(repo,'webfront/packages/shared/src/index.ts')},plugins:[{name:'react',setup(b){b.onResolve({filter:/^(react(?:\/.*)?|react-dom(?:\/.*)?|react-router(?:-dom)?|@tanstack\/react-query)$/},a=>({path:appRequire.resolve(a.path),external:true}));}}]});
+  await sharedRequire('esbuild').build({entryPoints:{auth:path.join(repo,'MAPstore/webfront/apps/erp/src/commerceAuth.tsx'),nav:path.join(repo,'MAPstore/webfront/apps/erp/src/navigation.tsx')},outdir:tmp,outExtension:{'.js':'.cjs'},bundle:true,platform:'node',format:'cjs',jsx:'automatic',logLevel:'error',alias:{'@shop/shared':path.join(repo,'webfront/packages/shared/src/index.ts')},plugins:[{name:'react',setup(b){b.onResolve({filter:/^(react(?:\/.*)?|react-dom(?:\/.*)?|react-router(?:-dom)?|@tanstack\/react-query)$/},a=>({path:appRequire.resolve(a.path),external:true}));}}]});
   const nav=require(path.join(tmp,'nav.cjs'));
   for(const admin of [false,true]){
     for(const [route,tabs] of Object.entries(nav.ERP_WORKSPACE_TABS))for(const tab of tabs){

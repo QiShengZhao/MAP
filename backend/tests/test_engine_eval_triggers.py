@@ -5,8 +5,8 @@
 """
 import pytest
 
-from agent.engine.contracts import ContractError, Expr
-from agent.engine.eval.triggers import TriggerSpec
+from thor.engine.contracts import ContractError, Expr
+from thor.engine.eval.triggers import TriggerSpec
 
 pytestmark = pytest.mark.asyncio
 

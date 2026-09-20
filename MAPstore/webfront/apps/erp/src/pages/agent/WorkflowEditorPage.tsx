@@ -9,7 +9,7 @@ import {
   type OnCompleteLink,
   type WorkflowEdge,
   type WorkflowNode,
-} from "@map/shared";
+} from "@shop/shared";
 import { agentApi } from "../../agentApi";
 
 const NODE_W = 190;

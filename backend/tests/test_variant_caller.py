@@ -14,11 +14,11 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.models import UsageRecord
-from agent.engine.rsi.variant_generation import VariantCallUnavailableError
-from app.infra import db as db_mod
-from app.runtime.model_router import AllProvidersFailed
-from app.runtime.variant_caller import ModelRouterVariantCaller
+from thor.domain.models import UsageRecord
+from thor.engine.rsi.variant_generation import VariantCallUnavailableError
+from thor_platform import db as db_mod
+from thor.llm_runtime.model_router import AllProvidersFailed
+from thor.llm_runtime.variant_caller import ModelRouterVariantCaller
 
 pytestmark = pytest.mark.asyncio
 

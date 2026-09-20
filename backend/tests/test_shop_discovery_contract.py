@@ -120,5 +120,5 @@ def test_cli_writes_evidence_and_nonzero_on_real_http_failure(tmp_path):
 
 def test_release_gate_requires_discovery_contract():
     shell = (SCRIPT.parent / "shop_release_gate.sh").read_text()
-    assert "backend/scripts/verify_shop_discovery_contract.py" in shell
+    assert "thor/scripts/verify_shop_discovery_contract.py" in shell
     assert "backend/tests/test_shop_discovery_contract.py" in shell

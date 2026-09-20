@@ -20,25 +20,25 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import (CandidateAction, ContractError, EvalCase,
+from thor.engine.contracts import (CandidateAction, ContractError, EvalCase,
                                   EvalSuite, Expr, ExpectedEffect, Playbook,
                                   Snapshot, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.harness.evidence import CriticObjection
-from agent.engine.loop.critic import CriticVerdict
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.harness.evidence import CriticObjection
+from thor.engine.loop.critic import CriticVerdict
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.levels import REQUIRES_HUMAN_REVIEW, SelfImproveLevel
-from agent.engine.rsi.optimization_job import HumanConfirmation, JobStatus
-from agent.engine.rsi.pacing import PacingContext, PacingPolicy
-from agent.engine.rsi.structure_optimizer import (STRUCTURE_JOB_KIND,
+from thor.engine.rsi.levels import REQUIRES_HUMAN_REVIEW, SelfImproveLevel
+from thor.engine.rsi.optimization_job import HumanConfirmation, JobStatus
+from thor.engine.rsi.pacing import PacingContext, PacingPolicy
+from thor.engine.rsi.structure_optimizer import (STRUCTURE_JOB_KIND,
                                                 FailureClusterEvidence,
                                                 OutcomeStatsEvidence,
                                                 StructureProposal,
                                                 propose_structure_change,
                                                 run_structure_job)
-from agent.engine.rsi.structure_path import PlaybookStructureChange
+from thor.engine.rsi.structure_path import PlaybookStructureChange
 
 pytestmark = pytest.mark.asyncio
 
@@ -385,8 +385,8 @@ def test_engine_module_stays_domain_free():
     src = Path("../agent/engine/rsi/structure_optimizer.py").read_text(
         encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("app.packs", "app.runtime", "app.domain", "agent.intelligence",
-              "app.infra", "agent.execution", "services")
+    banned = ("thor.packs", "thor.runtime", "thor.domain", "thor.intelligence",
+              "thor.platform.infra", "thor.execution", "services")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

@@ -3,10 +3,10 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from app.runtime.model_router import AllProvidersFailed, ModelRouter
-from app.platform_services.newapi import NewApiClient
-from app.platform_services.newapi_sync import tenant_of_log
-from app.platform_services.billing import BillingService
+from thor.llm_runtime.model_router import AllProvidersFailed, ModelRouter
+from thor.platform_services.newapi import NewApiClient
+from thor.platform_services.newapi_sync import tenant_of_log
+from thor.platform_services.billing import BillingService
 
 
 def test_supported_models_includes_defaults():
@@ -15,7 +15,7 @@ def test_supported_models_includes_defaults():
 
 @pytest.mark.asyncio
 async def test_router_rejects_model_outside_allowlist(monkeypatch):
-    from app.api import deps
+    from thor.api import deps
 
     async def fake_allow(tid):
         return ["gpt-4o-mini"]
@@ -29,7 +29,7 @@ async def test_router_rejects_model_outside_allowlist(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_router_empty_allowlist_does_not_block(monkeypatch):
-    from app.api import deps
+    from thor.api import deps
     called = {}
 
     async def fake_allow(tid):

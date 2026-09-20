@@ -2,8 +2,8 @@
 import pytest
 from sqlalchemy import select
 
-from app.config import settings
-from app.domain.models import BillingAccount, PLATFORM_TENANT_SLUG, Tenant, User
+from thor_platform.config import settings
+from thor.domain.models import BillingAccount, PLATFORM_TENANT_SLUG, Tenant, User
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 
 
@@ -39,7 +39,7 @@ async def test_register_seeds_billing_account(client, db_session):
 @pytest.mark.asyncio
 async def test_pipeline_and_data_health_endpoints(client, db_session, redis):
     _, h = await _make_admin(client, db_session)
-    from app.platform_services.pipeline_health import beat
+    from thor.platform_services.pipeline_health import beat
     await beat("event-relay", redis)
     await beat("audit-writer", redis)
     await beat("risk-consumer", redis)
@@ -76,7 +76,7 @@ async def test_commerce_health_reports_store_services(
         return {"name": name, "ok": True, "status_code": 200,
                 "latency_ms": 1.0, "detail": "ready"}
 
-    monkeypatch.setattr("app.api.routes_platform_ops._probe_commerce_service",
+    monkeypatch.setattr("thor.platform.api.routes_platform_ops._probe_commerce_service",
                         ready)
     for key in ("CATALOG_SERVICE_URL", "ORDER_SERVICE_URL",
                 "ERP_SERVICE_URL", "SUPPORT_SERVICE_URL"):

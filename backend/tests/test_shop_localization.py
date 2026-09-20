@@ -32,7 +32,7 @@ def test_localized_base_lang_fallback():
 
 async def test_categories_localized(client, db_session):
     """分类多语言：/v1/shop/categories?lang= 返回本地化名称。"""
-    from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+    from thor.domain.models import Tenant, PLATFORM_TENANT_SLUG
     from MAPstore.backend.domain.catalog_models import ShopCategory
     from sqlalchemy import select
 
@@ -61,7 +61,7 @@ async def test_categories_localized(client, db_session):
 
 async def test_shop_localized(client, db_session):
     """店铺多语言：入驻带 store_names，前台 /v1/shop/shops/{slug}?lang= 本地化。"""
-    from app.domain.models import SellerShop, Tenant, User, PLATFORM_TENANT_SLUG
+    from thor.domain.models import SellerShop, Tenant, User, PLATFORM_TENANT_SLUG
     from sqlalchemy import select
 
     reg = await client.post("/v1/auth/register", json={

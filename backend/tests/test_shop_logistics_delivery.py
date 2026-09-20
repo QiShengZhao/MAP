@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.infra.db_bindings import ORDER
+from thor_platform.db_bindings import ORDER
 from MAPstore.backend.domain.commerce_order_models import (
     Order, OrderItem, Shipment, TrackingEvent,
 )
@@ -187,7 +187,7 @@ class _Carrier:
 async def test_durable_saga_creates_real_order_shipment_for_shippable_states(
         db_engines, monkeypatch, start_status, already_shipped, total_qty):
     """ERP checkpointing crosses the real Order shipment owner boundary."""
-    from app.infra.db_bindings import ERP
+    from thor_platform.db_bindings import ERP
     from MAPstore.backend.domain.fulfillment_saga_models import ErpFulfillmentSaga
     from MAPstore.backend.domain.commerce_order_models import ShipmentItem
 
@@ -300,7 +300,7 @@ async def _seed_order(maker, *, order_id: str, buyer: str, seller: str,
 async def test_yunexpress_poll_persists_events_in_order_owner_database(
         db_engines, monkeypatch):
     """A YunExpress scan is durable Order data, not transient ERP UI data."""
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.backend.platform_services.yunexpress_client import (
         YunExpressClient,
     )

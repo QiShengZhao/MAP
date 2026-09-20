@@ -8,17 +8,17 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.model_registry.artifact_admission import (
+from thor.intelligence.model_registry.artifact_admission import (
     ModelRegistryArtifactAdmissionService,
 )
-from agent.intelligence.model_registry.service import BenchmarkEvidence, ModelAdmissionError
-from agent.intelligence.training.artifact_object_storage_authority import (
+from thor.intelligence.model_registry.service import BenchmarkEvidence, ModelAdmissionError
+from thor.intelligence.training.artifact_object_storage_authority import (
     ArtifactObjectStorageVerificationAuthority,
 )
-from agent.intelligence.training.artifact_verification import (
+from thor.intelligence.training.artifact_verification import (
     ArtifactObjectStoreVerificationService,
 )
-from app.domain.model_registry_models import Model, ModelArtifact, ModelDeployment, ModelVersion
+from thor.domain.model_registry_models import Model, ModelArtifact, ModelDeployment, ModelVersion
 
 
 PAYLOAD = b"registered-model-artifact-v1"

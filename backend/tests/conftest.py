@@ -27,27 +27,27 @@ import httpx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
-from app.infra.db_base import Base
+from thor_platform.db_base import Base
 from MAPstore.backend.domain import (  # noqa: E402,F401
     c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
-    commerce_order_models, d3_inventory_integrity, d4_openapi_models,
-    d6_data_transfer, e1_notifications, e2_customers, e3_b2b, e4_apac,
-    erp_models, fulfillment_saga_models, order_event_models, order_models,
-    support_models,
+    commerce_order_models, content_product_models, d3_inventory_integrity,
+    d4_openapi_models, d6_data_transfer, e1_notifications, e2_customers,
+    e3_b2b, e4_apac, erp_models, fulfillment_saga_models, order_event_models,
+    order_models, support_models,
 )
-from agent.domain import models as agent_models  # noqa: E402,F401
+from thor.domain import models as agent_models  # noqa: E402,F401
 # Agent 版本表不在共享 ``app.domain`` 初始化时自动加载，以免
 # MAPstore 微服务反向激活 Agent 副作用。测试套件同时覆盖平台与
 # Agent，必须在 create_all 之前显式登记这些表，否则测试顺序会导致
 # 监听器已激活但 workflow_versions 尚未建表。
-from app.domain import version_models as _version_models  # noqa: E402,F401
+from thor.domain import version_models as _version_models  # noqa: E402, F401
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _dispose_app_engines():
     """会话结束时关掉 app 模块级 engine，否则整个 pytest 进程退不出去。
 
-    ``app/infra/db.py`` 在 **import 时**就建了 ``engine``（测试环境指向
+    ``thor_platform/db.py`` 在 **import 时**就建了 ``engine``（测试环境指向
     sqlite+aiosqlite:///:memory:），``session_maker()`` 还会按逻辑库另建几个。
     aiosqlite 的 ``Connection`` 是 ``threading.Thread`` 子类且**非守护**，只有
     ``close()`` 才会让 worker 线程退出。没人 dispose 这些 engine，线程就一直
@@ -66,7 +66,7 @@ def _dispose_app_engines():
     yield
     import asyncio
 
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     async def _close() -> None:
         engines = [db_mod.engine]
@@ -102,7 +102,7 @@ async def db_engines(tmp_path):
     every tiny test database (fast and convenient), but route ORM writes by the
     authoritative TABLE_DB registry.
     """
-    from app.infra.db_bindings import LOGICAL_DBS
+    from thor_platform.db_bindings import LOGICAL_DBS
 
     engines = {
         name: create_async_engine(
@@ -120,13 +120,13 @@ async def db_engines(tmp_path):
 @pytest.fixture
 async def db_engine(db_engines):
     """Compatibility handle for platform/agent unit tests."""
-    from app.infra.db_bindings import PLATFORM
+    from thor_platform.db_bindings import PLATFORM
     return db_engines[PLATFORM]
 
 
 @pytest.fixture
 async def db_session(db_engines):
-    from app.infra.db_bindings import PLATFORM, TABLE_DB
+    from thor_platform.db_bindings import PLATFORM, TABLE_DB
 
     binds = {
         mapper.class_: db_engines[TABLE_DB.get(mapper.local_table.name,
@@ -151,17 +151,17 @@ async def _session_ctx(factory):
 
 @pytest.fixture
 async def client(redis, db_engines, monkeypatch):
-    from app import main
-    from app.infra import redis_client, db
+    from thor.platform import main
+    from thor_platform import redis_client, db
     from MAPstore.services import shop_common as shop_common_mod
     from MAPstore.services.shop_catalog.main import app as catalog_app
     from MAPstore.services.shop_order.main import app as order_app
     from MAPstore.services.shop_support.main import app as support_app
     from MAPstore.services.shop_erp.main import app as erp_app
-    from agent.main import app as agent_app
-    from app.analytics.data_api import data_api as analytics_data_api
-    from app.analytics.metrics.registry import registry as metric_registry
-    from app.config import settings
+    from thor.main import app as agent_app
+    from thor.data.analytics.data_api import data_api as analytics_data_api
+    from thor.data.analytics.metrics.registry import registry as metric_registry
+    from thor_platform.config import settings
 
     # A request-level integration test runs in split-service mode.  Unit tests
     # that call an owner function directly retain their explicit local session
@@ -176,7 +176,7 @@ async def client(redis, db_engines, monkeypatch):
     }.items():
         monkeypatch.setattr(settings, service, url)
 
-    from app.infra.db_bindings import PLATFORM, TABLE_DB
+    from thor_platform.db_bindings import PLATFORM, TABLE_DB
 
     factories = {
         name: async_sessionmaker(engine, expire_on_commit=False)
@@ -270,7 +270,7 @@ async def client(redis, db_engines, monkeypatch):
     # definitions.  Refreshing while owning the fixture session leaves the
     # registry cache self-contained, so synchronous Data API calls never try
     # to move the fixture's AsyncEngine across event loops.
-    from app.analytics.data_api import DatabaseMetricRegistry
+    from thor.data.analytics.data_api import DatabaseMetricRegistry
 
     async with factory() as s:
         await metric_registry.seed_core(s)
@@ -283,7 +283,7 @@ async def client(redis, db_engines, monkeypatch):
     monkeypatch.setattr(analytics_data_api, "registry", test_registry)
     analytics_data_api.clear_cache()
 
-    from app.runtime import budget as budget_mod
+    from thor.llm_runtime import budget as budget_mod
     monkeypatch.setattr(budget_mod, "redis_client", redis)
     # Cached values live in this fixture's isolated fake Redis; only the
     # process-local single-flight locks need resetting between databases.

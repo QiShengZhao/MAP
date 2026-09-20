@@ -1,16 +1,16 @@
 import pytest
 from fastapi import HTTPException
 
-from app.api.deps import (AuthContext, check_run_access,
+from thor.api.deps import (AuthContext, check_run_access,
                           check_session_access)
-from app.api.routes_ws import authenticate_websocket, validate_workspace_access
-from app.domain.models import (ApprovalRequest, Artifact, Run, SandboxSession,
+from thor.platform.api.routes_ws import authenticate_websocket, validate_workspace_access
+from thor.domain.models import (ApprovalRequest, Artifact, Run, SandboxSession,
                                Session, Workspace, WorkspaceMember)
-from app.security.jwt_keys import issue_access, issue_refresh
+from thor.security.jwt_keys import issue_access, issue_refresh
 
 
 async def test_websocket_rejects_refresh_token(db_session, redis, monkeypatch):
-    from app.api import routes_ws
+    from thor.platform.api import routes_ws
 
     monkeypatch.setattr(routes_ws, "redis_client", redis)
     token = issue_refresh("user-1", "tenant-1")
@@ -21,7 +21,7 @@ async def test_websocket_rejects_refresh_token(db_session, redis, monkeypatch):
 
 async def test_websocket_rejects_client_tenant_mismatch(
         db_session, redis, monkeypatch):
-    from app.api import routes_ws
+    from thor.platform.api import routes_ws
 
     monkeypatch.setattr(routes_ws, "redis_client", redis)
     token = issue_access("user-1", "tenant-1", "member")
@@ -32,7 +32,7 @@ async def test_websocket_rejects_client_tenant_mismatch(
 
 async def test_websocket_rejects_shared_disabled_user_marker(
         db_session, redis, monkeypatch):
-    from app.api import routes_ws
+    from thor.platform.api import routes_ws
 
     monkeypatch.setattr(routes_ws, "redis_client", redis)
     await redis.set("auth:deny:user:user-1", "1")
@@ -116,9 +116,9 @@ async def test_tenant_admin_may_access_run_without_workspace_membership(
 
 
 async def test_workspace_scoped_operational_lists_do_not_leak(db_session):
-    from app.api.routes_approval import list_pending
-    from app.api.routes_artifact import list_artifacts
-    from app.api.routes_sandbox import list_sandboxes
+    from thor.api.routes_approval import list_pending
+    from thor.api.routes_artifact import list_artifacts
+    from thor.api.routes_sandbox import list_sandboxes
 
     workspace = Workspace(
         id="workspace-assets", tenant_id="tenant-1", name="Assets")

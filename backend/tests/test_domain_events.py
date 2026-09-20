@@ -69,7 +69,7 @@ def test_envelope_timestamp_is_when_it_happened_not_when_published():
 
 async def test_enqueue_records_the_request_trace(db_session):
     """入队时自动带上当前请求的关联标识，调用方不必逐层传参。"""
-    from app.infra.trace import reset_trace_id, set_trace_id
+    from thor.platform.infra.trace import reset_trace_id, set_trace_id
 
     token = set_trace_id("req-xyz")
     try:
@@ -102,7 +102,7 @@ async def test_no_request_context_leaves_trace_empty(db_session):
 
 def test_trace_id_prefers_the_inbound_header():
     """上游传来的关联标识要沿用，自己另起一个等于把链路从中间截断。"""
-    from app.infra.trace import trace_id_from_headers
+    from thor.platform.infra.trace import trace_id_from_headers
 
     assert trace_id_from_headers({"x-request-id": "up-1"}) == "up-1"
     assert trace_id_from_headers({"x-correlation-id": "up-2"}) == "up-2"
@@ -288,7 +288,7 @@ async def test_unchanged_price_emits_nothing(db_session):
 
 async def test_price_events_dedupe_within_one_request(db_session):
     """同一次请求里重复调用只入队一条，但真实的来回改价各发各的。"""
-    from app.infra.trace import reset_trace_id, set_trace_id
+    from thor.platform.infra.trace import reset_trace_id, set_trace_id
 
     token = set_trace_id("req-price")
     try:

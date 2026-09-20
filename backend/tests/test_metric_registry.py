@@ -1,9 +1,9 @@
 """3I0 Metric Registry contract tests (RED/GREEN evidence)."""
 import pytest
 
-from app.domain import metric_models  # noqa: F401
-from app.infra import metric_repo as repo
-from app.analytics.metrics.registry import CORE_METRICS, registry
+from thor.domain import metric_models  # noqa: F401
+from thor.governance import metric_repo as repo
+from thor.data.analytics.metrics.registry import CORE_METRICS, registry
 
 
 pytestmark = pytest.mark.asyncio

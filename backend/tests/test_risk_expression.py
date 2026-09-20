@@ -1,6 +1,6 @@
 import pytest
 
-from app.risk.expression import ExpressionError, evaluate
+from thor.risk.expression import ExpressionError, evaluate
 
 CTX = {"tool_call_rate": 42.0, "error_rate": 0.31, "cost_per_min": 1.8,
        "distinct_tools": 7}

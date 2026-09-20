@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.rsi.guard import RSIPermissionError
-from agent.engine.rsi.text_path import PromptVariant
-from agent.engine.rsi.variant_generation import (GeneratedVariant,
+from thor.engine.contracts import ContractError
+from thor.engine.rsi.guard import RSIPermissionError
+from thor.engine.rsi.text_path import PromptVariant
+from thor.engine.rsi.variant_generation import (GeneratedVariant,
                                                LLMVariantGenerator,
                                                MetaPrompt,
                                                StaticVariantGenerator,
@@ -259,7 +259,7 @@ def test_outcome_rejects_duplicate_slot_ids():
 def test_engine_modules_do_not_import_packs_or_llm_runtime(module_path):
     src = Path(module_path).read_text(encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("app.packs", "app.runtime", "openai", "anthropic")
+    banned = ("thor.packs", "thor.runtime", "openai", "anthropic")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

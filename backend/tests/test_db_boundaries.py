@@ -12,36 +12,37 @@ from pathlib import Path
 
 import pytest
 
-from app.infra import db_bindings as bind
-from app.domain import models
+from thor_platform import db_bindings as bind
+from thor.domain import models
 from MAPstore.backend.domain import erp_models  # noqa: F401  确保 erp_* 表进入登记检查
 from MAPstore.backend.domain import catalog_models  # noqa: F401
 from MAPstore.backend.domain import commerce_order_models  # noqa: F401
 from MAPstore.backend.domain import support_models  # noqa: F401
 from MAPstore.backend.domain import order_models  # noqa: F401
+from MAPstore.backend.domain import content_product_models  # noqa: F401
 from MAPstore.backend.domain import order_event_models  # noqa: F401
 from MAPstore.backend.domain import marketing_models  # noqa: F401
-from agent.domain import models as agent_models  # noqa: F401
+from thor.domain import models as agent_models  # noqa: F401
 from MAPstore.backend.domain import c4_product_model  # noqa: F401
 from MAPstore.backend.domain import c5_storefront_models  # noqa: F401
 from MAPstore.backend.domain import c6_ugc_models  # noqa: F401
 from MAPstore.backend.domain import d3_inventory_integrity  # noqa: F401
-from app.domain import d5_roles  # noqa: F401
+from thor.domain import d5_roles  # noqa: F401
 from MAPstore.backend.domain import d4_openapi_models  # noqa: F401
 from MAPstore.backend.domain import d6_data_transfer  # noqa: F401
 from MAPstore.backend.domain import e1_notifications  # noqa: F401
 from MAPstore.backend.domain import e2_customers  # noqa: F401
 from MAPstore.backend.domain import e3_b2b  # noqa: F401
 from MAPstore.backend.domain import e4_apac  # noqa: F401
-from app.domain import rsi_models  # noqa: F401
-from app.domain import version_models  # noqa: F401  3A0-4 版本表四张
-from app.domain import eval_models  # noqa: F401
-from app.domain import guard_models  # noqa: F401  3A0-8b guard_targets/exogenous_shocks
-from app.domain import reward_models  # noqa: F401  3B3-1
-from app.domain import annotation_models  # noqa: F401  3B5-1
-from app.domain import preference_models  # noqa: F401  3B5-3
-from app.domain import lineage_models  # noqa: F401  3A6-1
-from app.domain import optimization_models  # noqa: F401  3C0-1
+from thor.domain import rsi_models  # noqa: F401
+from thor.domain import version_models  # noqa: F401  3A0-4 版本表四张
+from thor.domain import eval_models  # noqa: F401
+from thor.domain import guard_models  # noqa: F401  3A0-8b guard_targets/exogenous_shocks
+from thor.domain import reward_models  # noqa: F401  3B3-1
+from thor.domain import annotation_models  # noqa: F401  3B5-1
+from thor.domain import preference_models  # noqa: F401  3B5-3
+from thor.domain import lineage_models  # noqa: F401  3A6-1
+from thor.domain import optimization_models  # noqa: F401  3C0-1
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVICES = _REPO_ROOT / "MAPstore" / "services"
@@ -70,7 +71,7 @@ _MODEL_TABLE = {
 
 def test_platform_models_define_only_platform_owned_orm():
     """Platform's canonical model file may not define or re-export commerce."""
-    path = _REPO_ROOT / "backend" / "app" / "domain" / "models.py"
+    path = _REPO_ROOT / "thor" / "domain" / "models.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     defined_tables = set()
     for node in tree.body:
@@ -85,7 +86,7 @@ def test_platform_models_define_only_platform_owned_orm():
     foreign = {table for table in defined_tables
                if bind.TABLE_DB.get(table, bind.PLATFORM) != bind.PLATFORM}
     assert not foreign, f"platform models defines foreign ORM: {sorted(foreign)}"
-    forbidden = {"MAPstore.backend.domain", "agent.domain"}
+    forbidden = {"MAPstore.backend.domain", "thor.domain"}
     imported = {node.module for node in ast.walk(tree)
                 if isinstance(node, ast.ImportFrom) and node.module}
     assert not any(any(module == root or module.startswith(root + ".")
@@ -93,18 +94,17 @@ def test_platform_models_define_only_platform_owned_orm():
 
 
 def test_platform_runtime_does_not_import_service_owned_orm():
-    """backend/app runtime is transport-only at commerce/Agent boundaries."""
-    root = _REPO_ROOT / "backend" / "app"
+    """thor/platform runtime is transport-only at commerce/Agent boundaries."""
+    root = _REPO_ROOT / "thor" / "platform"
     offenders = []
     for path in root.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom) or not node.module:
                 continue
-            if (node.module.startswith("MAPstore.backend.domain")
-                    or node.module.startswith("agent.domain")):
+            if node.module.startswith("MAPstore.backend.domain"):
                 offenders.append(f"{path.relative_to(_REPO_ROOT)}:{node.lineno}")
-            if node.module == "app.domain.models":
+            if node.module == "thor.domain.models":
                 foreign_names = [alias.name for alias in node.names
                                  if alias.name in _MODEL_TABLE
                                  and bind.TABLE_DB.get(
@@ -242,11 +242,11 @@ async def test_split_script_end_to_end(tmp_path, monkeypatch):
     import os
     from sqlalchemy import select, text
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from app.domain.models import Tenant
-    from app.infra.db_base import Base
+    from thor.domain.models import Tenant
+    from thor_platform.db_base import Base
     from MAPstore.backend.domain.support_models import (SupportMessage,
                                                          SupportTicket)
-    from scripts import split_databases as split
+    from thor.scripts import split_databases as split
 
     src_url = f"sqlite+aiosqlite:///{tmp_path}/platform.db"
     sup_url = f"sqlite+aiosqlite:///{tmp_path}/support.db"
@@ -287,7 +287,7 @@ async def test_owned_bootstrap_isolated_and_idempotent(tmp_path):
     """Each physical DB gets only owned tables, constraints, and indexes."""
     from sqlalchemy import inspect
     from sqlalchemy.ext.asyncio import create_async_engine
-    from scripts import split_databases as split
+    from thor.scripts import split_databases as split
 
     metadata_tables = set(split.Base.metadata.tables)
     for domain in bind.LOGICAL_DBS:
@@ -337,7 +337,7 @@ def test_shop_erp_routes_bound_to_erp_session():
     CATALOG_DATABASE_URL，残留的平台会话会让 ERP 路由静默跨库断链，这里直接
     检查每个路由解析后的依赖对象，防回归。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.services.shop_erp import api as erp_api
     from MAPstore.services.shop_erp.mcp_server import router as erp_mcp_router
 
@@ -377,7 +377,7 @@ def test_catalog_internal_routes_use_catalog_session_only():
     constant: a route accidentally adding ``get_db``/``get_db_erp`` would fail
     before it could touch another physical database.
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.services.shop_catalog import internal_api
 
     assert internal_api.get_db.__name__ == "get_db_catalog"
@@ -397,7 +397,7 @@ async def test_catalog_bootstrap_has_no_order_or_erp_tables(tmp_path):
     """Five independent SQLite bootstraps keep Catalog physically isolated."""
     from sqlalchemy import inspect
     from sqlalchemy.ext.asyncio import create_async_engine
-    from scripts import split_databases as split
+    from thor.scripts import split_databases as split
 
     engines = {}
     try:
@@ -436,8 +436,8 @@ async def test_catalog_bootstrap_has_no_order_or_erp_tables(tmp_path):
 ])
 def test_missing_domain_url_fails_closed(monkeypatch, domain, setting):
     """A missing split URL may never silently route to platform DB."""
-    from app.config import settings
-    from app.infra import db
+    from thor_platform.config import settings
+    from thor_platform import db
 
     monkeypatch.setattr(settings, setting, "")
     monkeypatch.setattr(settings, "DB_ALLOW_SHARED_FALLBACK", False)
@@ -465,13 +465,13 @@ def test_shop_erp_has_no_dynamic_orm_escape_hatch():
                 for alias in node.names:
                     if alias.name == "importlib":
                         violations.append(f"{path}: import importlib")
-                    if alias.name == "app.domain.models":
+                    if alias.name == "thor.domain.models":
                         violations.append(
-                            f"{path}: import app.domain.models (module alias bypass)")
+                            f"{path}: import thor.domain.models (module alias bypass)")
             if isinstance(node, ast.ImportFrom) and node.module == "importlib":
                 violations.append(f"{path}: from importlib import ...")
             if isinstance(node, ast.ImportFrom) \
-                    and node.module == "app.domain.models":
+                    and node.module == "thor.domain.models":
                 violations.append(
                     f"{path}: direct app.domain.models import")
             if isinstance(node, ast.Call):

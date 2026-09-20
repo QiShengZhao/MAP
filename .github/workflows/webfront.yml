@@ -10,16 +10,14 @@ on:
     paths:
       - "MAPstore/webfront/**"
       - "MAPstore/static/erp/**"
-      - "webfront/package.json"
-      - "webfront/package-lock.json"
+      - "thor/webfront/**"
       - ".github/workflows/webfront.yml"
   pull_request:
     branches: [main]
     paths:
       - "MAPstore/webfront/**"
       - "MAPstore/static/erp/**"
-      - "webfront/package.json"
-      - "webfront/package-lock.json"
+      - "thor/webfront/**"
       - ".github/workflows/webfront.yml"
 
 concurrency:
@@ -30,38 +28,41 @@ jobs:
   typecheck-and-build:
     name: typecheck + route smoke + build
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: webfront
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
-          cache-dependency-path: webfront/package-lock.json
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install MAPstore dependencies
-        working-directory: MAPstore/webfront
-        # MAPstore is an independent workspace because its release artifacts
-        # and deployment cadence differ from the platform console.
+      - name: Install Thor frontend dependencies
+        working-directory: thor/webfront
         run: npm install --ignore-scripts
 
-      - name: Typecheck all workspaces
+      - name: Install Commerce frontend dependencies
+        working-directory: MAPstore/webfront
+        run: npm install --ignore-scripts
+
+      - name: Typecheck Thor workspaces
+        working-directory: thor/webfront
+        run: npm run typecheck
+
+      - name: Typecheck Commerce workspaces
+        working-directory: MAPstore/webfront
         run: npm run typecheck
 
       - name: Route registry smoke (erp + console navigation)
+        working-directory: thor/webfront
         run: npm run route-smoke
 
-      - name: Build ERP
-        run: npm run build:erp
-
-      - name: Build Console
+      - name: Build Thor Console
+        working-directory: thor/webfront
         run: npm run build:console
 
-      - name: Build Shopfront
+      - name: Build Commerce ERP
+        working-directory: MAPstore/webfront
+        run: npm run build:erp
+
+      - name: Build Commerce Shopfront
+        working-directory: MAPstore/webfront
         run: npm run build:shopfront

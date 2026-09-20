@@ -19,7 +19,7 @@ def test_legacy_intelligence_modules_are_removed() -> None:
     )
 
     for suffix in module_names:
-        canonical = importlib.import_module(f"agent.intelligence.{suffix}")
+        canonical = importlib.import_module(f"thor.intelligence.{suffix}")
         assert canonical.__file__ is not None
         assert "/agent/intelligence/" in canonical.__file__
         with pytest.raises(ModuleNotFoundError):
@@ -28,7 +28,7 @@ def test_legacy_intelligence_modules_are_removed() -> None:
 
 
 def test_experiment_public_api_is_available_from_canonical_namespace() -> None:
-    canonical = importlib.import_module("agent.intelligence.experiment")
+    canonical = importlib.import_module("thor.intelligence.experiment")
 
     for name in ("create_experiment", "assign_unit", "record_result"):
         assert callable(getattr(canonical, name))
