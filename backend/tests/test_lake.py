@@ -21,13 +21,13 @@ import pyarrow.parquet as pq
 import pytest
 from sqlalchemy import select
 
-from app.config import settings
-from app.domain.models import Run, RunEvent, RunStatus, Session, Tenant
-from agent.domain.models import AgentTrajectory
-from app.eventbus import event_archiver
-from app.infra import lake
-from app.infra.object_storage import object_storage
-from agent.intelligence.trajectory_archive import (_steps_to_parquet_bytes,
+from thor_platform.config import settings
+from thor.domain.models import Run, RunEvent, RunStatus, Session, Tenant
+from thor.domain.models import AgentTrajectory
+from thor.data.eventbus import event_archiver
+from thor.data import lake
+from thor_platform.object_storage import object_storage
+from thor.intelligence.trajectory_archive import (_steps_to_parquet_bytes,
                                                        archive_run, build_steps,
                                                        trajectory_key,
                                                        trajectory_parquet_key)
@@ -293,7 +293,7 @@ async def test_event_archiver_batches_and_writes_real_objects(minio_endpoint,
     async def _noop_beat(name):
         return None
 
-    import app.platform_services.pipeline_health as ph
+    import thor.platform_services.pipeline_health as ph
     monkeypatch.setattr(ph, "beat", _noop_beat)
 
     when = datetime(2026, 8, 17, 9, 30, 0, tzinfo=timezone.utc)
@@ -398,7 +398,7 @@ async def test_event_archiver_separates_tenants_into_different_objects(
     async def _noop_beat(name):
         return None
 
-    import app.platform_services.pipeline_health as ph
+    import thor.platform_services.pipeline_health as ph
     monkeypatch.setattr(ph, "beat", _noop_beat)
 
     tenant_a = f"t-a-{uuid.uuid4().hex[:8]}"

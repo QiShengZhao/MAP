@@ -10,8 +10,8 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "backend/scripts/verify_commerce_delivery_e2e.py"
-RELEASE_GATE = ROOT / "backend/scripts/shop_release_gate.sh"
+SCRIPT = ROOT / "thor/scripts/verify_commerce_delivery_e2e.py"
+RELEASE_GATE = ROOT / "thor/scripts/shop_release_gate.sh"
 SPEC = importlib.util.spec_from_file_location("commerce_delivery_gate", SCRIPT)
 assert SPEC and SPEC.loader
 GATE = importlib.util.module_from_spec(SPEC)

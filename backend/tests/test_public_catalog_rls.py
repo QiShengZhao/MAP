@@ -5,7 +5,7 @@ import uuid
 import pytest
 from sqlalchemy import create_engine, text
 
-from app.infra.public_catalog import apply_upgrade, apply_downgrade, schema_issues
+from thor.platform.infra.public_catalog import apply_upgrade, apply_downgrade, schema_issues
 
 
 def test_public_catalog_policies_with_unprivileged_role():
@@ -69,7 +69,7 @@ async def test_marketplace_query_with_asyncpg_and_context_cleanup(monkeypatch):
     from sqlalchemy.engine import make_url
     from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
     from sqlalchemy.schema import CreateTable
-    from app.infra.catalog_search_schema import apply_upgrade as search_upgrade
+    from thor.platform.infra.catalog_search_schema import apply_upgrade as search_upgrade
     from MAPstore.backend.domain.catalog_models import Product, ProductVariant, ProductReview
     from MAPstore.services.shop_catalog import api
     engine = create_async_engine(make_url(url).set(drivername='postgresql+asyncpg'))

@@ -11,7 +11,7 @@ from MAPstore.backend.domain.d4_openapi_models import (MerchantApiKey,
                                            WebhookSubscription)
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from MAPstore.backend.domain.catalog_models import Product
-from app.security.secret_box import SecretBoxError
+from thor.security.secret_box import SecretBoxError
 from MAPstore.services.shop_erp.openapi import (
     KEY_PREFIX, _hash_key, _mask, _validate_scopes, check_merchant_rate,
     new_api_key_plain, verify_merchant_api_key)
@@ -90,7 +90,7 @@ async def test_distributed_rate_limit_shares_redis_counter(monkeypatch):
         async def ttl(self, key):
             return 17
 
-    import app.platform_services.ratelimit as ratelimit
+    import thor.platform.platform_services.ratelimit as ratelimit
     monkeypatch.setattr(ratelimit, "redis_client", FakeRedis())
     first = await ratelimit.allow_distributed("merchant:tenant:key:path",
                                              limit=1, window=60)
@@ -205,7 +205,7 @@ async def test_signature_is_over_actual_canonical_body(db_session, monkeypatch):
 
 async def test_create_subscription_refuses_plaintext_secret_without_master_key(
         db_session, monkeypatch):
-    from app import config
+    from thor_platform import config
     monkeypatch.setattr(config.settings, "SECRET_ENCRYPTION_KEYS", "")
     sub = await create_subscription(db_session, tenant_id=TENANT,
                                     url="https://example.com/hook",

@@ -13,12 +13,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 
-from app.config import settings
-from app.infra.db import get_db_for, set_service_context
-from app.infra.db_bindings import ERP
-from app.infra.trace import get_trace_id
+from thor_platform.config import settings
+from thor_platform.db import get_db_for, set_service_context
+from thor_platform.db_bindings import ERP
+from thor.platform.infra.trace import get_trace_id
 from MAPstore.runtime.auth import AuthContext
-from app.observability.shop_t15_signals import (
+from thor_platform.observability.shop_t15_signals import (
     default_t15_emitter,
     emit_persisted_t15_exception,
     emit_storefront_publish_conflict,
@@ -475,7 +475,7 @@ class DeliveryFileIn(BaseModel):
 @router.post('/delivery-file', dependencies=[Depends(verify_internal)])
 async def private_delivery_file(req: DeliveryFileIn):
     import base64
-    from app.infra.object_storage import object_storage
+    from thor_platform.object_storage import object_storage
     if not req.key.startswith(f'deliverables/{req.tenant_id}/') or '..' in req.key:
         raise HTTPException(404, 'file not found')
     try:
@@ -495,7 +495,7 @@ class SaleReadinessIn(BaseModel):
 async def sale_readiness(req: SaleReadinessIn, db=Depends(get_db)):
     from datetime import timedelta
     from sqlalchemy import func
-    from app.infra.service_client import catalog_client
+    from thor.platform.infra.service_client import catalog_client
     from MAPstore.services.sale_policy import validate_sale_policy
     from MAPstore.backend.domain.erp_models import ErpCarrier
     from MAPstore.backend.domain.d3_inventory_integrity import ErpInventoryLot
@@ -542,7 +542,7 @@ async def lot_availability(tenant_id: str, product_id: str, variant_id: str = ''
 @router.post('/verify-document', dependencies=[Depends(verify_internal)])
 async def verify_document(req: DeliveryFileIn):
     import hashlib
-    from app.infra.object_storage import object_storage
+    from thor_platform.object_storage import object_storage
     if not req.key.startswith(f'certificates/{req.tenant_id}/') or '..' in req.key:
         raise HTTPException(404, 'document not found')
     try:

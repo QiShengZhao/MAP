@@ -2,7 +2,7 @@
 
 商城前台已经是 ``MAPstore/webfront`` 下的 React 应用；这里直接检查它的
 TypeScript 字典和 provider，避免测试重新依赖已删除的 workbuddy 或旧版
-``backend/app/static/js`` 商城。
+``thor/platform/static/js`` 商城。
 """
 
 import re
@@ -77,9 +77,9 @@ def test_provider_uses_mapstore_i18n_and_no_legacy_shop_assets():
     src = (SHOP_SRC / "App.tsx").read_text(encoding="utf-8")
     assert 'from "@/i18n"' in src
     assert "I18nProvider" in src
-    assert not (ROOT / "backend/app/static/js/shop.js").exists()
-    assert not (ROOT / "backend/app/static/js/i18n.js").exists()
-    assert not (ROOT / "backend/app/static/js/locales").exists()
+    assert not (ROOT / "thor/platform/static/js/shop.js").exists()
+    assert not (ROOT / "thor/platform/static/js/i18n.js").exists()
+    assert not (ROOT / "thor/platform/static/js/locales").exists()
 
 
 def test_locale_keys_only_fall_back_to_english():

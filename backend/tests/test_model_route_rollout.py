@@ -5,13 +5,13 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from agent.engine.eval.change_gate import (
+from thor.engine.eval.change_gate import (
     ChangeDescriptor,
     ChangeGateReport,
     ChangeType,
 )
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.optimization_job import (
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.optimization_job import (
     CandidateEvaluation,
     HumanConfirmation,
     OptimizationCandidate,
@@ -19,21 +19,11 @@ from agent.engine.rsi.optimization_job import (
     OptimizationObjective,
     SearchSpace,
 )
-from app.domain.model_registry_models import (
-    ModelProvider,
-    ModelRoutePolicy,
-)
-from app.domain.optimization_models import OptimizationCandidateRecord
-from app.infra.model_registry_adapter import (
-    ModelRoutePolicyUnavailable,
-    RegistryModelResolver,
-)
-from app.infra.model_route_rollout import (
-    ModelRouteRolloutError,
-    apply_gated_route_job,
-    rollback_route_policy,
-)
-from app.runtime.model_router import AllProvidersFailed, ModelRouter
+from thor.domain.model_registry_models import ModelProvider, ModelRoutePolicy
+from thor.domain.optimization_models import OptimizationCandidateRecord
+from thor.governance.model_registry_adapter import ModelRoutePolicyUnavailable, RegistryModelResolver
+from thor.governance.model_route_rollout import ModelRouteRolloutError, apply_gated_route_job, rollback_route_policy
+from thor.llm_runtime.model_router import AllProvidersFailed, ModelRouter
 
 
 TENANT = "tenant-route"
@@ -265,8 +255,8 @@ class _RouteRegistry:
 @pytest.mark.asyncio
 async def test_router_consumes_policy_and_policy_failure_is_fail_closed(
         monkeypatch):
-    from app.config import settings
-    from app.runtime import model_router as router_module
+    from thor_platform.config import settings
+    from thor.llm_runtime import model_router as router_module
 
     monkeypatch.setattr(settings, "MODEL_ROUTE_POLICY_ENABLED", True)
     monkeypatch.setattr(settings, "ROUTE_STRATEGY", "priority")

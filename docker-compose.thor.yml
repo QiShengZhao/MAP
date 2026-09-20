@@ -1,0 +1,679 @@
+# Thor docker-compose (数据中台 + AI Agent)
+# 使用: docker-compose -f docker-compose.thor.yml up
+# 包含: Thor 服务 + 共享基础设施（postgres/redis/minio/nacos/kafka）
+# 完整栈（含 Commerce）请用 docker-compose.yml
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      CATALOG_DATABASE_URL: ''
+      ORDER_DATABASE_URL: ''
+      SUPPORT_DATABASE_URL: ''
+      ERP_DATABASE_URL: ''
+      DB_ALLOW_SHARED_FALLBACK: 'false'
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
+      ORDER_SERVICE_URL: http://shop-order:8000
+      SUPPORT_SERVICE_URL: http://shop-support:8000
+      ERP_SERVICE_URL: http://shop-erp:8000
+      DORIS_HOST: doris-fe
+      DORIS_QUERY_PORT: '9030'
+      DORIS_DATABASE: thor_analytics
+      ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
+      ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
+    ports:
+    - 127.0.0.1:8000:8000
+    depends_on:
+    - postgres
+    - redis
+    - minio
+    volumes:
+    - newapidata:/newapi-data:ro
+    - ./MAPstore/static/erp:/srv/MAPstore/static/erp:ro
+    command: uvicorn thor.platform.main:app --host 0.0.0.0 --port 8000 --workers 2
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  agent:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+    depends_on:
+    - postgres
+    - redis
+    - nacos
+    command: uvicorn thor.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  worker:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+    depends_on:
+    - postgres
+    - redis
+    - minio
+    - nacos
+    volumes:
+    - newapidata:/newapi-data:ro
+    command: python -m thor.execution.worker
+    deploy:
+      replicas: 3
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - python -c "import os,redis; os.kill(1, 0); r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
+        groups=r.xinfo_groups('agent:run:queue'); group=next((g for g in groups if
+        (g.get(b'name') or g.get('name')) in (b'workers','workers')), None); assert
+        group is not None; consumers=r.xinfo_consumers('agent:run:queue','workers');
+        assert any(((c.get(b'name') or c.get('name') or b'').decode() if isinstance(c.get(b'name')
+        or c.get('name'), bytes) else str(c.get(b'name') or c.get('name') or '')).startswith('worker-')
+        and int(c.get(b'idle') or c.get('idle') or 10**9) < 30000 for c in consumers)"
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+  scheduler:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      CATALOG_DATABASE_URL: ''
+      ORDER_DATABASE_URL: ''
+      SUPPORT_DATABASE_URL: ''
+      ERP_DATABASE_URL: ''
+      DB_ALLOW_SHARED_FALLBACK: 'false'
+      PG_HOST: postgres
+      PG_PORT: '5432'
+      PG_USER: agent_admin
+      PG_PASSWORD: agent_admin
+      PG_DATABASE: agent_platform
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
+      ERP_SERVICE_URL: http://shop-erp:8000
+    depends_on:
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    command: python -m thor.scheduling.scheduler
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
+        t=float(r.get('pipeline:heartbeat:scheduler') or 0); raise SystemExit(0 if
+        time.time()-t<120 else 1)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+  platform-db-migrate:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: python thor/scripts/init_db.py
+    profiles:
+    - platform-tools
+  nacos-init:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    env_file: .env
+    depends_on:
+      nacos:
+        condition: service_healthy
+    command: python thor/scripts/init_nacos_config.py
+    profiles:
+    - tools
+  sandbox-reaper:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    env_file: .env
+    command: python -m thor.llm_runtime.sandbox_reaper
+  billing-reporter:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    env_file: .env
+    command: python -m thor.platform_services.billing_reporter
+  burn-monitor:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    env_file: .env
+    command: python -m thor.platform_services.burn_monitor
+  new-api:
+    image: calciumion/new-api:latest
+    restart: unless-stopped
+    ports:
+    - 127.0.0.1:3000:3000
+    environment:
+      INITIAL_ROOT_PASSWORD: ${NEWAPI_ADMIN_PASSWORD:-MapNewApi@2026}
+      SESSION_SECRET: ${NEWAPI_SESSION_SECRET:-thor-newapi-session-secret-0x9f}
+      CRYPTO_SECRET: ${NEWAPI_CRYPTO_SECRET:-thor-newapi-crypto-secret-0x7c}
+    volumes:
+    - newapidata:/data
+  newapi-sync:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+    - newapidata:/newapi-data:ro
+    command: python -m thor.platform_services.newapi_sync
+    depends_on:
+    - new-api
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agent_admin
+      POSTGRES_PASSWORD: agent_admin
+      POSTGRES_DB: agent_platform
+    command:
+    - postgres
+    - -c
+    - wal_level=logical
+    volumes:
+    - pgdata:/var/lib/postgresql/data
+    - ./thor/deploy/postgres-init.sql:/docker-entrypoint-initdb.d/10-runtime-role.sql:ro
+    ports:
+    - 127.0.0.1:5433:5432
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U agent_admin -d agent_platform
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    ports:
+    - 127.0.0.1:6380:6379
+    healthcheck:
+      test:
+      - CMD
+      - redis-cli
+      - ping
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  minio:
+    image: minio/minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+    - 127.0.0.1:29000:9000
+    - 127.0.0.1:29001:9001
+    volumes:
+    - miniodata:/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - curl -fs http://localhost:9000/minio/health/live
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  minio-init:
+    image: minio/minio
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint:
+    - /bin/sh
+    - -c
+    command: "\"mc alias set local http://minio:9000 minioadmin minioadmin &&\n for\
+      \ b in thor-flink-checkpoints thor-doris-cold thor-raw thor-datasets thor-models\
+      \ agent-artifacts; do\n   mc mb --ignore-existing local/$$b;\n done &&\n mc\
+      \ ls local/\"\n"
+    restart: 'no'
+  nacos:
+    image: nacos/nacos-server:v2.5.3
+    restart: unless-stopped
+    ports:
+    - 127.0.0.1:18848:8848
+    - 127.0.0.1:19848:9848
+    environment:
+      MODE: standalone
+      NACOS_AUTH_ENABLE: 'false'
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+      JVM_XMN: 128m
+    volumes:
+    - nacosdata:/home/nacos/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - curl -fs http://localhost:8848/nacos/v1/console/health/liveness || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    restart: unless-stopped
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    restart: unless-stopped
+    mem_limit: 1g
+    depends_on:
+    - zookeeper
+    ports:
+    - 19092:19092
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_HEAP_OPTS: -Xms512M -Xmx512M
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - kafka-broker-api-versions --bootstrap-server localhost:29092 >/dev/null 2>&1
+      interval: 10s
+      timeout: 10s
+      retries: 12
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    restart: 'no'
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint:
+    - /bin/bash
+    - -c
+    command:
+    - "set -e\nfor topic in run-events run-events-json domain-events risk-metrics;\
+      \ do\n  kafka-topics --bootstrap-server kafka:29092 \\\n    --create --if-not-exists\
+      \ --topic \"$${topic}\" \\\n    --partitions 6 --replication-factor 1\ndone\n\
+      echo \"Kafka topics initialized\"\n"
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.5.0
+    restart: unless-stopped
+    depends_on:
+    - kafka
+    ports:
+    - 8081:8081
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:29092
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - curl -fs http://localhost:8081/subjects >/dev/null
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  event-relay:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      EVENT_BUS: kafka
+      EVENT_SERIALIZATION: avro
+      RELAY_MIRROR_JSON: 'true'
+      KAFKA_BOOTSTRAP: kafka:29092
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    command: python -m thor.data.eventbus.relay_consumer
+    depends_on:
+    - kafka
+    - schema-registry
+    - redis
+    deploy:
+      replicas: 2
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
+        t=float(r.get('pipeline:heartbeat:event-relay') or 0); raise SystemExit(0
+        if time.time()-t<120 else 1)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+  audit-writer:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      EVENT_BUS: kafka
+      KAFKA_BOOTSTRAP: kafka:29092
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    command: python -m thor.data.eventbus.audit_consumer
+    depends_on:
+    - kafka
+    - schema-registry
+    - postgres
+    - redis
+    deploy:
+      replicas: 2
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
+        t=float(r.get('pipeline:heartbeat:audit-writer') or 0); raise SystemExit(0
+        if time.time()-t<120 else 1)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+  risk-consumer:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      EVENT_BUS: kafka
+      KAFKA_BOOTSTRAP: kafka:29092
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    command: python -m thor.data.eventbus.risk_consumer
+    depends_on:
+    - kafka
+    - redis
+    - postgres
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
+        t=float(r.get('pipeline:heartbeat:risk-consumer') or 0); raise SystemExit(0
+        if time.time()-t<120 else 1)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+  flink-jobmanager:
+    build:
+      context: .
+      dockerfile: thor/flink/Dockerfile
+    restart: unless-stopped
+    mem_limit: 1g
+    entrypoint:
+    - /opt/flink/configure-flink.sh
+    command: jobmanager
+    ports:
+    - 8082:8081
+    environment:
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://thor-flink-checkpoints/checkpoints/}
+      FLINK_DEPLOYMENT_TARGET: ${FLINK_DEPLOYMENT_TARGET:-local}
+      FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
+      FLINK_S3_ACCESS_KEY: ${FLINK_S3_ACCESS_KEY:-minioadmin}
+      FLINK_S3_SECRET_KEY: ${FLINK_S3_SECRET_KEY:-minioadmin}
+      FLINK_PROPERTIES: 'jobmanager.rpc.address: flink-jobmanager
+
+        jobmanager.memory.process.size: 768m
+
+        restart-strategy.type: exponential-delay
+
+        restart-strategy.exponential-delay.max-backoff: 60s
+
+        '
+    volumes:
+    - flink-checkpoints:/opt/flink/checkpoints
+    depends_on:
+      kafka:
+        condition: service_started
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - -fs
+      - http://localhost:8081/overview
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  flink-taskmanager:
+    build:
+      context: .
+      dockerfile: thor/flink/Dockerfile
+    restart: unless-stopped
+    mem_limit: 1g
+    entrypoint:
+    - /opt/flink/configure-flink.sh
+    command: taskmanager
+    environment:
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://thor-flink-checkpoints/checkpoints/}
+      FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
+      FLINK_S3_ACCESS_KEY: ${FLINK_S3_ACCESS_KEY:-minioadmin}
+      FLINK_S3_SECRET_KEY: ${FLINK_S3_SECRET_KEY:-minioadmin}
+      FLINK_PROPERTIES: 'jobmanager.rpc.address: flink-jobmanager
+
+        taskmanager.numberOfTaskSlots: 4
+
+        taskmanager.memory.process.size: 768m
+
+        taskmanager.memory.flink.size: 576m
+
+        taskmanager.memory.managed.size: 64m
+
+        taskmanager.memory.framework.heap.size: 64m
+
+        taskmanager.memory.framework.off-heap.size: 64m
+
+        taskmanager.memory.jvm-metaspace.size: 128m
+
+        taskmanager.memory.jvm-overhead.min: 64m
+
+        taskmanager.memory.jvm-overhead.max: 64m
+
+        '
+    volumes:
+    - flink-checkpoints:/opt/flink/checkpoints
+    depends_on:
+    - flink-jobmanager
+    - minio
+    deploy:
+      replicas: 1
+  flink-submit:
+    build:
+      context: .
+      dockerfile: thor/flink/Dockerfile
+    depends_on:
+      flink-jobmanager:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    entrypoint:
+    - /opt/flink/configure-flink.sh
+    environment:
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://thor-flink-checkpoints/checkpoints/}
+      FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
+      FLINK_S3_ACCESS_KEY: ${FLINK_S3_ACCESS_KEY:-minioadmin}
+      FLINK_S3_SECRET_KEY: ${FLINK_S3_SECRET_KEY:-minioadmin}
+    volumes:
+    - flink-checkpoints:/opt/flink/checkpoints
+    command:
+    - /bin/bash
+    - -c
+    - "set -e\nif curl -fs http://flink-jobmanager:8081/jobs/overview \\\n   | grep\
+      \ -q '\"name\":\"risk-metric-aggregation\".*\"state\":\"RUNNING\"'; then\n \
+      \ echo \"job already running, skip submit\"; exit 0\nfi\nTARGET=\"${FLINK_DEPLOYMENT_TARGET:-local}\"\
+      \nif [ \"$${TARGET}\" = \"application\" ]; then\n  flink run-application -t\
+      \ local \\\n    --detached \\\n    --jobmanager flink-jobmanager:8081 \\\n \
+      \   --python /opt/jobs/risk_job.py \\\n    -- --kafka-bootstrap kafka:29092\
+      \ --source-topic run-events-json\nelse\n  flink run --detached \\\n    --jobmanager\
+      \ flink-jobmanager:8081 \\\n    --python /opt/jobs/risk_job.py \\\n    -- --kafka-bootstrap\
+      \ kafka:29092 --source-topic run-events-json\nfi\necho \"risk job submitted\
+      \ (target=$${TARGET})\"\n"
+    restart: 'no'
+  semantica:
+    build:
+      context: .
+      dockerfile: thor/semantica_bridge/Dockerfile
+    restart: unless-stopped
+    environment:
+      SEMANTICA_KG_PATH: /data/graph.json
+      SEMANTICA_API_KEY: ${SEMANTICA_API_KEY:-}
+      SEMANTICA_LOG_LEVEL: ${SEMANTICA_LOG_LEVEL:-INFO}
+    volumes:
+    - semantica-data:/data
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+  tests:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    command: pytest
+    profiles:
+    - test
+    environment:
+      ENV: test
+      EVENT_BUS: redis
+      SANDBOX_BACKEND: local
+      JWT_SECRET: test-secret-key-at-least-32-bytes-long!!
+      DATABASE_URL: 'sqlite+aiosqlite:///:memory:'
+  doris-fe:
+    image: apache/doris:fe-4.0.8
+    restart: unless-stopped
+    mem_limit: 3g
+    networks:
+      default: {}
+      doris-net:
+        ipv4_address: 172.30.0.10
+    entrypoint:
+    - /bin/bash
+    - -c
+    command:
+    - 'set -e
+
+      cp /doris-conf/fe.conf /opt/apache-doris/fe/conf/fe.conf
+
+      exec bash init_fe.sh
+
+      '
+    environment:
+      FE_SERVERS: fe1:172.30.0.10:9010
+      FE_ID: '1'
+    volumes:
+    - ./thor/analytics/doris/fe.conf:/doris-conf/fe.conf:ro
+    - doris-fe-meta:/opt/apache-doris/fe/doris-meta
+    - doris-fe-log:/opt/apache-doris/fe/log
+    ports:
+    - 127.0.0.1:8030:8030
+    - 127.0.0.1:9030:9030
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - curl -fs http://localhost:8030/api/health >/dev/null 2>&1
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+  doris-be:
+    image: apache/doris:be-4.0.8
+    restart: unless-stopped
+    mem_limit: 4g
+    depends_on:
+      doris-fe:
+        condition: service_healthy
+    networks:
+      default: {}
+      doris-net:
+        ipv4_address: 172.30.0.11
+    entrypoint:
+    - /bin/bash
+    - -c
+    command:
+    - 'set -e
+
+      cp /doris-conf/be.conf /opt/apache-doris/be/conf/be.conf
+
+      exec bash entry_point.sh
+
+      '
+    environment:
+      FE_SERVERS: fe1:172.30.0.10:9010
+      BE_ADDR: 172.30.0.11:9050
+    volumes:
+    - ./thor/analytics/doris/be.conf:/doris-conf/be.conf:ro
+    - doris-be-storage:/opt/apache-doris/be/storage
+    - doris-be-log:/opt/apache-doris/be/log
+    ports:
+    - 127.0.0.1:8040:8040
+    healthcheck:
+      test:
+      - CMD
+      - bash
+      - -c
+      - (exec 3<>/dev/tcp/127.0.0.1/9060) 2>/dev/null
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+volumes:
+  pgdata: {}
+  shop_catalog_pgdata: {}
+  shop_order_pgdata: {}
+  shop_support_pgdata: {}
+  shop_erp_pgdata: {}
+  miniodata: {}
+  flink-checkpoints: {}
+  newapidata: {}
+  nacosdata: {}
+  doris-fe-meta: {}
+  doris-fe-log: {}
+  doris-be-storage: {}
+  doris-be-log: {}
+  semantica-data: {}

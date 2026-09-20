@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from app.observability.t15_signal_worker import _main, _parser
+from thor_platform.observability.t15_signal_worker import _main, _parser
 
 
 def test_worker_database_url_cli_argument_overrides_erp_environment(monkeypatch):

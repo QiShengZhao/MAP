@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import fakeredis.aioredis
 import pytest
 
-from agent.intelligence.continuous.automation import (
+from thor.intelligence.continuous.automation import (
     AutomationError,
     AutomationLedgerInvalid,
     AutomationLedgerUnavailable,

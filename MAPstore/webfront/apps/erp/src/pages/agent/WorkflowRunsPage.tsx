@@ -9,7 +9,7 @@ import {
   useAuth,
   type WorkflowNodeRun,
   type WorkflowRun,
-} from "@map/shared";
+} from "@shop/shared";
 import { agentApi } from "../../agentApi";
 
 const STATUS_STYLE: Record<string, string> = {

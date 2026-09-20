@@ -3,21 +3,21 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.intelligence.continuous.experiment_promotion_adapter import (
+from thor.intelligence.continuous.experiment_promotion_adapter import (
     ExperimentPromotionAuthority,
     ExperimentPromotionAuthorityError,
 )
-from agent.intelligence.continuous.promotion import (
+from thor.intelligence.continuous.promotion import (
     ControlledPromotionService,
     PromotionReceipt,
     PromotionRequest,
 )
-from agent.intelligence.experiment.service import (
+from thor.intelligence.experiment.service import (
     ExperimentServiceError,
     create_experiment,
     record_result,
 )
-from app.domain.optimization_models import OptimizationCandidateRecord
+from thor.domain.optimization_models import OptimizationCandidateRecord
 
 
 def _request(*, experiment_id, experiment_version, candidate_id, **overrides):

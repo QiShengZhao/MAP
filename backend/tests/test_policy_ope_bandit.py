@@ -2,8 +2,8 @@
 
 import pytest
 
-from agent.intelligence.policy.bandit import BanditError, ContextualBandit
-from agent.intelligence.policy.ope import OPEError, OffPolicyEvaluator
+from thor.intelligence.policy.bandit import BanditError, ContextualBandit
+from thor.intelligence.policy.ope import OPEError, OffPolicyEvaluator
 
 
 EVENTS = [

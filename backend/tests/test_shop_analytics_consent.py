@@ -5,8 +5,8 @@ from hashlib import sha256
 import pytest
 from sqlalchemy import select
 
-from app.config import settings
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant
+from thor_platform.config import settings
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant
 from MAPstore.backend.domain.commerce_order_models import (
     AnalyticsEvent, ShopAnalyticsConsentReceipt,
 )

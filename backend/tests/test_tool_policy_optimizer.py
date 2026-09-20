@@ -6,20 +6,20 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.intelligence_models import Experiment
-from app.domain.optimization_models import OptimizationCandidateRecord, OptimizationJobRecord
-from agent.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
-from agent.engine.eval import scoring
-from agent.engine.eval.held_out import is_held_out
-from agent.engine.eval.runner import DecisionRecord
-from agent.intelligence.dataset.publication import DatasetBuildPublicationReceipt
-from agent.intelligence.policy.bandit import ContextualBandit
-from agent.intelligence.policy.pipeline import PolicyPipeline
-from agent.intelligence.policy.shadow_adapter import (
+from thor.domain.intelligence_models import Experiment
+from thor.domain.optimization_models import OptimizationCandidateRecord, OptimizationJobRecord
+from thor.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+from thor.engine.eval import scoring
+from thor.engine.eval.held_out import is_held_out
+from thor.engine.eval.runner import DecisionRecord
+from thor.intelligence.dataset.publication import DatasetBuildPublicationReceipt
+from thor.intelligence.policy.bandit import ContextualBandit
+from thor.intelligence.policy.pipeline import PolicyPipeline
+from thor.intelligence.policy.shadow_adapter import (
     ExperimentServiceShadowAuthority,
     PolicyShadowAdapter,
 )
-from agent.intelligence.policy.tool_policy_optimizer import (
+from thor.intelligence.policy.tool_policy_optimizer import (
     ToolPolicyDatasetVerificationReceipt,
     ToolPolicyOptimizationConflict,
     ToolPolicyOptimizationError,
@@ -259,7 +259,7 @@ async def test_request_allowlist_env_and_idempotency_conflict_fail_closed(db_ses
     assert await db_session.scalar(select(func.count()).select_from(Experiment)) == 1
     # A fresh optimizer has no in-memory cache: it must replay against the
     # authority-owned candidate/draft instead of requiring caller pre-seeding.
-    from app.infra.db_bindings import PLATFORM
+    from thor_platform.db_bindings import PLATFORM
     factory = async_sessionmaker(db_engines[PLATFORM], expire_on_commit=False)
     async with factory() as second_session:
         durable_retry = await _optimizer(

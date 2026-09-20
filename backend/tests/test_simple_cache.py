@@ -5,7 +5,7 @@ pytestmark = pytest.mark.asyncio
 
 
 async def test_invalidate_prefix_only_matching():
-    from app.infra import simple_cache
+    from thor_platform import simple_cache
 
     await simple_cache.set("cat:list:t1:a", {"x": 1})
     await simple_cache.set("cat:list:t1:b", {"x": 2})

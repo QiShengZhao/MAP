@@ -1,6 +1,6 @@
 async def _seed_run(client):
-    from app.domain.models import Message, Run, RunStatus
-    from app.infra import db as db_mod
+    from thor.domain.models import Message, Run, RunStatus
+    from thor_platform import db as db_mod
 
     credentials = {
         "email": "runner-memory@example.com",
@@ -28,9 +28,9 @@ async def _seed_run(client):
 
 
 async def test_build_history_injects_summary_and_relevant_memory(client):
-    from agent.execution.runner import Runner
-    from app.infra import db as db_mod
-    from agent.memory.service import MemoryService
+    from thor.execution.runner import Runner
+    from thor_platform import db as db_mod
+    from thor.memory.service import MemoryService
 
     reg, workspace_id, run_id, _ = await _seed_run(client)
     async with db_mod.tenant_session(reg["tenant_id"]) as db:
@@ -53,7 +53,7 @@ async def test_build_history_injects_summary_and_relevant_memory(client):
             content="用户偏好中文回复。",
         )
         await db.commit()
-        run = await db.get(__import__("app.domain.models", fromlist=["Run"]).Run, run_id)
+        run = await db.get(__import__("thor.domain.models", fromlist=["Run"]).Run, run_id)
         runner = Runner(reg["tenant_id"], run_id, workspace_id)
         agent = type("Agent", (), {
             "instructions": "Be helpful.",
@@ -70,10 +70,10 @@ async def test_build_history_injects_summary_and_relevant_memory(client):
 
 
 async def test_finish_updates_summary_and_captures_memory(client, monkeypatch):
-    from app.domain.models import Run
-    from agent.execution.runner import Runner
-    from app.infra import db as db_mod
-    from agent.memory.service import MemoryService
+    from thor.domain.models import Run
+    from thor.execution.runner import Runner
+    from thor_platform import db as db_mod
+    from thor.memory.service import MemoryService
 
     reg, workspace_id, run_id, _ = await _seed_run(client)
     async with db_mod.tenant_session(reg["tenant_id"]) as db:

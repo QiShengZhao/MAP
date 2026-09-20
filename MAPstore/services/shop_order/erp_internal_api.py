@@ -26,16 +26,16 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem, PaymentRefundReceipt, RefundRequest, ReturnRequest, SellerLedgerEntry, SellerPayout, Shipment, ShipmentItem, ShopCoupon, ShopSession, TrackingEvent, tracking_event_fingerprint
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 from MAPstore.backend.domain.order_models import B2bOrderHandoff, SubscriptionOrderHandoff
-from app.infra.db import get_db_for, set_tenant_context
-from app.infra.db_bindings import ORDER
-from app.infra.internal_service_auth import (
+from thor_platform.db import get_db_for, set_tenant_context
+from thor_platform.db_bindings import ORDER
+from thor.platform.infra.internal_service_auth import (
     InternalServiceContext, verify_after_sales_internal,
 )
-from app.infra.service_client import catalog_client, platform_client
+from thor.platform.infra.service_client import catalog_client, platform_client
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.backend.platform_services.shop_settlement import (
     apply_payout_webhook, income_report, request_payout, seller_balance,

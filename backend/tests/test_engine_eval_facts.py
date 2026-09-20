@@ -20,15 +20,15 @@ import inspect
 
 import pytest
 
-from agent.engine.contracts import (ApprovalRule, EvalCase, EvalSuite,
+from thor.engine.contracts import (ApprovalRule, EvalCase, EvalSuite,
                                   NoiseModel, SignalSpec, Snapshot,
                                   ToolSpec)
-from agent.engine.eval import scoring
-from agent.engine.eval.facts import FactResult, derive_approval_correct, \
+from thor.engine.eval import scoring
+from thor.engine.eval.facts import FactResult, derive_approval_correct, \
     derive_attribution_valid
-from agent.engine.eval.runner import DecisionRecord, run_case, run_suite
-from agent.engine.eval import runner as runner_mod
-from agent.engine.registry import RegistryError, ToolRegistry
+from thor.engine.eval.runner import DecisionRecord, run_case, run_suite
+from thor.engine.eval import runner as runner_mod
+from thor.engine.registry import RegistryError, ToolRegistry
 
 pytestmark = pytest.mark.asyncio
 

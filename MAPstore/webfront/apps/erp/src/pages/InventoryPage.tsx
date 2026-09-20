@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useInventoryCommand } from "../lib/inventory-command";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type ErpInventoryRow, type ErpWarehouse } from "../api";
 import { Badge, Card, Empty, Field, Loading, Modal, PageHeader, Pagination, Table, fmtTime, inputCls, selectCls, useToast } from "../components/ui";

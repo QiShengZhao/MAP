@@ -2,14 +2,11 @@
 import json
 from datetime import datetime, timedelta
 
-from app.domain.model_registry_models import ModelProvider
-from app.domain.rsi_models import RsiDeploymentRecord
-from app.domain.optimization_models import (
-    OptimizationCandidateRecord,
-    OptimizationJobRecord,
-)
-from app.domain.version_models import PlaybookVersion
-from app.infra.optimization_repo import candidate_evidence_digest
+from thor.domain.model_registry_models import ModelProvider
+from thor.domain.rsi_models import RsiDeploymentRecord
+from thor.domain.optimization_models import OptimizationCandidateRecord, OptimizationJobRecord
+from thor.domain.version_models import PlaybookVersion
+from thor.governance.optimization_repo import candidate_evidence_digest
 
 
 async def _register(client, email, tenant_name):
@@ -22,7 +19,7 @@ async def _register(client, email, tenant_name):
 async def _platform_admin(client, db, email="rsi-admin@example.com"):
     await _register(client, email, "rsi-admin-tenant")
     from sqlalchemy import select
-    from app.domain.models import User
+    from thor.domain.models import User
     user = await db.scalar(select(User).where(User.email == email))
     user.is_platform_admin = True
     await db.commit()

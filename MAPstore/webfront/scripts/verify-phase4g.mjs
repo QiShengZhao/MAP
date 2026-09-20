@@ -5,7 +5,7 @@ const appRoot = resolve(new URL("..", import.meta.url).pathname);
 const repoRoot = resolve(appRoot, "../..");
 const shopRoot = resolve(appRoot, "apps/shopfront");
 const erpRoot = resolve(appRoot, "apps/erp");
-const sharedRoot = resolve(repoRoot, "webfront/packages/shared");
+const sharedRoot = resolve(repoRoot, "MAPstore/webfront/packages/shared");
 const report = [];
 const failures = [];
 function check(label, condition, detail) {

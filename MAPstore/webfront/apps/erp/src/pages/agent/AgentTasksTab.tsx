@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, Spinner, useAuth } from "@map/shared";
+import { ApiClientError, Button, Spinner, useAuth } from "@shop/shared";
 import { Card } from "../../components/ui";
 import type { AgentRun } from "../../api";
 import { agentApi } from "../../agentApi";

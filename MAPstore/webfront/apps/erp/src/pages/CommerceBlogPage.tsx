@@ -2,7 +2,7 @@ import { usePlatformCommerce } from "../platformCommerce";
 // 平台博客管理：列表 + 编辑（多语言 titles/excerpts/bodies）
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, EmptyState, Spinner, type AdminBlogPost, type BlogProductReference } from "@map/shared";
+import { ApiClientError, Button, EmptyState, Spinner, type AdminBlogPost, type BlogProductReference } from "@shop/shared";
 import { QueryError } from "../components/QueryError";
 
 export function CommerceBlogPage() {

@@ -5,10 +5,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.dataset_models import (DATASET_TYPES, Dataset, DatasetSample,
+from thor.domain.dataset_models import (DATASET_TYPES, Dataset, DatasetSample,
                                         DatasetSplit, DatasetVersion, Sample,
                                         Split)
-from app.infra.db_bindings import PLATFORM, TABLE_DB
+from thor_platform.db_bindings import PLATFORM, TABLE_DB
 
 def _dataset(**overrides):
     payload = dict(

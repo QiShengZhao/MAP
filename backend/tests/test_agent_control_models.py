@@ -6,15 +6,8 @@ import pytest
 from sqlalchemy import inspect, select
 from sqlalchemy.dialects import postgresql
 
-from app.domain.agent_control_models import (
-    AccessPolicy,
-    AgentBinding,
-    Application,
-    Capability,
-    Connector,
-    DataSource,
-)
-from app.infra.db_bindings import AGENT_CONTROL, TABLE_DB, db_of, tables_of
+from thor.domain.agent_control_models import AccessPolicy, AgentBinding, Application, Capability, Connector, DataSource
+from thor_platform.db_bindings import AGENT_CONTROL, TABLE_DB, db_of, tables_of
 
 
 def _app(**changes):
@@ -168,7 +161,7 @@ def test_schema_has_composite_foreign_keys_and_rls_migration_hook():
     assert 'revision: str = "0149"' in source
     assert 'down_revision: Union[str, None] = "0148"' in source
     assert "op.execute(_AGENT_CONTROL_RLS_SQL)" in source
-    assert "from app.infra.db import RLS_SQL" not in source
+    assert "from thor_platform.db import RLS_SQL" not in source
     assert "FOR t IN" not in source
     assert "information_schema.tables" in source
     assert "information_schema.columns" not in source
@@ -215,4 +208,4 @@ def test_erp_and_admin_do_not_import_control_plane_orm():
         for candidate in files:
             source = candidate.read_text()
             assert "agent_control_models" not in source, candidate
-            assert "agent.control_plane" not in source, candidate
+            assert "thor.control_plane" not in source, candidate

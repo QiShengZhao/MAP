@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 
-from app.config import settings
+from thor_platform.config import settings
 
 from .base import CheckoutResult, PaymentProvider
 

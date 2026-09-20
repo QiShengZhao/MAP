@@ -7,9 +7,9 @@ CATALOG-owned session）完成幂等写入。
 from sqlalchemy import select
 
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ORDER
-from app.infra.service_client import catalog_client
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ORDER
+from thor.platform.infra.service_client import catalog_client
 
 get_order_db = get_db_for(ORDER)
 

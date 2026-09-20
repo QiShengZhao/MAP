@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent.intelligence.continuous.automation import (
+from thor.intelligence.continuous.automation import (
     AutomationError,
     AutomationTrigger,
     CandidateBatch,

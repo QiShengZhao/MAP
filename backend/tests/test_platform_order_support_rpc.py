@@ -9,9 +9,9 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from app.config import settings
-from app.infra import service_client
-from app.infra.service_client import OrderClient, SupportClient
+from thor_platform.config import settings
+from thor.platform.infra import service_client
+from thor.platform.infra.service_client import OrderClient, SupportClient
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -28,8 +28,8 @@ def _modules(path: Path) -> list[str]:
 
 
 def test_platform_payment_and_scheduler_use_only_clients():
-    for rel in ("backend/app/api/routes_billing.py",
-                "backend/app/scheduling/scheduler.py"):
+    for rel in ("thor/api/routes_billing.py",
+                "thor/scheduling/scheduler.py"):
         modules = _modules(ROOT / rel)
         assert not any(module.startswith("MAPstore.services.shop_order")
                        or module.startswith("MAPstore.services.shop_support")

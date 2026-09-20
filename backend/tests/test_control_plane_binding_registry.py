@@ -4,20 +4,20 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import func, select
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AgentBindingContract,
     ApplicationManifest,
     CapabilityContract,
     ConnectorContract,
     DataSourceContract,
 )
-from agent.control_plane.registry import (
+from thor.control_plane.registry import (
     ControlPlaneRegistry,
     RegistryCompatibilityError,
     RegistryScopeError,
     RegistryValidationError,
 )
-from app.domain.agent_control_models import AgentBinding, Connector, DataSource
+from thor.domain.agent_control_models import AgentBinding, Connector, DataSource
 
 
 def _cap(application_id="orders", name="orders.read", *, access="read",

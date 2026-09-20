@@ -1,4 +1,4 @@
-import preset from "../../../../webfront/packages/shared/tailwind-preset.cjs";
+import preset from "../../packages/shared/tailwind-preset.cjs";
 
 /**
  * ERP 专属覆盖：在共享暗色预设之上，覆写为 Apple 浅色设计 token。
@@ -10,7 +10,7 @@ export default {
   content: [
     "./index.html",
     "./src/**/*.{ts,tsx}",
-    "../../../../webfront/packages/shared/src/**/*.{ts,tsx}",
+    "../../packages/shared/src/**/*.{ts,tsx}",
   ],
   theme: {
     extend: {

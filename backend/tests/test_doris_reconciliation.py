@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import pytest
 
-from analytics import doris_client
-from analytics.ingest import pg_sync
+from thor.analytics import doris_client
+from thor.analytics.ingest import pg_sync
 
 pytestmark = pytest.mark.integration
 

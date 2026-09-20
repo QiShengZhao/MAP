@@ -14,9 +14,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.config import settings
-from app.infra.public_catalog import public_catalog_scope
-from app.infra.service_client import platform_client
+from thor_platform.config import settings
+from thor.platform.infra.public_catalog import public_catalog_scope
+from thor.platform.infra.service_client import platform_client
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant, ShopBlogPost
 from MAPstore.backend.domain.content_product_models import ShopBlogProductLink
 from MAPstore.services.shop_catalog.api import (

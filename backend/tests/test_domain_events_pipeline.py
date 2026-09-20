@@ -65,8 +65,8 @@ class _FakeProducer:
 
 async def test_process_batch_forwards_and_commits_on_success(monkeypatch):
     """整批解码+转发都成功 -> 转发到 BRIDGED_TOPIC，位点提交。"""
-    from analytics.ingest import domain_events_bridge as bridge
-    from app.eventbus import avro_serde
+    from thor.analytics.ingest import domain_events_bridge as bridge
+    from thor.data.eventbus import avro_serde
 
     async def _fake_decode(value):
         return {"event_id": "e1", "event_type": "order.shipped"}
@@ -88,8 +88,8 @@ async def test_process_batch_forwards_and_commits_on_success(monkeypatch):
 async def test_process_batch_does_not_commit_when_forward_fails(monkeypatch):
     """写目标 topic 失败 -> 异常冒泡、位点不提交（重启/重连后重新消费这批,
     宁可重复不可丢失）。"""
-    from analytics.ingest import domain_events_bridge as bridge
-    from app.eventbus import avro_serde
+    from thor.analytics.ingest import domain_events_bridge as bridge
+    from thor.data.eventbus import avro_serde
 
     async def _fake_decode(value):
         return {"event_id": "e1"}
@@ -107,8 +107,8 @@ async def test_process_batch_does_not_commit_when_forward_fails(monkeypatch):
 async def test_process_batch_routes_decode_failures_to_dlq(monkeypatch):
     """一条解码失败进 DLQ，不拖累同批其余消息；整批处理完（含 DLQ）之后
     仍然提交位点——DLQ 落入本身就算"已处理"。"""
-    from analytics.ingest import domain_events_bridge as bridge
-    from app.eventbus import avro_serde, dlq as dlq_mod
+    from thor.analytics.ingest import domain_events_bridge as bridge
+    from thor.data.eventbus import avro_serde, dlq as dlq_mod
 
     async def _flaky_decode(value):
         if value == b"bad":
@@ -138,7 +138,7 @@ async def test_process_batch_routes_decode_failures_to_dlq(monkeypatch):
 
 async def test_process_batch_empty_batch_does_not_commit():
     """空批（getmany 超时无消息）不该提交——没有任何东西需要"确认已处理"。"""
-    from analytics.ingest import domain_events_bridge as bridge
+    from thor.analytics.ingest import domain_events_bridge as bridge
 
     consumer, producer = _FakeConsumer(), _FakeProducer()
     await bridge._process_batch(consumer, producer, {})
@@ -147,8 +147,8 @@ async def test_process_batch_empty_batch_does_not_commit():
 
 async def test_run_once_flag_off_never_touches_kafka(monkeypatch):
     """flag 关闭 -> _run_once 立即返回，连 AIOKafkaConsumer 都不实例化。"""
-    from analytics.ingest import domain_events_bridge as bridge
-    from app.config import settings
+    from thor.analytics.ingest import domain_events_bridge as bridge
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_BRIDGE_ENABLED", False)
 
@@ -196,9 +196,9 @@ class _FakeAioProducer:
 async def test_run_once_beats_heartbeat_once_per_tick_when_enabled(monkeypatch):
     """flag 开启 -> 第一轮循环无条件心跳一次；紧接着的第二轮（未过
     HEARTBEAT_INTERVAL_SEC）不重复心跳。"""
-    from analytics.ingest import domain_events_bridge as bridge
-    from app.config import settings
-    from app.platform_services import pipeline_health as ph
+    from thor.analytics.ingest import domain_events_bridge as bridge
+    from thor_platform.config import settings
+    from thor.platform_services import pipeline_health as ph
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_BRIDGE_ENABLED", True)
     monkeypatch.setattr("aiokafka.AIOKafkaConsumer", _FakeAioConsumer)
@@ -219,8 +219,8 @@ async def test_run_once_beats_heartbeat_once_per_tick_when_enabled(monkeypatch):
 async def test_bridge_loop_backoff_is_short_when_flag_off(monkeypatch):
     """flag 关闭时 bridge_loop 用短周期（30s）空转退避，不是常驻模式打开
     时的 5s 重连退避——两者语义不同，别混在一起。"""
-    from analytics.ingest import domain_events_bridge as bridge
-    from app.config import settings
+    from thor.analytics.ingest import domain_events_bridge as bridge
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_BRIDGE_ENABLED", False)
 
@@ -274,7 +274,7 @@ async def test_shadow_tick_flag_off_returns_none_and_touches_nothing(
         monkeypatch, tmp_path):
     """flag 关闭 -> 不消费 Kafka、不落任何报告文件。"""
     from MAPstore.services.shop_erp import domain_events_shadow as shadow
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_SHADOW_REPORT_ENABLED", False)
     monkeypatch.setattr(shadow, "EVIDENCE_DIR", tmp_path)
@@ -294,7 +294,7 @@ async def test_shadow_tick_reports_ok_when_aligned(db_session, monkeypatch,
     """一致例：outbox 候选与 drain 出来的 Kafka 记录逐条对上 -> ok=True，
     报告文件真的落盘、心跳真的打。"""
     from MAPstore.services.shop_erp import domain_events_shadow as shadow
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_SHADOW_REPORT_ENABLED", True)
     monkeypatch.setattr(shadow, "EVIDENCE_DIR", tmp_path)
@@ -332,7 +332,7 @@ async def test_shadow_tick_reports_drift_when_kafka_side_missing(
     """不一致例：outbox 有的事件，drain 到的 Kafka 侧记录里没有 -> ok=False
     且 missing_in_kafka 命中，报告文件标出 DRIFT。"""
     from MAPstore.services.shop_erp import domain_events_shadow as shadow
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_SHADOW_REPORT_ENABLED", True)
     monkeypatch.setattr(shadow, "EVIDENCE_DIR", tmp_path)

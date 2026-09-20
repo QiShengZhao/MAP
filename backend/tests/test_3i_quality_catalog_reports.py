@@ -3,13 +3,13 @@ from datetime import datetime, timezone, timedelta
 
 import pytest
 
-from app.analytics.data_catalog import DataCatalog
-from app.analytics.data_quality import (DQRule, RuleType, Severity,
+from thor.data.analytics.data_catalog import DataCatalog
+from thor.data.analytics.data_quality import (DQRule, RuleType, Severity,
                                         run_quality_checks, quality_score)
-from app.analytics.reports import InMemoryDataAPI, ReportService
-from app.infra.data_quality_repo import (latest_runs, persist_result,
+from thor.data.analytics.reports import InMemoryDataAPI, ReportService
+from thor.governance.data_quality_repo import (latest_runs, persist_result,
                                           seed_core_rules)
-from app.infra.report_subscription_repo import create_idempotent
+from thor.governance.report_subscription_repo import create_idempotent
 
 
 def test_quality_engine_covers_four_rule_types_and_alerts():
@@ -82,7 +82,7 @@ async def test_standard_reports_call_data_api_and_calculate_funnel_rates():
 async def test_bad_data_alert_is_persisted_and_survives_new_session(db_engine):
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    from app.analytics.data_quality import default_rules
+    from thor.data.analytics.data_quality import default_rules
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     now = datetime(2026, 1, 2, tzinfo=timezone.utc)
     rules = tuple(r for r in default_rules() if r.table == "dws_tenant_daily")
@@ -123,7 +123,7 @@ async def test_report_subscription_is_idempotent_for_replay(db_session):
 
 @pytest.mark.asyncio
 async def test_quality_alert_uses_e1_notification_outbox(monkeypatch):
-    from app.api import routes_data_platform
+    from thor.platform.api import routes_data_platform
 
     calls = []
 
@@ -131,7 +131,7 @@ async def test_quality_alert_uses_e1_notification_outbox(monkeypatch):
         calls.append(kwargs)
         return [{"id": "n-1"}]
 
-    from app.infra.erp_notification_client import erp_notification_client
+    from thor.platform.infra.erp_notification_client import erp_notification_client
     monkeypatch.setattr(erp_notification_client, "enqueue", fake_enqueue)
     await routes_data_platform._enqueue_quality_alerts(
         "tenant-a", "run-1", ({"table": "dws", "rule_id": "r1",
@@ -142,9 +142,9 @@ async def test_quality_alert_uses_e1_notification_outbox(monkeypatch):
 
 
 def test_quality_and_subscription_jobs_are_registered():
-    from app.scheduling import registry
-    import app.analytics.data_quality_job  # noqa: F401
-    import app.analytics.report_subscription_job  # noqa: F401
+    from thor.scheduling import registry
+    import thor.data.analytics.data_quality_job  # noqa: F401
+    import thor.data.analytics.report_subscription_job  # noqa: F401
 
     assert "data_quality_tick" in registry.tick_job_names()
     assert "report_subscription_tick" in registry.tick_job_names()

@@ -13,8 +13,8 @@ from fastapi import HTTPException
 from sqlalchemy import and_, select, update, func
 from sqlalchemy.exc import IntegrityError
 
-from app.infra.db import session_for, set_service_context
-from app.infra.db_bindings import ERP
+from thor_platform.db import session_for, set_service_context
+from thor_platform.db_bindings import ERP
 from MAPstore.backend.domain.c5_storefront_models import (
     ErpStorefrontPageDraft, ErpStorefrontPageRelease,
     ErpStorefrontPreview, ErpStorefrontPublicationSchedule,
@@ -310,7 +310,7 @@ async def _validate_catalog_bindings(*, tenant_id: str, modules: list,
         known = {str(row.id) for row in rows
                  if row.tenant_id == tenant_id and bool(row.active)}
     else:
-        from app.infra.service_client import catalog_client
+        from thor.platform.infra.service_client import catalog_client
         try:
             categories = await catalog_client.categories(tenant_id)
         except HTTPException as exc:

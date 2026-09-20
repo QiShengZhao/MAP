@@ -4,9 +4,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ERP
-from app.infra.object_storage import object_storage
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ERP
+from thor_platform.object_storage import object_storage
 from MAPstore.backend.domain.d6_data_transfer import DataExportJob
 from MAPstore.backend.domain.d6_data_transfer import DataImportBatch
 from MAPstore.backend.domain.erp_models import ErpChannelConnection

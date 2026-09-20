@@ -88,8 +88,8 @@ export default defineConfig(({ command }) => ({
     // Shared source lives in a second workspace; hooks must use the app React instance.
     dedupe: ["react", "react-dom"],
     alias: {
-      "@": path.resolve(import.meta.dirname, "src"),
-      "@map/shared": path.resolve(import.meta.dirname, "../../../../webfront/packages/shared/src"),
+      "@": path.resolve(__dirname, "src"),
+      "@shop/shared": path.resolve(__dirname, "../../packages/shared/src"),
     },
   },
   server: {

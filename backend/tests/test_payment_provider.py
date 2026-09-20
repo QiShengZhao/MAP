@@ -52,7 +52,7 @@ def test_stripe_provider_is_registered():
 
 
 def test_stripe_available_follows_credentials(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "STRIPE_SHOP_KEY", "", raising=False)
     assert instantiate_provider("stripe").available() is False
     monkeypatch.setattr(settings, "STRIPE_SHOP_KEY", "sk_test_x",

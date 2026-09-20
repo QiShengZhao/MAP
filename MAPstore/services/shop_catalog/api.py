@@ -14,15 +14,15 @@ from sqlalchemy import String, func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from MAPstore.runtime.auth import AuthContext, get_auth
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.catalog_models import PlatformCategoryMapping, Product, ProductReview, ProductVariant, ShopBlogPost, ShopCategory, ShopImage, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem, ShopSavedSearch
 from MAPstore.backend.domain.c4_product_model import ProductAttribute, ShopAttributeDef
-from app.infra.db import get_db_for, set_tenant_context
-from app.infra.db_bindings import CATALOG
-from app.infra.trace import get_trace_id
-from app.observability.shop_t15_signals import emit_persisted_t15_exception
-from app.infra.service_client import order_client, platform_client
-from app.infra.simple_cache import cached as _cached
+from thor_platform.db import get_db_for, set_tenant_context
+from thor_platform.db_bindings import CATALOG
+from thor.platform.infra.trace import get_trace_id
+from thor_platform.observability.shop_t15_signals import emit_persisted_t15_exception
+from thor.platform.infra.service_client import order_client, platform_client
+from thor_platform.simple_cache import cached as _cached
 from MAPstore.services.shop_common import (
     _load_products, _orders_page_url, _variant_label,
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
@@ -629,7 +629,7 @@ async def product_detail(product_id: str, lang: str | None = Query(None),
     data = _product_public(p, variants, rating, _resolve_lang(request, lang),
                            pricing, has_variants=p.id in variant_groups)
     data["model"] = model
-    from app.infra.erp_storefront_client import erp_storefront_client
+    from thor.platform.infra.erp_storefront_client import erp_storefront_client
     images = await erp_storefront_client.product_images(tenant_id=shop_id, product_id=p.id)
     # Catalog's primary image remains authoritative after a merchant switches it.
     urls = list(dict.fromkeys([p.image_url, *(row["url"] for row in images)]))
@@ -747,7 +747,7 @@ async def upsert_platform_category_mapping(
     ))
     if merchant_category is None:
         raise HTTPException(404, "active merchant category not found")
-    from app.infra.db import set_platform_mapping_write_context
+    from thor_platform.db import set_platform_mapping_write_context
     await set_platform_mapping_write_context(db, platform_id)
     row = await db.scalar(select(PlatformCategoryMapping).where(
         PlatformCategoryMapping.tenant_id == platform_id,
@@ -801,7 +801,7 @@ async def delete_platform_category_mapping(
     db=Depends(get_db),
 ):
     _, platform_id = curator
-    from app.infra.db import set_platform_mapping_write_context
+    from thor_platform.db import set_platform_mapping_write_context
     await set_platform_mapping_write_context(db, platform_id)
     row = await db.scalar(select(PlatformCategoryMapping).where(
         PlatformCategoryMapping.id == mapping_id,
@@ -839,7 +839,7 @@ async def marketplace_products(
     on three Catalog tables only; it never grants service/write context.
     """
     from sqlalchemy import case
-    from app.infra.public_catalog import public_catalog_scope
+    from thor.platform.infra.public_catalog import public_catalog_scope
     rows = await platform_client.list_active_seller_shops(db)
     sellers = {s["tenant_id"]: s for s in rows
                if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")}
@@ -1306,7 +1306,7 @@ async def subscribe_newsletter(req: NewsletterIn, db=Depends(get_db)):
     # consent ledger is missing, so an outage can never turn into an unwanted
     # send.
     try:
-        from app.infra.erp_marketing_client import erp_marketing_client
+        from thor.platform.infra.erp_marketing_client import erp_marketing_client
         await erp_marketing_client.record_email_consent(
             tenant_id=shop_id, email=email, status="subscribed",
             source="storefront_newsletter_form")
@@ -1345,7 +1345,7 @@ async def unsubscribe_newsletter(req: NewsletterIn, db=Depends(get_db)):
             status="unsubscribed", source="one_click_unsubscribe"))
     await db.commit()
     try:
-        from app.infra.erp_marketing_client import erp_marketing_client
+        from thor.platform.infra.erp_marketing_client import erp_marketing_client
         await erp_marketing_client.record_email_consent(
             tenant_id=shop_id, email=email, status="unsubscribed",
             source="storefront_one_click_unsubscribe")
@@ -1386,7 +1386,7 @@ async def create_referral(req: ReferralIn, db=Depends(get_db)):
                             friend_email=friend, code=code))
         await db.commit()
     try:
-        from app.infra.erp_marketing_client import erp_marketing_client
+        from thor.platform.infra.erp_marketing_client import erp_marketing_client
         await erp_marketing_client.ingest_event({
             "tenant_id": shop_id,
             "event_type": "referral_created",
@@ -1686,7 +1686,7 @@ async def review_product_sale(product_id: str, req: SaleReviewIn,
               'reviewed_at': datetime.now(timezone.utc).isoformat(), 'note': req.note}
     if req.approved:
         validate_sale_policy({**snapshot, 'sale_review': review}, publishing=True)
-        from app.infra.erp_storefront_client import erp_storefront_client
+        from thor.platform.infra.erp_storefront_client import erp_storefront_client
         for cert in product.certifications or []:
             if cert.get('document_key'):
                 verified = await erp_storefront_client.verify_document(tenant_id=product.tenant_id, key=cert['document_key'])
@@ -1709,7 +1709,7 @@ async def sale_review_queue(auth: AuthContext = Depends(get_auth), db=Depends(ge
                            offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
     if not auth.is_platform_admin:
         raise HTTPException(403, 'platform reviewer required')
-    from app.infra.db import set_service_context
+    from thor_platform.db import set_service_context
     from MAPstore.services.sale_policy import public_sale_policy
     await set_service_context(db)
     rows = (await db.scalars(select(Product).where(

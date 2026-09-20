@@ -9,12 +9,12 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-K8S_SHOP = ROOT / "backend/deploy/k8s-shop.yaml"
-K8S_DATABASES = ROOT / "backend/deploy/k8s-shop-databases.yaml"
+K8S_SHOP = ROOT / "thor/deploy/k8s-shop.yaml"
+K8S_DATABASES = ROOT / "thor/deploy/k8s-shop-databases.yaml"
 COMPOSE = ROOT / "docker-compose.yml"
 MICROSERVICE_DOCKERFILE = ROOT / "MAPstore/services/Dockerfile.microservice"
 ORDER_API = ROOT / "MAPstore/services/shop_order/api.py"
-ROLE_INIT = ROOT / "backend/deploy/shop-db-runtime-roles.sql"
+ROLE_INIT = ROOT / "thor/deploy/shop-db-runtime-roles.sql"
 ENV_EXAMPLE = ROOT / ".env.example"
 PRODUCTION_ENV_EXAMPLE = ROOT / ".env.production.example"
 FRONTEND_ROOTS = (ROOT / "webfront", ROOT / "MAPstore/webfront", ROOT / "MAPstore/static")
@@ -204,7 +204,7 @@ def test_shop_stripe_webhook_event_set_is_supported_and_documented() -> None:
 def test_public_and_service_readiness_routes_are_declared() -> None:
     """A proxy can only forward readiness if every deployed app declares it."""
     for path in (
-        ROOT / "backend/app/main.py",
+        ROOT / "thor/platform/main.py",
         ROOT / "MAPstore/services/shop_catalog/main.py",
         ROOT / "MAPstore/services/shop_order/main.py",
         ROOT / "MAPstore/services/shop_support/main.py",
@@ -217,14 +217,14 @@ def test_settlement_boundary_uses_platform_snapshot_not_order_orm() -> None:
     """Order settlement must not import/select platform SellerShop directly."""
     source = (ROOT / "MAPstore/backend/platform_services/shop_settlement.py").read_text(
         encoding="utf-8")
-    assert "from app.infra.service_client import ns, platform_client" in source
+    assert "from thor.platform.infra.service_client import ns, platform_client" in source
     assert "select(SellerShop)" not in source
     assert "seller_shop_by_tenant(tenant_id, db=db)" in source
 
 
 def test_cross_region_platform_and_stripe_webhook_have_explicit_budgets() -> None:
     """Cold Neon reads must not exceed the generic commerce RPC timeout."""
-    source = (ROOT / "backend/app/infra/service_client.py").read_text(
+    source = (ROOT / "thor/platform/infra/service_client.py").read_text(
         encoding="utf-8")
     assert "_PLATFORM_TIMEOUT = httpx.Timeout(10.0, connect=2.0)" in source
     assert "request_timeout = _PLATFORM_TIMEOUT" in source
@@ -237,8 +237,8 @@ def test_cross_region_platform_and_stripe_webhook_have_explicit_budgets() -> Non
 def test_analytics_runtime_and_explicit_fallback_are_deployable() -> None:
     """ERP must contain Registry imports and both dashboards expose rollback."""
     dockerfile = MICROSERVICE_DOCKERFILE.read_text(encoding="utf-8")
-    assert "backend/app/analytics/metrics" in dockerfile
-    assert "backend/app/infra/metric_repo.py" in dockerfile
+    assert "thor/data/analytics/metrics" in dockerfile
+    assert "thor/governance/metric_repo.py" in dockerfile
 
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     expected = "${ANALYTICS_PG_FALLBACK_ENABLED:-false}"
@@ -266,7 +266,7 @@ def test_shop_images_copy_every_explicit_infra_client_dependency() -> None:
         "erp_storefront_client.py",
         "waffo.py",
     ):
-        assert f"backend/app/infra/{module}" in dockerfile
+        assert f"thor/platform/infra/{module}" in dockerfile
 
 
 async def test_settlement_accrual_uses_remote_shop_rate_snapshot(
@@ -310,8 +310,8 @@ async def test_settlement_accrual_uses_remote_shop_rate_snapshot(
 
 async def test_internal_platform_shop_routes_bind_rls_context(monkeypatch) -> None:
     """Trusted shop RPCs must bind tenant/service RLS before local queries."""
-    from app.api import routes_internal
-    from app.infra import service_client
+    from thor.platform.api import routes_internal
+    from thor.platform.infra import service_client
 
     events: list[tuple[str, str]] = []
 
@@ -388,7 +388,7 @@ async def test_internal_platform_shop_routes_bind_rls_context(monkeypatch) -> No
 def test_shop_order_image_loads_mailer_before_serving_orders() -> None:
     """A missing notification dependency must fail readiness, not checkout."""
     dockerfile = MICROSERVICE_DOCKERFILE.read_text(encoding="utf-8")
-    assert "backend/app/security/mailer.py" in dockerfile
+    assert "thor/security/mailer.py" in dockerfile
 
     source = ORDER_API.read_text(encoding="utf-8")
     module_import = "from MAPstore.backend.platform_services import shop_mail"
@@ -517,6 +517,6 @@ def test_shop_database_bootstrap_separates_admin_and_runtime_roles() -> None:
 
 
 def test_catalog_image_contains_marketplace_rls_dependency():
-    source = MICROSERVICE_DOCKERFILE.read_text()
+    source = MICROSERVICE_DOCKERFILE.read_text(encoding="utf-8")
     catalog = source.split("FROM shop_runtime AS shop_catalog\n", 1)[1].split("FROM shop_runtime AS shop_order", 1)[0]
-    assert "COPY backend/app/infra/public_catalog.py /srv/backend/app/infra/public_catalog.py" in catalog
+    assert "COPY thor/platform/infra/public_catalog.py /srv/thor/platform/infra/public_catalog.py" in catalog

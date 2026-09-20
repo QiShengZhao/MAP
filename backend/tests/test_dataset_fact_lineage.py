@@ -1,10 +1,10 @@
 """3E1-3 Doris projection and Dataset→Trajectory lineage evidence."""
 from sqlalchemy import select
 
-from analytics.ingest.pg_sync import ALL_PG_JOBS
-from app.domain.lineage_models import EdgeType, LineageEdge
-from agent.intelligence.dataset.factory import RawSample
-from agent.intelligence.dataset.lineage import record_dataset_trajectory_lineage
+from thor.analytics.ingest.pg_sync import ALL_PG_JOBS
+from thor.domain.lineage_models import EdgeType, LineageEdge
+from thor.intelligence.dataset.factory import RawSample
+from thor.intelligence.dataset.lineage import record_dataset_trajectory_lineage
 
 
 def test_fact_training_samples_pg_projection_is_enabled():

@@ -1,7 +1,7 @@
 """平台商品上架校验测试。"""
 from sqlalchemy import select
 
-from app.domain.models import User
+from thor.domain.models import User
 
 
 async def _padm_headers(client, db_session):

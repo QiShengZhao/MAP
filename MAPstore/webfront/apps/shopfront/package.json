@@ -1,5 +1,5 @@
 {
-  "name": "@map/shopfront",
+  "name": "@shop/shopfront",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -22,7 +22,7 @@
     "verify:t12-landed-cost": "node --experimental-strip-types src/lib/t12-landed-cost.contract.mjs && node --experimental-strip-types src/lib/order-detail.contract.mjs"
   },
   "dependencies": {
-    "@map/shared": "file:../../../../webfront/packages/shared",
+    "@shop/shared": "*",
     "@tanstack/react-query": "^5.59.16",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",

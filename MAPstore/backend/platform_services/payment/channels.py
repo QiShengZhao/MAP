@@ -15,11 +15,11 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.commerce_order_models import PaymentChannel
-from app.infra.db import session_for
-from app.infra.db_bindings import ORDER
-from app.security.secret_box import (ENVELOPE_VERSION, SecretBoxError,
+from thor_platform.db import session_for
+from thor_platform.db_bindings import ORDER
+from thor.security.secret_box import (ENVELOPE_VERSION, SecretBoxError,
                                      get_secret_box, require_secret_box)
 
 log = logging.getLogger("payment.channels")

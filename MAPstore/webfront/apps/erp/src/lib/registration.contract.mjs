@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../..");
 const read = (relative) => fs.readFileSync(path.join(repo, relative), "utf8");
-const provider = read("webfront/packages/shared/src/auth/AuthProvider.tsx");
-const endpoints = read("webfront/packages/shared/src/api/endpoints.ts");
-const client = read("webfront/packages/shared/src/api/client.ts");
+const provider = read("MAPstore/webfront/packages/shared/src/auth/AuthProvider.tsx");
+const endpoints = read("MAPstore/webfront/packages/shared/src/api/endpoints.ts");
+const client = read("MAPstore/webfront/packages/shared/src/api/client.ts");
 const login = read("MAPstore/webfront/apps/erp/src/pages/LoginPage.tsx");
 
 assert(provider.includes("sendEmailCode: (email: string)") && provider.includes("code: string) => Promise<LoginResponse>"), "auth context must expose a required verification code");

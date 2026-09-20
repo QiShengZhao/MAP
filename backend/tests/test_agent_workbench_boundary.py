@@ -1,7 +1,7 @@
 """Agent 工作台后端边界：ERP 商户 API 与平台控制 API。"""
 from sqlalchemy import select
-from app.domain.models import User, TenantMember
-from app.infra import db as db_mod
+from thor.domain.models import User, TenantMember
+from thor_platform import db as db_mod
 
 
 async def _register(client, email, tenant_name):

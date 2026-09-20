@@ -13,9 +13,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.config import settings
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ORDER
+from thor_platform.config import settings
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ORDER
 from MAPstore.backend.domain.commerce_order_models import (ProcessedWebhookEvent,
                                                            ShopPromoRule,
                                                            Order, OrderItem,

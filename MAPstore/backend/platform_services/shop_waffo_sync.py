@@ -11,9 +11,9 @@ import logging
 
 from sqlalchemy import select
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.catalog_models import Product
-from app.infra.waffo import PancakeClient, WaffoError
+from thor.platform.infra.waffo import PancakeClient, WaffoError
 
 log = logging.getLogger("shop.waffo_sync")
 

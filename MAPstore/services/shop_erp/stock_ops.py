@@ -6,7 +6,7 @@ from sqlalchemy import case, select, text, update
 from sqlalchemy.exc import IntegrityError
 from MAPstore.backend.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
 from MAPstore.services.shop_erp.events import enqueue_event
-from app.infra.service_client import catalog_client
+from thor.platform.infra.service_client import catalog_client
 
 class InsufficientStockError(Exception):
     pass

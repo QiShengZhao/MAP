@@ -10,7 +10,7 @@ Agent/铺货审批动作发布为 MCP 工具。本文件因此只固定电商自
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.api.deps import AuthContext
+from thor.api.deps import AuthContext
 from MAPstore.services.shop_erp import mcp_server as mcp_mod
 from MAPstore.services.shop_erp.mcp_server import router
 

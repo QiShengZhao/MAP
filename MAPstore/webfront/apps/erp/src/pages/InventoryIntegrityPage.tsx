@@ -2,7 +2,7 @@ import { LotReceipts } from "../components/LotReceipts";
 import { Link } from "react-router-dom";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Button } from "@map/shared";
+import { Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi } from "../api";
 import { Card, PageHeader, inputCls, useToast } from "../components/ui";

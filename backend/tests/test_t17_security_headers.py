@@ -5,10 +5,10 @@ from pydantic import BaseModel
 from fastapi.responses import HTMLResponse
 from starlette.requests import Request
 
-from app.config import settings
-from app.observability.http_contract import install_http_contract
-from app.observability.http_contract import structured_error
-from app.security.hardening import SecurityHeadersMiddleware
+from thor_platform.config import settings
+from thor_platform.observability.http_contract import install_http_contract
+from thor_platform.observability.http_contract import structured_error
+from thor.security.hardening import SecurityHeadersMiddleware
 
 
 @pytest.mark.asyncio

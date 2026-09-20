@@ -1,4 +1,4 @@
-import type { ApiClient } from "@map/shared";
+import type { ApiClient } from "@shop/shared";
 
 const SID_KEY = "map.erp.analytics.sid";
 

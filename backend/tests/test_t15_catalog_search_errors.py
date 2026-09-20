@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant
 from MAPstore.backend.domain.catalog_models import Product
 
 

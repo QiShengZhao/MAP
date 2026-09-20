@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Button } from "@map/shared";
+import { Button } from "@shop/shared";
 import { searchErpNavigation, type ErpNavItem } from "../navigation";
 
 interface CommandPaletteProps {

@@ -1,4 +1,4 @@
-@import "../../../../../../webfront/packages/shared/tokens.css";
+@import "../../../../packages/shared/tokens.css";
 
 @tailwind base;
 @tailwind components;

@@ -23,13 +23,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from agent.engine.rsi.apply import ApplyResult
-from agent.engine.rsi.rollback import InMemoryActiveStateStore
-from app.infra.redis_client import redis_client as real_redis_client
-from MAPstore.packs.commerce import cart_recovery as cr
-from app.scheduling import guard_metrics_job as job
-from app.scheduling import registry
-from app.scheduling import scheduler  # noqa: F401 — import 触发既有 job 注册
+from thor.engine.rsi.apply import ApplyResult
+from thor.engine.rsi.rollback import InMemoryActiveStateStore
+from thor_platform.redis_client import redis_client as real_redis_client
+from thor.packs.commerce import cart_recovery as cr
+from thor.scheduling import guard_metrics_job as job
+from thor.scheduling import registry
+from thor.scheduling import scheduler  # noqa: F401 — import 触发既有 job 注册
 
 PLAYBOOK_V1 = cr.build_playbook(version=1)
 PLAYBOOK_V2 = cr.build_playbook(threshold=0.35, version=2)
@@ -269,7 +269,7 @@ async def test_missing_data_is_caught_alerted_once_and_not_rolled_back(
 
 async def test_flag_disabled_skips_tick_entirely(monkeypatch, _redis_patches):
     publish = _redis_patches
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "GUARD_METRICS_TIMER_ENABLED", False)
     store = InMemoryActiveStateStore()
     store.set_active("sim", cr.PLAYBOOK_ID, PLAYBOOK_V2)

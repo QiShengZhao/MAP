@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from app.observability.shop_t15_signals import (
+from thor_platform.observability.shop_t15_signals import (
     SIGNAL_KINDS,
     T15_AUDIT_WRITE_FAILURE_METRIC,
     T15_METRIC_NAME,

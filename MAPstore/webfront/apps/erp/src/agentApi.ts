@@ -1,4 +1,4 @@
-import type { ApiClient, McpServerDef, WorkflowDef, WorkflowRun } from "@map/shared";
+import type { ApiClient, McpServerDef, WorkflowDef, WorkflowRun } from "@shop/shared";
 import type {
   AgentAction,
   AgentApproval,

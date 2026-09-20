@@ -8,8 +8,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect, select
 
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant, TenantMember, User
-from app.infra.db_bindings import CATALOG, TABLE_DB, tables_of
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant, TenantMember, User
+from thor_platform.db_bindings import CATALOG, TABLE_DB, tables_of
 from MAPstore.backend.domain.catalog_models import PlatformCategoryMapping, ShopCategory
 from test_shop_catalog import _register
 from test_shop_marketplace import _seed

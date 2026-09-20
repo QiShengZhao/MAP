@@ -11,11 +11,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.config import settings
-from app.infra.db_bindings import SUPPORT
-from app.infra.readiness import check_readiness
-from app.observability.tracing import setup_tracing
-from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from thor_platform.config import settings
+from thor_platform.db_bindings import SUPPORT
+from thor.governance.readiness import check_readiness
+from thor_platform.observability.tracing import setup_tracing
+from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_support import api as support_api
 from MAPstore.services.shop_support import desk_api, buyer_api
 from MAPstore.services.shop_support import internal_api as support_internal
@@ -25,7 +25,7 @@ from MAPstore.services.shop_support import internal_api as support_internal
 async def lifespan(app: FastAPI):
     setup_tracing("shop-support")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from app.infra.nacos_registry import deregister_app, register_app
+    from thor_platform.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-support", port=8012)
     yield
     deregister_app(nacos_handle)

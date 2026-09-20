@@ -1,4 +1,4 @@
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 
 export function QueryError({ error, onRetry, label = "数据加载失败" }: {
   error: unknown;

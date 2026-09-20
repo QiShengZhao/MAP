@@ -11,7 +11,7 @@ import pathlib
 
 import pytest
 
-from agent.engine.contracts import (
+from thor.engine.contracts import (
     ApprovalRule, CandidateAction, Compensation, Constraint, ContractError,
     DomainPack, EvalCase, EvalSuite, ExpectedEffect, Expr, Kpi,
     NoiseModel, Objective, Playbook, Rollback, Score, SignalSpec, Snapshot,

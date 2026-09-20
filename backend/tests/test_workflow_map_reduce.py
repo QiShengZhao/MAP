@@ -10,9 +10,9 @@ import asyncio
 import pytest
 from sqlalchemy import select
 
-from agent.runtime.tools import ToolDef, ToolRegistry
-from app.domain.models import WorkflowNodeRun, WorkflowRun
-from agent.execution.workflow import (WorkflowEngine, WorkflowGraph,
+from thor.runtime.tools import ToolDef, ToolRegistry
+from thor.domain.models import WorkflowNodeRun, WorkflowRun
+from thor.execution.workflow import (WorkflowEngine, WorkflowGraph,
                                     WorkflowValidationError)
 
 from tests.test_workflow import (TENANT, make_workflow, run_workflow,

@@ -15,13 +15,13 @@ from datetime import datetime
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.eval_models import EvalRegistryCase
-from agent.engine.contracts import EvalCase
-from agent.engine.failure import adapters
-from agent.engine.failure.cluster import cluster_signals
-from agent.engine.failure.taxonomy import FailureClass
-from agent.intelligence.eval_registry import hard_examples as he
-from agent.intelligence.eval_registry import service as eval_service
+from thor.domain.eval_models import EvalRegistryCase
+from thor.engine.contracts import EvalCase
+from thor.engine.failure import adapters
+from thor.engine.failure.cluster import cluster_signals
+from thor.engine.failure.taxonomy import FailureClass
+from thor.intelligence.eval_registry import hard_examples as he
+from thor.intelligence.eval_registry import service as eval_service
 
 pytestmark = pytest.mark.asyncio
 

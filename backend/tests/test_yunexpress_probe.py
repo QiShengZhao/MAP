@@ -46,7 +46,7 @@ class _ProbeClient:
 
 
 async def test_probe_is_secret_free_and_never_books(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
@@ -69,7 +69,7 @@ async def test_probe_is_secret_free_and_never_books(monkeypatch):
 
 
 async def test_probe_fails_closed_when_destination_catalog_is_unavailable(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
@@ -130,7 +130,7 @@ async def test_waybill_requires_provider_tracking_number(monkeypatch):
 
 
 async def test_product_catalog_is_allow_listed(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
@@ -180,7 +180,7 @@ async def test_product_catalog_accepts_real_sandbox_detail_envelope(monkeypatch)
 
 async def test_destination_product_catalog_is_country_scoped_and_secret_free(
         monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
@@ -230,7 +230,7 @@ async def test_destination_product_catalog_rejects_invalid_country_before_client
 
 async def test_destination_product_catalog_fails_closed_without_supported_client(
         monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
@@ -257,7 +257,7 @@ async def test_label_and_tracking_are_safe_and_normalized(monkeypatch):
             return {"events": [{"status": "IN TRANSIT", "occurred_at": "now",
                                  "location": "Shenzhen", "description": "Departed"}]}
 
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
     monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
     monkeypatch.setattr(settings, "YUNEXPRESS_SOURCE_KEY", "source-key")

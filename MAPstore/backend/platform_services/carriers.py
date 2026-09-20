@@ -32,7 +32,7 @@ class YunExpressTrackingAdapter:
 
     @property
     def enabled(self) -> bool:
-        from app.config import settings
+        from thor_platform.config import settings
         from MAPstore.backend.platform_services.yunexpress_client import (
             yunexpress_setting,
         )
@@ -52,7 +52,7 @@ class YunExpressTrackingAdapter:
     async def get_track_info(self, numbers: list[str]) -> dict[str, TrackInfo]:
         if not self.enabled:
             return {}
-        from app.config import settings
+        from thor_platform.config import settings
         from MAPstore.backend.platform_services.yunexpress_client import (
             YunExpressClient,
         )

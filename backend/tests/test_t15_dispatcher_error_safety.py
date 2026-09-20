@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from app.observability.t15_signal_dispatcher import _error_text, _safe_error_record
+from thor_platform.observability.t15_signal_dispatcher import _error_text, _safe_error_record
 
 
 class ProviderFailure(RuntimeError):

@@ -7,14 +7,14 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 
-from app.config import settings
-from app.eventbus import bus
-from app.eventbus.avro_serde import avro_encode
-from app.eventbus.kafka_client import KafkaProducerHolder
-from app.eventbus.schemas import DOMAIN_EVENT_V1
-from app.infra import db as db_mod
-from app.infra.db_bindings import ORDER
-from app.infra.redis_client import redis_client
+from thor_platform.config import settings
+from thor.data.eventbus import bus
+from thor.data.eventbus.avro_serde import avro_encode
+from thor.data.eventbus.kafka_client import KafkaProducerHolder
+from thor.data.eventbus.schemas import DOMAIN_EVENT_V1
+from thor_platform import db as db_mod
+from thor_platform.db_bindings import ORDER
+from thor_platform.redis_client import redis_client
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 
 log = logging.getLogger("shop_order.domain_outbox")

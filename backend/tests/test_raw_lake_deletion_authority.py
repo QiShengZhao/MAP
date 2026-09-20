@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.intelligence.governance.deletion_ledger import DeletionRequest
-from agent.intelligence.governance import raw_lake_deletion as raw
+from thor.intelligence.governance.deletion_ledger import DeletionRequest
+from thor.intelligence.governance import raw_lake_deletion as raw
 
 
 NOW = datetime(2026, 8, 24, 12, tzinfo=timezone.utc)

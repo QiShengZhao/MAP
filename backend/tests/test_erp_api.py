@@ -35,8 +35,8 @@ async def _make_product(client, db_mod, tid: str, name="测试商品",
 
 async def _catalog_projection(db_mod, tenant_id: str, product_id: str) -> dict:
     """Advance ERP's durable stock outbox and read Catalog through its RPC."""
-    from app.infra.db_bindings import ERP
-    from app.infra.service_client import catalog_client
+    from thor_platform.db_bindings import ERP
+    from thor.platform.infra.service_client import catalog_client
     from MAPstore.services.shop_erp.stock_sync import dispatch_pending_stock_sync
 
     async with db_mod.session_maker(ERP)() as erp_db:
@@ -52,7 +52,7 @@ async def test_erp_requires_auth(client):
 
 
 async def test_erp_products_and_extra(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp1@x.com", "erp1")
     pid = await _make_product(client, db_mod, reg["tenant_id"])
 
@@ -75,7 +75,7 @@ async def test_erp_products_and_extra(client):
 
 
 async def test_erp_product_supplier_and_low_stock_filters_paginate_before_page(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp-product-filter@x.com", "erp-product-filter")
     p1 = await _make_product(client, db_mod, reg["tenant_id"], "supplier-a-healthy", stock=10, safety=2)
     p2 = await _make_product(client, db_mod, reg["tenant_id"], "supplier-a-low", stock=1, safety=2)
@@ -113,7 +113,7 @@ async def test_erp_product_supplier_and_low_stock_filters_paginate_before_page(c
 
 
 async def test_erp_inventory_movement_syncs_stock(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy import func, select
     reg, h = await _register(client, "erp2@x.com", "erp2")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=3)
@@ -146,8 +146,8 @@ async def test_erp_inventory_movement_syncs_stock(client):
 
 
 async def test_erp_member_cannot_mutate_inventory(client):
-    from app.domain.models import TenantMember
-    from app.infra import db as db_mod
+    from thor.domain.models import TenantMember
+    from thor_platform import db as db_mod
     from sqlalchemy import select
     reg, h = await _register(client, "erp-member@x.com", "erp-member")
     async with db_mod.SessionLocal() as s:
@@ -168,7 +168,7 @@ async def test_erp_member_cannot_mutate_inventory(client):
 
 
 async def test_erp_inventory_low_stock(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp3@x.com", "erp3")
     await _make_product(client, db_mod, reg["tenant_id"], stock=2, safety=5)
     r = await client.get("/v1/erp/inventory/low-stock", headers=h)
@@ -178,7 +178,7 @@ async def test_erp_inventory_low_stock(client):
 
 async def test_erp_variant_stock_is_authoritative_across_products_inventory_and_detail(client):
     """A variant product must not be reported low merely because SPU.stock is zero."""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp-sku-stock@x.com", "erp-sku-stock")
     tid = reg["tenant_id"]
     async with db_mod.SessionLocal() as session:
@@ -216,7 +216,7 @@ async def test_erp_variant_stock_is_authoritative_across_products_inventory_and_
         "/v1/erp/inventory/low-stock", headers=h)).json()
     assert low_alerts == {"products": [], "variants": []}
 
-    from app.infra.service_client import catalog_client
+    from thor.platform.infra.service_client import catalog_client
     stats = await catalog_client.product_stats(tenant_id=tid)
     assert stats["products"]["available"] == 65
     assert stats["products"]["reserved"] == 2
@@ -266,7 +266,7 @@ async def test_erp_suppliers(client):
 
 
 async def test_erp_purchase_suggestion_po_and_receive(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy import select
     reg, h = await _register(client, "erp5@x.com", "erp5")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=2, safety=5)
@@ -297,7 +297,7 @@ async def test_erp_purchase_suggestion_po_and_receive(client):
 
 
 async def test_erp_purchase_invoice_reconciliation(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp-reconcile@x.com", "erp-reconcile")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
 
@@ -363,7 +363,7 @@ async def test_erp_purchase_invoice_reconciliation(client):
 
 async def test_purchase_reconciliation_uses_supplier_payment_terms(client):
     from datetime import datetime, timedelta
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     reg, h = await _register(client, "erp-due-date@x.com", "erp-due-date")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
@@ -388,7 +388,7 @@ async def test_purchase_reconciliation_uses_supplier_payment_terms(client):
 
 
 async def test_erp_purchase_shipment_tracks_supplier_delivery(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp-shipment@x.com", "erp-shipment")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
     created = await client.post("/v1/erp/purchase/orders", headers=h, json={
@@ -427,8 +427,8 @@ async def test_supplier_shipment_webhook_is_signed_and_idempotent(client,
     import hmac
     import json
     import time
-    from app.config import settings
-    from app.infra import db as db_mod
+    from thor_platform.config import settings
+    from thor_platform import db as db_mod
 
     secret = "supplier-webhook-test-secret-32-bytes-long"
     monkeypatch.setattr(settings, "ERP_SUPPLIER_WEBHOOK_SECRET", secret)
@@ -475,7 +475,7 @@ async def test_purchase_tracking_poll_updates_delivered_once(client,
                                                              db_session):
     from datetime import datetime
     from sqlalchemy import select
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.services.shop_erp.purchase_tracking import poll_purchase_shipment
 
     reg, h = await _register(client, "erp-track-poll@x.com", "erp-track-poll")
@@ -528,7 +528,7 @@ async def test_product_rejects_negative_stock(client):
 
 async def test_erp_listing_publish_fallback(client):
     """Agent 不可用时刊登降级：标题=商品名，商品上架。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp6@x.com", "erp6")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
 
@@ -553,7 +553,7 @@ async def test_erp_listing_publish_fallback(client):
 
 
 async def test_listing_failure_can_be_retried(client, monkeypatch):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.services.shop_erp import api as erp_api
     reg, h = await _register(client, "erp-listing-retry@x.com", "erp-listing-retry")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
@@ -580,7 +580,7 @@ async def test_listing_failure_can_be_retried(client, monkeypatch):
 
 
 async def test_erp_collection_parse_fallback(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp7@x.com", "erp7")
     # 无 raw_text → failed
     r = await client.post("/v1/erp/collection/tasks", headers=h,
@@ -648,7 +648,7 @@ async def test_erp_imports_track17_catalog_with_tenant_scoped_upsert(
 
 
 async def test_erp_fulfillment_batch_and_ship(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy import select
     reg, h = await _register(client, "erp8@x.com", "erp8")
     tid = reg["tenant_id"]
@@ -693,7 +693,7 @@ async def test_erp_fulfillment_batch_and_ship(client):
 
 async def test_erp_shop_orders_are_owner_paginated_and_export_is_never_silent(client):
     """The workbench must neither stop at a fixed prefix nor emit a partial CSV."""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     reg, headers = await _register(client, "erp-order-pages@x.com", "erp-order-pages")
     tenant_id = reg["tenant_id"]
@@ -784,7 +784,7 @@ async def test_erp_shop_orders_are_owner_paginated_and_export_is_never_silent(cl
 
 
 async def test_erp_stats_overview_and_ask(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp9@x.com", "erp9")
     r = await client.get("/v1/erp/stats/overview", headers=h)
     assert r.status_code == 200
@@ -797,7 +797,7 @@ async def test_erp_stats_overview_and_ask(client):
 
 
 async def test_erp_commerce_overview_joins_own_store_orders(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp-commerce@x.com", "erp-commerce")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -822,7 +822,7 @@ async def test_erp_commerce_overview_joins_own_store_orders(client):
 
 
 async def test_channel_connection_and_replenishment_plan(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp-platform-ops@x.com", "erp-platform-ops")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=1, safety=5)
 
@@ -954,7 +954,7 @@ async def test_connector_pull_preview_requires_a_verified_channel(client):
 
 async def test_erp_create_product_and_categories(client):
     from MAPstore.backend.domain.catalog_models import ShopCategory
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp10@x.com", "erp10")
     tid = reg["tenant_id"]
     async with db_mod.SessionLocal() as s:
@@ -981,7 +981,7 @@ async def test_erp_create_product_and_categories(client):
 
 
 async def test_erp_purchase_order_detail(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp11@x.com", "erp11")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=2)
     await client.put(f"/v1/erp/products/{pid}/extra", headers=h,
@@ -999,7 +999,7 @@ async def test_erp_purchase_order_detail(client):
 
 
 async def test_erp_batch_cancel_returns_orders(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp12@x.com", "erp12")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=10)
@@ -1024,7 +1024,7 @@ async def test_erp_batch_cancel_returns_orders(client):
 
 
 async def test_erp_stats_trend(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp13@x.com", "erp13")
     r = await client.get("/v1/erp/stats/trend?days=7", headers=h)
     assert r.status_code == 200
@@ -1035,7 +1035,7 @@ async def test_erp_stats_trend(client):
 
 async def test_erp_stats_overview_with_orders(client):
     """回归：stats/overview 在有订单数据时正确聚合（曾对 str 求和崩 500）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy import select
     reg, h = await _register(client, "erp18@x.com", "erp18")
     tid = reg["tenant_id"]
@@ -1063,7 +1063,7 @@ async def test_erp_stats_overview_with_orders(client):
 
 async def test_erp_update_product_and_supplier(client):
     """商品编辑 + 供应商编辑（含停用）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy import select
     reg, h = await _register(client, "erp19@x.com", "erp19")
     pid = await _make_product(client, db_mod, reg["tenant_id"], price=1999)
@@ -1125,7 +1125,7 @@ async def test_erp_warehouse_crud(client):
 
 async def test_erp_listing_multilang_fallback(client):
     """多语种刊登:Agent 无 key 时每语种降级标题=商品名,result_json 含全部语种。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp21@x.com", "erp21")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
     r = await client.post("/v1/erp/listing/tasks", headers=h, json={
@@ -1153,7 +1153,7 @@ async def test_erp_listing_multilang_fallback(client):
 
 
 async def test_erp_variant_crud(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy import select
     reg, h = await _register(client, "erp14@x.com", "erp14")
     tid = reg["tenant_id"]
@@ -1197,7 +1197,7 @@ async def test_erp_variant_crud(client):
 
 
 async def test_erp_variant_matrix_is_atomic_and_validates_whole_request(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp-matrix@x.com", "erp-matrix")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=10)
 
@@ -1239,7 +1239,7 @@ async def test_erp_variant_matrix_is_atomic_and_validates_whole_request(client):
     ({"option_names": ["Size"], "variants": [{"sku": f"S{index}", "options": {"Size": str(index)}} for index in range(101)]}, 422),
 ])
 async def test_erp_variant_matrix_rejects_invalid_without_changing_master(client, payload, expected):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, headers = await _register(client, "matrix-invalid@x.com", "matrix-invalid")
     product_id = await _make_product(client, db_mod, reg["tenant_id"])
     response = await client.post(f"/v1/erp/products/{product_id}/variants/matrix", headers=headers, json=payload)
@@ -1250,7 +1250,7 @@ async def test_erp_variant_matrix_rejects_invalid_without_changing_master(client
 
 
 async def test_erp_variant_matrix_rolls_back_after_database_failure(client, monkeypatch):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.ext.asyncio import AsyncSession
     reg, headers = await _register(client, "matrix-rollback@x.com", "matrix-rollback")
@@ -1277,7 +1277,7 @@ async def test_erp_variant_matrix_rolls_back_after_database_failure(client, monk
 
 
 async def test_erp_variant_matrix_tenant_and_existing_dimensions(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, headers = await _register(client, "matrix-owner@x.com", "matrix-owner")
     _, other_headers = await _register(client, "matrix-other@x.com", "matrix-other")
     product_id = await _make_product(client, db_mod, reg["tenant_id"])
@@ -1295,7 +1295,7 @@ async def test_erp_variant_matrix_tenant_and_existing_dimensions(client):
 
 
 async def test_erp_product_create_with_option_names(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp15@x.com", "erp15")
     r = await client.post("/v1/erp/products", headers=h, json={
         "name": "带规格商品", "price_cents": 1000,
@@ -1309,8 +1309,8 @@ async def test_erp_product_create_with_option_names(client):
 
 
 async def test_erp_image_upload(client, monkeypatch):
-    from app.infra import db as db_mod
-    from app.infra import object_storage as os_mod
+    from thor_platform import db as db_mod
+    from thor_platform import object_storage as os_mod
     uploaded = {}
     async def fake_put(key, data, mime="application/octet-stream"):
         uploaded[key] = (data, mime)
@@ -1338,8 +1338,8 @@ async def test_erp_image_upload(client, monkeypatch):
 
 async def test_erp_gallery_and_variant_image(client, monkeypatch):
     """图册:多图上传/列表/设主图/重排/删除 + 规格图上传。"""
-    from app.infra import db as db_mod
-    from app.infra import object_storage as os_mod
+    from thor_platform import db as db_mod
+    from thor_platform import object_storage as os_mod
     uploaded: dict = {}
     deleted: list = []
     async def fake_put(key, data, mime="application/octet-stream"):
@@ -1407,7 +1407,7 @@ async def test_erp_gallery_and_variant_image(client, monkeypatch):
 
 async def test_erp_product_listing_validation(client):
     """上架商品必须售价>0 且有分类；草稿（active=False）不受限。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp4@x.com", "erp4")
     # 0 元上架 → 422
     r = await client.post("/v1/erp/products", headers=h,
@@ -1450,8 +1450,8 @@ async def test_erp_product_listing_validation(client):
 async def test_erp_product_events_and_cache_invalidation(client):
     """商品写路径落 outbox 事件并定向失效前台缓存。"""
     from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-    from app.infra import db as db_mod
-    from app.infra import simple_cache
+    from thor_platform import db as db_mod
+    from thor_platform import simple_cache
     from sqlalchemy import select
 
     reg, h = await _register(client, "erp5@x.com", "erp5")
@@ -1490,7 +1490,7 @@ async def test_erp_product_events_and_cache_invalidation(client):
 async def test_erp_product_import_skips_invalid_active_rows(client):
     """CSV 导入：active=true 但缺售价/缺分类的行跳过（skipped），不进库。"""
     from MAPstore.backend.domain.catalog_models import Product
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy import select
     reg, h = await _register(client, "erp-import-skip@x.com", "erp-import-skip")
     tid = reg["tenant_id"]
@@ -1515,7 +1515,7 @@ async def test_erp_product_import_skips_invalid_active_rows(client):
 async def test_erp_stock_writes_are_atomic(client):
     """创建/编辑带库存时走原子库存系统：建仓 + 流水。"""
     from MAPstore.backend.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from sqlalchemy import select
 
     reg, h = await _register(client, "erp-stock-atomic@x.com", "erp-stock-atomic")
@@ -1560,7 +1560,7 @@ async def test_erp_stock_writes_are_atomic(client):
 
 async def test_erp_product_manual_i18n_edit(client):
     """人工多语编辑：names/descriptions 合并写、可读回。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "erp7@x.com", "erp7")
     pid = await _make_product(client, db_mod, reg["tenant_id"], price=100)
 

@@ -1,6 +1,6 @@
 import { LotReceipts } from "./LotReceipts";
 import { useEffect, useState } from 'react';
-import { Button } from '@map/shared';
+import { Button } from '@shop/shared';
 import { useCommerceAuth } from '../commerceAuth';
 import { Field, inputCls, selectCls } from './ui';
 

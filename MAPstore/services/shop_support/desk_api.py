@@ -7,8 +7,8 @@ from MAPstore.runtime.auth import AuthContext, get_auth
 from MAPstore.backend.domain.support_models import SupportMessage, SupportReadState, SupportTicket
 from MAPstore.services.shop_support import api as legacy
 from MAPstore.services.shop_support import support_flow as flow
-from app.infra.db import set_service_context
-from app.infra.service_client import order_client, platform_client
+from thor_platform.db import set_service_context
+from thor.platform.infra.service_client import order_client, platform_client
 
 router = APIRouter(prefix="/v1/support/desk", tags=["support-desk"])
 

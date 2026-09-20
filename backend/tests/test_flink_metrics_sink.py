@@ -42,8 +42,8 @@ from metrics_transform import (  # noqa: E402
     EXPECTED_METRICS, aggregate_metrics, build_metric_records, parse_event,
     serialize_metric_record)
 
-from analytics import doris_client  # noqa: E402
-from analytics.ingest import routine_load  # noqa: E402
+from thor.analytics import doris_client  # noqa: E402
+from thor.analytics.ingest import routine_load  # noqa: E402
 
 _SKIP_REASON = (
     "Doris 不可达——本用例需要真实 docker-compose 栈（doris-fe/doris-be）"
@@ -92,11 +92,11 @@ def test_parse_event_missing_required_field_returns_none():
 
 def test_aggregate_metrics_matches_risk_consumer_expected_set():
     """两端契约：metrics_transform.EXPECTED_METRICS 必须跟消费端
-    app.eventbus.risk_consumer.EXPECTED_METRICS 完全一致——错一个字段名，
+    thor.data.eventbus.risk_consumer.EXPECTED_METRICS 完全一致——错一个字段名，
     WindowBuckets.add() 就永远攒不齐一个窗口（见 risk_consumer.py:17-18/
     31）。风控实时判定路径本身不在本任务改动范围，这条测试只是给它加一道
     回归防护。"""
-    from app.eventbus.risk_consumer import EXPECTED_METRICS as CONSUMER_EXPECTED
+    from thor.data.eventbus.risk_consumer import EXPECTED_METRICS as CONSUMER_EXPECTED
     assert set(EXPECTED_METRICS) == CONSUMER_EXPECTED
 
 
@@ -137,7 +137,7 @@ def test_build_metric_records_expands_to_seven_records():
 
 
 def test_build_metric_records_shape_matches_risk_consumer_contract():
-    """app.eventbus.risk_consumer.WindowBuckets.add() 直接用
+    """thor.data.eventbus.risk_consumer.WindowBuckets.add() 直接用
     m["tenant_id"]/m["window_start"]/m["metric"]/m["value"] 取值——记录形状
     变了，实时判定路径会静默拿不到指标（不抛异常，只是攒不齐窗口）。"""
     metrics = aggregate_metrics([])
@@ -160,7 +160,7 @@ def test_serialize_metric_record_round_trips_json():
 def test_serialize_metric_record_is_plain_json_not_confluent_avro():
     """回归防护：risk-metrics 落 Kafka 必须保持纯 JSON，不能悄悄变成
     Confluent Avro wire format（首字节固定 0x00 + 4B schema id）——一旦变了,
-    app.eventbus.risk_consumer.py 的 json.loads(m.value) 会在生产环境对
+    thor.data.eventbus.risk_consumer.py 的 json.loads(m.value) 会在生产环境对
     每条消息报错。这正是 routine load 选路的前提（见 risk_job.py 模块
     docstring / routine_load.py 模块 docstring 第 3 节 / ADR-02）。"""
     record = {"tenant_id": "t1", "window_start": 1, "window_end": 2,

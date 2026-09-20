@@ -4,9 +4,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from app.config import settings
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ERP
+from thor_platform.config import settings
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ERP
 from MAPstore.services.shop_erp.apac_market import enqueue_notification
 
 

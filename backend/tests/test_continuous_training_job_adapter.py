@@ -6,24 +6,19 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.continuous.training import (
+from thor.intelligence.continuous.training import (
     ApprovalEvidence,
     ContinuousTrainingService,
     InMemoryPacingLedger,
     TrainingJob as ContinuousJob,
     TriggerEvent,
 )
-from agent.intelligence.continuous.training_job_adapter import (
+from thor.intelligence.continuous.training_job_adapter import (
     SQLAlchemyTrainingJobStageAdapter,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.domain.training_models import (
-    ApiFineTuneAdapter,
-    TrainingConfig,
-    TrainingJob,
-    TrainingRun,
-)
-from agent.intelligence.training.submission_service import TrainingSubmissionService
+from thor.domain.dataset_models import Dataset, DatasetVersion
+from thor.domain.training_models import ApiFineTuneAdapter, TrainingConfig, TrainingJob, TrainingRun
+from thor.intelligence.training.submission_service import TrainingSubmissionService
 
 
 pytestmark = pytest.mark.asyncio

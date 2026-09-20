@@ -6,7 +6,7 @@ import importlib
 
 
 def test_agent_service_exposes_execution_and_intelligence_apis() -> None:
-    from agent.main import app
+    from thor.main import app
 
     paths = {route.path for route in app.routes}
     assert "/v1/runs/{run_id}" in paths
@@ -17,6 +17,6 @@ def test_agent_service_exposes_execution_and_intelligence_apis() -> None:
 
 
 def test_worker_is_owned_by_agent_namespace() -> None:
-    worker = importlib.import_module("agent.execution.worker")
+    worker = importlib.import_module("thor.execution.worker")
     assert worker.__file__ is not None
-    assert "/agent/execution/worker.py" in worker.__file__
+    assert worker.__file__.replace("\\", "/").endswith("/thor/execution/worker.py")

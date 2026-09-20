@@ -11,8 +11,8 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from app.infra.internal_service_auth import build_internal_context_headers
-from app.infra.service_client import ServiceClient
+from thor.platform.infra.internal_service_auth import build_internal_context_headers
+from thor.platform.infra.service_client import ServiceClient
 
 
 class ErpOrderClient(ServiceClient):

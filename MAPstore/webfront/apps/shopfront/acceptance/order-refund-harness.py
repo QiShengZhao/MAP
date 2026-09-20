@@ -28,10 +28,10 @@ from httpx import ASGITransport
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.config import settings
-from app.infra.db_base import Base
-from app.infra.db_bindings import LOGICAL_DBS, PLATFORM, TABLE_DB
-from app.domain.models import TenantMember, User
+from thor_platform.config import settings
+from thor_platform.db_base import Base
+from thor_platform.db_bindings import LOGICAL_DBS, PLATFORM, TABLE_DB
+from thor.domain.models import TenantMember, User
 from MAPstore.backend.domain import (  # noqa: F401
     c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
     commerce_order_models, d3_inventory_integrity, d4_openapi_models,
@@ -48,7 +48,7 @@ PASSWORD = "Str0ng!Passw0rd"
 
 async def main() -> None:
     from app import main as platform_main
-    from app.infra import db, redis_client
+    from thor_platform import db, redis_client
     from MAPstore.services import shop_common as shop_common_mod
     from MAPstore.services.shop_catalog.main import app as catalog_app
     from MAPstore.services.shop_order.main import app as order_app

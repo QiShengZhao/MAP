@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.intelligence.governance import doris_deletion as doris
+from thor.intelligence.governance import doris_deletion as doris
 
 
 NOW = datetime(2026, 8, 24, 12, tzinfo=timezone.utc)

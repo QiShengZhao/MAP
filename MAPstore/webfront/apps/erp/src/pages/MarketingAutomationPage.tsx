@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type MarketingAuditEvent, type MarketingCampaign, type MarketingCampaignMetrics, type MarketingCampaignPreflight, type MarketingCampaignVariant, type MarketingFlow, type MarketingFlowStep, type MarketingFlowSplitBranch, type MarketingSegment, type MarketingTemplate, type MarketingTemplateRevision, type MarketingTrend, type MarketingEnrollment, type MarketingConsent, type MarketingDelivery, type MarketingVariantMetrics } from "../api";
 import { Badge, Card, ErrorBox, Field, Loading, Modal, PageHeader, Pagination, Stat, Table, fmtMoney, fmtTime, inputCls, selectCls, useToast } from "../components/ui";

@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from agent.intelligence.dataset.materializers import (
+from thor.intelligence.dataset.materializers import (
     MaterializationError,
     materialize_distillation,
     materialize_preference,

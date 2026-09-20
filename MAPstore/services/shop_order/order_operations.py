@@ -8,8 +8,8 @@ import logging
 from sqlalchemy import select
 from fastapi import HTTPException
 
-from app.infra.db_base import uid
-from app.infra.service_client import catalog_client
+from thor_platform.db_base import uid
+from thor.platform.infra.service_client import catalog_client
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, OrderOperation
 
 log = logging.getLogger("shop_order.order_operations")

@@ -10,16 +10,14 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.dataset_deletion_governance_models import (
-    DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
-)
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.infra.db_bindings import PLATFORM, TABLE_DB
-from agent.intelligence.dataset.deletion_eligibility import (
+from thor.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance
+from thor.domain.dataset_models import Dataset, DatasetVersion
+from thor_platform.db_bindings import PLATFORM, TABLE_DB
+from thor.intelligence.dataset.deletion_eligibility import (
     DatasetDeletionEligibilityRequest, DatasetDeletionEligibilityService,
 )
-from agent.intelligence.dataset.deletion_governance import DatasetDeletionGovernanceAuthority
-from agent.intelligence.dataset.parquet import (
+from thor.intelligence.dataset.deletion_governance import DatasetDeletionGovernanceAuthority
+from thor.intelligence.dataset.parquet import (
     GovernedParquetPublisher,
     ParquetAuthorizationReceipt,
     SampleContentResolver,
@@ -46,7 +44,7 @@ class _EmptyResolver(SampleContentResolver):
 
 def test_0151_migration_isolated_from_stamped_0150(tmp_path, monkeypatch):
     db_path = tmp_path / "dataset-governance-0151.db"
-    backend_root = Path(__file__).resolve().parents[1]
+    backend_root = Path(__file__).resolve().parents[2] / "thor"
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "alembic"))
     config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.as_posix()}")

@@ -7,11 +7,11 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy import select
 
-from app.domain.models import TenantMember, User
+from thor.domain.models import TenantMember, User
 from MAPstore.backend.domain.commerce_order_models import Order
 from MAPstore.backend.domain.erp_models import ErpAuditEvent
-from app.observability.t15_signal_outbox import T15SignalOutbox
-from app.infra import db as db_mod
+from thor_platform.observability.t15_signal_outbox import T15SignalOutbox
+from thor_platform import db as db_mod
 from MAPstore.services.shop_erp.storefront_internal_api import (
     StorefrontPublishIn,
     storefront_publish,
@@ -83,7 +83,7 @@ async def test_real_erp_publish_path_emits_only_on_stale_conflict(
     monkeypatch.setattr(db_mod, "session_maker", lambda name: factories[name])
 
     from test_storefront_publishing import _page, _modules
-    from app.infra.trace import reset_trace_id, set_trace_id
+    from thor.platform.infra.trace import reset_trace_id, set_trace_id
 
     page = await _page(db_session)
     draft = await save_draft(

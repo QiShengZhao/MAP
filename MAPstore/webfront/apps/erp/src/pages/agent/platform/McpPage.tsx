@@ -8,7 +8,7 @@ import {
   Spinner,
   useAuth,
   type McpServerDef,
-} from "@map/shared";
+} from "@shop/shared";
 
 interface FormState {
   name: string;

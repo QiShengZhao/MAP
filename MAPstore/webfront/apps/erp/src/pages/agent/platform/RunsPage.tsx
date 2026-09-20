@@ -9,7 +9,7 @@ import {
   StatusBadge,
   useAuth,
   type RunStatus,
-} from "@map/shared";
+} from "@shop/shared";
 
 const STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "all", label: "全部" },

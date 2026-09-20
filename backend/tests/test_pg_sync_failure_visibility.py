@@ -18,7 +18,7 @@ import logging
 
 import pytest
 
-from analytics.ingest import pg_sync
+from thor.analytics.ingest import pg_sync
 
 
 class _FakeConn:
@@ -98,7 +98,7 @@ async def test_pg_sync_tick_withholds_heartbeat_on_partial_failure(
         beat_calls.append(name)
 
     monkeypatch.setattr(
-        "app.platform_services.pipeline_health.beat", _fake_beat)
+        "thor.platform_services.pipeline_health.beat", _fake_beat)
     monkeypatch.setattr(
         pg_sync, "run_all", lambda **kw: {"ok_job": 3, "bad_job": -1})
 
@@ -116,7 +116,7 @@ async def test_pg_sync_tick_beats_on_full_success(monkeypatch):
         beat_calls.append(name)
 
     monkeypatch.setattr(
-        "app.platform_services.pipeline_health.beat", _fake_beat)
+        "thor.platform_services.pipeline_health.beat", _fake_beat)
     monkeypatch.setattr(
         pg_sync, "run_all", lambda **kw: {"ok_job": 3, "other_job": 5})
 
@@ -133,7 +133,7 @@ async def test_pg_sync_tick_heartbeat_failure_does_not_raise(monkeypatch):
         raise ConnectionError("redis unreachable (simulated)")
 
     monkeypatch.setattr(
-        "app.platform_services.pipeline_health.beat", _boom_beat)
+        "thor.platform_services.pipeline_health.beat", _boom_beat)
     monkeypatch.setattr(
         pg_sync, "run_all", lambda **kw: {"ok_job": 1})
 

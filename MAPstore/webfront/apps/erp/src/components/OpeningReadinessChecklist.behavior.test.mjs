@@ -48,7 +48,7 @@ test("mounted readiness: pending refresh, retained facts on failure, accessible 
       }],
       server: { middlewareMode: true },
       appType: "custom",
-      ssr: { noExternal: ["@map/shared"] },
+      ssr: { noExternal: ["@shop/shared"] },
     });
     const React = await import("react");
     ({ act } = React);

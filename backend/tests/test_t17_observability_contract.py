@@ -4,8 +4,8 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 
-from app.infra.trace import reset_trace_id, set_trace_id
-from app.observability.http_contract import install_http_contract
+from thor.platform.infra.trace import reset_trace_id, set_trace_id
+from thor_platform.observability.http_contract import install_http_contract
 from MAPstore.services.shop_erp.audit import record_audit
 
 

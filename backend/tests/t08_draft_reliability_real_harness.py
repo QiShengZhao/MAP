@@ -32,16 +32,16 @@ from httpx import ASGITransport
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.config import settings
-from app.infra.db_base import Base
-from app.infra.db_bindings import LOGICAL_DBS, PLATFORM, TABLE_DB
+from thor_platform.config import settings
+from thor_platform.db_base import Base
+from thor_platform.db_bindings import LOGICAL_DBS, PLATFORM, TABLE_DB
 from MAPstore.backend.domain import (  # noqa: F401
     c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
     commerce_order_models, d3_inventory_integrity, d4_openapi_models,
     d6_data_transfer, e1_notifications, e2_customers, e3_b2b, e4_apac,
     erp_models, fulfillment_saga_models, order_event_models, support_models,
 )
-from app.domain.models import SellerShop
+from thor.domain.models import SellerShop
 from MAPstore.services.shop_erp import storefront_publishing
 from MAPstore.backend.domain.c5_storefront_models import ErpStorefrontPageDraft
 
@@ -64,7 +64,7 @@ async def main() -> None:
     sys.modules["MAPstore.services.shop_common"] = common_module
     common_spec.loader.exec_module(common_module)
     from app import main as platform_main
-    from app.infra import db, redis_client
+    from thor_platform import db, redis_client
     from MAPstore.services import shop_common as shop_common_mod
     from MAPstore.services.shop_catalog.main import app as catalog_app
     from MAPstore.services.shop_order.main import app as order_app
@@ -148,7 +148,7 @@ async def main() -> None:
     if not server.started:
         raise RuntimeError("local ASGI listener did not start")
     frontend = subprocess.Popen(
-        ["npm", "run", "dev", "--workspace", "@map/erp", "--", "--host", "127.0.0.1", "--port", str(FRONTEND_PORT)],
+        ["npm", "run", "dev", "--workspace", "@shop/erp", "--", "--host", "127.0.0.1", "--port", str(FRONTEND_PORT)],
         cwd=Path(__file__).resolve().parents[2] / "MAPstore" / "webfront", env=os.environ.copy(),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )

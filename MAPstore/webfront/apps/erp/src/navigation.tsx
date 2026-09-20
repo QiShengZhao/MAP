@@ -1,4 +1,4 @@
-import type { Role } from "@map/shared";
+import type { Role } from "@shop/shared";
 export type ErpDomain = "经营" | "商品" | "履约" | "客户" | "增长" | "自动化";
 export interface ErpNavItem {
   route: string; label: string; section: ErpDomain; legacySection: string;

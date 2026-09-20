@@ -3,17 +3,17 @@ from dataclasses import dataclass
 
 import pytest
 
-from agent.engine.failure.contracts import VersionQuadruple
-from agent.engine.graph.dag import Graph, GraphExecutionError, GraphNode
-from agent.engine.harness.context import (ContextMaterial, DefaultContextStrategy,
+from thor.engine.failure.contracts import VersionQuadruple
+from thor.engine.graph.dag import Graph, GraphExecutionError, GraphNode
+from thor.engine.harness.context import (ContextMaterial, DefaultContextStrategy,
                                         MemoryItem)
-from agent.engine.rsi.bandit_optimizer import ThresholdBandit
-from agent.engine.rsi.context_optimizer import ContextOptimizer, ContextReplay
-from agent.engine.rsi.cost_latency_optimizer import CostLatencyObjective
-from agent.engine.rsi.memory_rag_optimizer import MemoryRAGOptimizer, RetrievalReplay
-from agent.engine.rsi.model_router_optimizer import (ModelCallFact,
+from thor.engine.rsi.bandit_optimizer import ThresholdBandit
+from thor.engine.rsi.context_optimizer import ContextOptimizer, ContextReplay
+from thor.engine.rsi.cost_latency_optimizer import CostLatencyObjective
+from thor.engine.rsi.memory_rag_optimizer import MemoryRAGOptimizer, RetrievalReplay
+from thor.engine.rsi.model_router_optimizer import (ModelCallFact,
                                                    ModelRouterOfflineOptimizer)
-from agent.execution.run_context import (EffectSignal, EffectSignalLedger,
+from thor.execution.run_context import (EffectSignal, EffectSignalLedger,
                                        RunExecutionContext, RunIdentity)
 
 

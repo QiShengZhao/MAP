@@ -8,7 +8,7 @@ import {
   Spinner,
   useAuth,
   type RiskRule,
-} from "@map/shared";
+} from "@shop/shared";
 
 type SubTab = "rules" | "incidents" | "breaker";
 

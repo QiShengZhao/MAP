@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant
-from app.infra import service_client
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant
+from thor.platform.infra import service_client
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, PaymentRefundReceipt
 from MAPstore.services.shop_order import erp_internal_api
 

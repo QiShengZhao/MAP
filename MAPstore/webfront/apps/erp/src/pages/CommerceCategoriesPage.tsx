@@ -2,7 +2,7 @@ import { usePlatformCommerce } from "../platformCommerce";
 // 平台分类管理：两级树 + 多语言名称
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, EmptyState, Spinner, type AdminCategory } from "@map/shared";
+import { ApiClientError, Button, EmptyState, Spinner, type AdminCategory } from "@shop/shared";
 import { QueryError } from "../components/QueryError";
 
 export function CommerceCategoriesPage() {

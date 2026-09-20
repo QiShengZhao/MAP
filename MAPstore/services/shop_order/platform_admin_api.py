@@ -9,11 +9,11 @@ from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.commerce_order_models import Order, RefundRequest, ShopFunnelEvent
 from MAPstore.backend.domain.order_models import OrderErpStockOutbox
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ORDER
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ORDER
 from MAPstore.contracts import order as order_contract
 
 
@@ -141,7 +141,7 @@ def _shipping_zone_public(row) -> dict:
 
 
 def _store_channel_secret(row: PaymentChannel, secret: str) -> None:
-    from app.security.secret_box import ENVELOPE_VERSION, SecretBoxError, require_secret_box
+    from thor.security.secret_box import ENVELOPE_VERSION, SecretBoxError, require_secret_box
     try:
         box = require_secret_box()
     except SecretBoxError as exc:
@@ -441,7 +441,7 @@ async def _return_items(db, row):
 async def _restock_return(db, row, rows) -> int:
     """Restock only resellable received units through the Catalog boundary."""
     from MAPstore.backend.platform_services.shop_rma import RESELL
-    from app.infra.service_client import catalog_client
+    from thor.platform.infra.service_client import catalog_client
     from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 
     lines: list[dict] = []
@@ -605,7 +605,7 @@ async def order_admin_dispatch(path: str, request: Request,
                 since=request.query_params.get("since", ""),
                 until=request.query_params.get("until", ""),
                 limit=limit, offset=offset, db=db)
-            from app.infra.service_client import platform_client
+            from thor.platform.infra.service_client import platform_client
             users: dict[str, dict] = {}
             for item in result["orders"]:
                 user_id = item.get("user_id") or ""
@@ -753,7 +753,7 @@ async def order_admin_dispatch(path: str, request: Request,
             rows = (await db.scalars(stmt.order_by(ReturnRequest.created_at.desc()).limit(200))).all()
             orders = {order.id: order for order in (await db.scalars(select(Order).where(
                 Order.id.in_({row.order_id for row in rows})))).all()} if rows else {}
-            from app.infra.service_client import platform_client
+            from thor.platform.infra.service_client import platform_client
             buyers: dict[str, str] = {}
             for row in rows:
                 if row.user_id and row.user_id not in buyers and platform_client.remote:
@@ -863,7 +863,7 @@ async def order_admin_dispatch(path: str, request: Request,
         if method == "POST": row = ShippingZone(tenant_id=tid, **values); db.add(row)
         elif not row: raise HTTPException(404, "shipping zone not found")
         elif method == "DELETE":
-            from app.infra.service_client import catalog_client
+            from thor.platform.infra.service_client import catalog_client
             references = await catalog_client.shipping_zone_references(
                 tenant_id=tid, zone_id=row.id)
             if references.get("referenced"):
@@ -884,7 +884,7 @@ async def order_admin_dispatch(path: str, request: Request,
 
     if parts[:1] == ["payment-channels"]:
         if len(parts) == 1 and method == "GET":
-            from app.security.secret_box import SecretBoxError, get_secret_box
+            from thor.security.secret_box import SecretBoxError, get_secret_box
             rows = (await db.scalars(select(PaymentChannel).order_by(
                 PaymentChannel.priority, PaymentChannel.provider))).all()
             try: configured = get_secret_box() is not None
@@ -1002,7 +1002,7 @@ async def order_admin_dispatch(path: str, request: Request,
             rows = (await db.scalars(
                 stmt.order_by(SellerPayout.created_at.desc()).limit(200)
             )).all()
-            from app.infra.service_client import platform_client
+            from thor.platform.infra.service_client import platform_client
             shops: dict[str, dict] = {}
             for tenant_id in dict.fromkeys(row.tenant_id for row in rows):
                 shops[tenant_id] = await platform_client.seller_shop_by_tenant(

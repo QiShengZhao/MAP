@@ -51,7 +51,7 @@ async def main() -> None:
     try:
         configure(root)
         import fakeredis.aioredis
-        from app.infra import redis_client
+        from thor_platform import redis_client
         redis_client.redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
         from app import main as platform_main
         server = uvicorn.Server(uvicorn.Config(platform_main.app, host="127.0.0.1",
@@ -60,7 +60,7 @@ async def main() -> None:
         servers.append(server)
         tasks.append(asyncio.create_task(server.serve()))
         webfront = ROOT / "MAPstore" / "webfront"
-        for workspace, port in (("@map/shopfront", PORTS["shopfront"]), ("@map/erp", PORTS["erp"])):
+        for workspace, port in (("@shop/shopfront", PORTS["shopfront"]), ("@shop/erp", PORTS["erp"])):
             frontends.append(subprocess.Popen(
                 ["npm", "run", "dev", "--workspace", workspace, "--", "--host", "127.0.0.1", "--port", str(port)],
                 cwd=webfront, env=os.environ.copy(), stdout=subprocess.DEVNULL,

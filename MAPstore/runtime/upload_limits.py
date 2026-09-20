@@ -1,6 +1,6 @@
 """Bound multipart delivery uploads without raising limits on unrelated APIs."""
 import re
-from app.config import settings
+from thor_platform.config import settings
 from starlette.responses import JSONResponse
 
 

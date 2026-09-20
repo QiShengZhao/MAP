@@ -206,7 +206,7 @@ def test_0205_upgrade_backfills_legacy_operation_keys_and_replays(tmp_path):
 @pytest.mark.asyncio
 async def test_cancel_and_tick_compete_using_independent_db_sessions(db_session, db_engines):
     from sqlalchemy.ext.asyncio import async_sessionmaker
-    from app.infra.db_bindings import ERP
+    from thor_platform.db_bindings import ERP
 
     page_id, job, start = await campaign(db_session)
     factory = async_sessionmaker(db_engines[ERP], expire_on_commit=False)
@@ -287,8 +287,8 @@ async def test_wall_clock_tick_without_overriding_worker_time(db_session, manual
 @pytest.mark.asyncio
 async def test_owner_release_upgrades_legacy_schedule_columns(tmp_path):
     from sqlalchemy.ext.asyncio import create_async_engine
-    from app.infra.db_bindings import ERP
-    from scripts import commerce_schema_release as release
+    from thor_platform.db_bindings import ERP
+    from thor.scripts import commerce_schema_release as release
 
     source = Path(__file__).resolve().parents[1] / "alembic/versions/20260910_0193_storefront_publication.py"
     spec = importlib.util.spec_from_file_location("storefront_0193", source)

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
-from app.domain.models import SellerShop, Tenant
+from thor.domain.models import SellerShop, Tenant
 
 
 async def main():

@@ -122,7 +122,7 @@ async def _audit(auth: AuthContext, row: ShopBlogPost, action: str,
                  *, before: str = "", reason: str = "") -> None:
     """Persist provenance through the existing ERP audit authority, best effort."""
     try:
-        from app.infra.erp_events_client import erp_events_client
+        from thor.platform.infra.erp_events_client import erp_events_client
         await erp_events_client.record_audit(
             tenant_id=row.tenant_id, actor_id=auth.user_id,
             actor_kind=auth.actor_kind, action=f"content.{action}",

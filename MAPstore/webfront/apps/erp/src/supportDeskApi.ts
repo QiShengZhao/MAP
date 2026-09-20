@@ -1,4 +1,4 @@
-import type { ApiClient } from "@map/shared";
+import type { ApiClient } from "@shop/shared";
 import type { SupportTicketRow, SupportTemplate } from "./api";
 
 export type DeskScope = "store" | "platform";

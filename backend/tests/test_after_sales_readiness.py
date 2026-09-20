@@ -3,8 +3,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.config import settings
-from app.domain.models import Tenant, User
+from thor_platform.config import settings
+from thor.domain.models import Tenant, User
 from MAPstore.backend.domain.commerce_order_models import (
     Order, RefundRequest, ReturnRequest,
 )
@@ -27,7 +27,7 @@ async def _login(client, db, email: str, tenant_name: str):
 
 async def _readiness(client, headers, **params):
     async with AsyncClient(
-            transport=ASGITransport(app=__import__("app.main", fromlist=["app"]).app),
+            transport=ASGITransport(app=__import__("thor.platform.main", fromlist=["app"]).app),
             base_url="http://platform") as http:
         response = await http.get(PATH, headers=headers, params=params)
     assert response.status_code == 200, response.text

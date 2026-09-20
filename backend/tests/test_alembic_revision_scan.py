@@ -6,12 +6,12 @@ import sys
 
 import pytest
 
-T17_SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/t17_migration_release_gate.py'
+T17_SCRIPT = Path(__file__).resolve().parents[2] / 'thor/scripts/t17_migration_release_gate.py'
 t17_spec = importlib.util.spec_from_file_location('t17_release_gate', T17_SCRIPT)
 t17_gate = importlib.util.module_from_spec(t17_spec)
 t17_spec.loader.exec_module(t17_gate)
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/check_alembic_revisions.py'
+SCRIPT = Path(__file__).resolve().parents[2] / 'thor/scripts/check_alembic_revisions.py'
 spec = importlib.util.spec_from_file_location('revision_gate', SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)

@@ -18,11 +18,11 @@ import fakeredis.aioredis
 import httpx, uvicorn
 from httpx import ASGITransport
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from app.config import settings
-from app.domain.models import SellerShop, Tenant
-from app.infra import db, redis_client
-from app.infra.db_base import Base
-from app.infra.db_bindings import CATALOG, ERP, LOGICAL_DBS, ORDER, PLATFORM, TABLE_DB
+from thor_platform.config import settings
+from thor.domain.models import SellerShop, Tenant
+from thor_platform import db, redis_client
+from thor_platform.db_base import Base
+from thor_platform.db_bindings import CATALOG, ERP, LOGICAL_DBS, ORDER, PLATFORM, TABLE_DB
 from MAPstore.backend.domain import (c4_product_model, c5_storefront_models, c6_ugc_models,
     catalog_models, commerce_order_models, d3_inventory_integrity, d4_openapi_models,
     d6_data_transfer, e1_notifications, e2_customers, e3_b2b, e4_apac, erp_models,

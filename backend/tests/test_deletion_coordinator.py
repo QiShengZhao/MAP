@@ -8,28 +8,28 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import select
 
-from agent.intelligence.dataset.deletion_execution import (
+from thor.intelligence.dataset.deletion_execution import (
     DatasetDeletionExecutionReceipt, DatasetDeletionExecutionRequest,
     DatasetObjectDeletionReceipt,
 )
-from agent.intelligence.governance.deletion_coordinator import (
+from thor.intelligence.governance.deletion_coordinator import (
     DeletionCoordinatorError, FourLayerDeletionCoordinator, FourLayerDeletionRequest,
 )
-from agent.intelligence.governance.deletion_ledger import (
+from thor.intelligence.governance.deletion_ledger import (
     DeletionLedgerError, DeletionRequest, DeletionRequestLedger,
 )
-from agent.intelligence.governance.doris_deletion import (
+from thor.intelligence.governance.doris_deletion import (
     DORIS_FIXED_ALLOWLIST, DorisDeletionReceipt, DorisDeletionRequest,
     DorisTableDeletionReceipt,
 )
-from agent.intelligence.governance.pg_deletion_authority import (
+from thor.intelligence.governance.pg_deletion_authority import (
     PgDeletionAuthorityResult, PgDeletionReceipt,
 )
-from agent.intelligence.governance.raw_lake_deletion import (
+from thor.intelligence.governance.raw_lake_deletion import (
     RAW_BUCKET, RAW_LAKE_PREFIX_TEMPLATES, RawLakeDeletionReceipt,
     RawLakeDeletionRequest, RawLakePrefixReceipt,
 )
-from app.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
+from thor.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
 
 
 NOW = datetime(2026, 8, 24, 12, tzinfo=timezone.utc)

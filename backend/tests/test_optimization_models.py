@@ -18,21 +18,21 @@ from datetime import datetime
 
 from sqlalchemy import func, select
 
-from app.domain.optimization_models import (OptimizationCandidateRecord,
+from thor.domain.optimization_models import (OptimizationCandidateRecord,
                                             OptimizationJobRecord)
-from agent.engine.contracts import (CandidateAction, EvalCase, EvalSuite,
+from thor.engine.contracts import (CandidateAction, EvalCase, EvalSuite,
                                   ExpectedEffect, Expr, Playbook, Snapshot,
                                   Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.rsi.guard import RSIChangeKind, RSIProposal
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.optimization_adapters import (run_prompt_variant_job,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.rsi.guard import RSIChangeKind, RSIProposal
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.optimization_adapters import (run_prompt_variant_job,
                                                   run_threshold_job)
-from agent.engine.rsi.optimization_job import HumanConfirmation, JobStatus
-from agent.engine.rsi.pacing import PacingContext, PacingPolicy
-from agent.engine.rsi.text_path import PromptVariant
-from app.infra.optimization_repo import persist_job
+from thor.engine.rsi.optimization_job import HumanConfirmation, JobStatus
+from thor.engine.rsi.pacing import PacingContext, PacingPolicy
+from thor.engine.rsi.text_path import PromptVariant
+from thor.governance.optimization_repo import persist_job
 
 TENANT = "tenant-3c0"
 
@@ -211,6 +211,6 @@ async def test_persist_job_is_idempotent(db_session):
 
 
 def test_tables_registered_in_platform_db():
-    from app.infra import db_bindings as bind
+    from thor_platform import db_bindings as bind
     assert bind.TABLE_DB["optimization_jobs"] == bind.PLATFORM
     assert bind.TABLE_DB["optimization_candidates"] == bind.PLATFORM

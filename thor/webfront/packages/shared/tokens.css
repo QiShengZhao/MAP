@@ -1,0 +1,35 @@
+/* Phase 4A Neo Porcelain foundations. Hosts may override semantic values per product. */
+:root {
+  --map-color-canvas: #f4f2eb;
+  --map-color-surface: #ffffff;
+  --map-color-surface-muted: #ece9df;
+  --map-color-ink: #111827;
+  --map-color-ink-muted: #596273;
+  --map-color-ink-faint: #8b93a1;
+  --map-color-brand: #1f54d1;
+  --map-color-brand-strong: #183fa5;
+  --map-color-success: #2e7d68;
+  --map-color-warning: #a45d00;
+  --map-color-danger: #c0392b;
+  --map-color-focus: #1f54d1;
+  --map-radius-control: 0.75rem;
+  --map-radius-surface: 1.25rem;
+}
+:where(.map-focus-ring, button, a, input, select, textarea):focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--map-color-focus) 32%, transparent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 0.001ms !important; }
+}
+.map-status-panel { display: grid; gap: 0.5rem; justify-items: center; padding-block: 3rem; padding-inline: 1.5rem; text-align: center; }
+.map-status-panel[data-status="error"], .map-status-panel[data-status="forbidden"] { color: var(--map-color-danger); }
+.map-status-panel[data-status="offline"] { color: var(--map-color-warning); }
+.map-status-panel__title { color: var(--map-color-ink); font-weight: 600; }
+.map-status-panel__description { max-width: 38rem; color: var(--map-color-ink-muted); font-size: 0.875rem; }
+.map-status-panel__action { margin-block-start: 0.5rem; }
+.map-status-panel--legacy { display: flex; align-items: center; justify-content: center; gap: 0.75rem; padding-block: 3rem; padding-inline: 1.5rem; color: var(--map-color-ink-muted); text-align: center; }
+.map-status-panel--legacy .map-status-panel__title { color: var(--map-color-ink); font-size: 0.875rem; }
+.map-status-panel--legacy .map-status-panel__description { color: var(--map-color-ink-muted); font-size: 0.75rem; }
+.map-status-panel__spinner { width: 1.25rem; height: 1.25rem; border: 2px solid color-mix(in srgb, var(--map-color-brand) 24%, transparent); border-inline-end-color: var(--map-color-brand); border-radius: 999px; animation: map-status-spin 0.8s linear infinite; }
+@keyframes map-status-spin { to { transform: rotate(360deg); } }

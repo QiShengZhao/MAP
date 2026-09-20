@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from app.config import settings
+from thor_platform.config import settings
 
 log = logging.getLogger(__name__)
 

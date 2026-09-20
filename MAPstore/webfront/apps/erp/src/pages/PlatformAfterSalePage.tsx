@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, EmptyState, Spinner } from "@map/shared";
+import { Button, EmptyState, Spinner } from "@shop/shared";
 import { useCommerceAuth } from "../commerceAuth";
 import { erpApi, type PlatformAuditEvent, type PlatformRefundRequest, type PlatformReturnRequest } from "../api";
 import { QueryError } from "../components/QueryError";

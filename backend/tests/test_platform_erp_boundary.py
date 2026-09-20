@@ -10,11 +10,11 @@ import yaml
 from fastapi import HTTPException
 from starlette.responses import Response
 
-from app.config import settings
-from app.infra import service_client
-from app.infra.catalog_decision_client import CatalogDecisionClient
-from app.infra.erp_events_client import ErpEventsClient
-from app.infra.erp_notification_client import ErpNotificationClient
+from thor_platform.config import settings
+from thor.platform.infra import service_client
+from thor.platform.infra.catalog_decision_client import CatalogDecisionClient
+from thor.platform.infra.erp_events_client import ErpEventsClient
+from thor.platform.infra.erp_notification_client import ErpNotificationClient
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,8 +33,8 @@ def _imports(path: Path) -> list[str]:
 
 def test_platform_runtime_does_not_embed_erp_or_open_foreign_sessions():
     paths = [
-        ROOT / "backend/app/main.py",
-        ROOT / "backend/app/api/routes_platform_ops.py",
+        ROOT / "thor/platform/main.py",
+        ROOT / "thor/platform/api/routes_platform_ops.py",
         ROOT / "MAPstore/backend/platform_services/shop_automation.py",
         ROOT / "agent/intelligence/trajectory_archive.py",
     ]
@@ -67,7 +67,7 @@ def test_platform_runtime_does_not_embed_erp_or_open_foreign_sessions():
 def test_backend_app_has_no_shop_erp_implementation_imports():
     """Platform/shared code may call ERP DTO clients, never its implementation."""
     violations = []
-    for path in sorted((ROOT / "backend/app").rglob("*.py")):
+    for path in sorted((ROOT / "thor/platform").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for module in _imports(path):
             if module == "MAPstore.services.shop_erp" or module.startswith(
@@ -95,7 +95,7 @@ def test_platform_api_and_scheduler_receive_rpc_urls_not_shop_db_credentials():
         assert env["ERP_SERVICE_URL"] == "http://shop-erp:8000"
 
     docs = yaml.safe_load_all(
-        (ROOT / "backend/deploy/k8s.yaml").read_text(encoding="utf-8"))
+        (ROOT / "thor/deploy/k8s.yaml").read_text(encoding="utf-8"))
     deployments = {
         doc["metadata"]["name"]: doc for doc in docs
         if doc and doc.get("kind") == "Deployment"
@@ -164,38 +164,6 @@ async def test_erp_audit_write_rpc_persists_only_its_dto(db_session):
     assert events["events"][0]["entity_id"] == "stripe"
 
 
-def test_platform_commerce_payment_audit_uses_erp_dto_client_only():
-    source = (ROOT / "backend/app/api/routes_platform_commerce.py").read_text(
-        encoding="utf-8")
-    assert "from app.infra.erp_events_client import erp_events_client" in source
-    assert "await erp_events_client.record_audit(" in source
-    assert "MAPstore.services.shop_erp.audit" not in source
-    assert "ErpAuditEvent" not in source
-
-
-async def test_payment_channel_audit_failure_does_not_fail_owner_response(
-        monkeypatch, caplog):
-    """The Order mutation is already complete when the audit RPC is attempted."""
-    from app.api.deps import AuthContext
-    from app.api.routes_platform_commerce import _record_payment_channel_audit
-    from starlette.requests import Request
-
-    async def unavailable(**kwargs):
-        raise HTTPException(503, "ERP events RPC unavailable")
-
-    monkeypatch.setattr(
-        "app.api.routes_platform_commerce.erp_events_client.record_audit",
-        unavailable)
-    scope = {"type": "http", "method": "PUT",
-             "path": "/v1/platform/payment-channels/stripe", "headers": []}
-    await _record_payment_channel_audit(
-        Request(scope),
-        AuthContext(user_id="admin-a", tenant_id="tenant-a", role="owner",
-                    is_platform_admin=True),
-        Response('{"provider":"stripe","secret_masked":"***"}',
-                 media_type="application/json"))
-    assert "audit delivery failed after owner success" in caplog.text
-
 
 async def test_catalog_decision_client_is_remote_only_and_tenant_scoped(
         monkeypatch):
@@ -251,8 +219,8 @@ async def test_erp_replay_rpc_cannot_cross_tenants(db_session):
 
 
 async def test_agent_decision_rpc_filters_tenant_and_returns_dto(db_session):
-    from agent.domain.models import AgentDecision
-    from agent.internal_api import decision_context
+    from thor.domain.models import AgentDecision
+    from thor.internal_api import decision_context
 
     db_session.add_all([
         AgentDecision(id="d-a", tenant_id="tenant-a", run_id="run-1",

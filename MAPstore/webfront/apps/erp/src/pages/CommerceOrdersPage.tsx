@@ -2,7 +2,7 @@ import { usePlatformCommerce } from "../platformCommerce";
 // 平台全渠道订单列表
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { EmptyState, Spinner, type AdminOrder } from "@map/shared";
+import { EmptyState, Spinner, type AdminOrder } from "@shop/shared";
 import { fmtMoney } from "../components/ui";
 import { QueryError } from "../components/QueryError";
 

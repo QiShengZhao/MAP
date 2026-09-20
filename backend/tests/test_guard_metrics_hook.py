@@ -16,9 +16,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.rsi.guard_metrics import GuardMetric
-from agent.execution import guard_metrics_hook as hook
+from thor.engine.contracts import ContractError
+from thor.engine.rsi.guard_metrics import GuardMetric
+from thor.execution import guard_metrics_hook as hook
 
 
 def test_default_guard_metrics_is_nonempty_and_valid():

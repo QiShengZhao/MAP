@@ -159,7 +159,7 @@ async def test_ledger_rows_carry_the_order_snapshot_rate(client, db_session,
     入账在支付时、冲回在退款时，中间隔着几天。两头各取各的当前汇率，同一笔
     订单就冲不平了。
     """
-    from app.domain.models import SellerShop
+    from thor.domain.models import SellerShop
     from MAPstore.backend.platform_services.shop_settlement import accrue_order_paid
 
     _, product = await _setup_shop(db_session)

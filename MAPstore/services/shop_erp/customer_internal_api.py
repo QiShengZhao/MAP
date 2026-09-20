@@ -2,9 +2,9 @@
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import select
 
-from app.config import settings
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ERP
+from thor_platform.config import settings
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ERP
 from MAPstore.backend.domain.e2_customers import CUSTOMER_TIERS, CustomerProfile
 
 

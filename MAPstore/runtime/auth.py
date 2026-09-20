@@ -13,9 +13,9 @@ import jwt as pyjwt
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.infra.redis_client import get_redis
-from app.security.access_denial import is_platform_admin_denied, is_user_denied
-from app.security.jwt_keys import verify
+from thor_platform.redis_client import get_redis
+from thor.security.access_denial import is_platform_admin_denied, is_user_denied
+from thor.security.jwt_keys import verify
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -77,7 +77,7 @@ async def get_auth(
     # cannot restore removed memberships or blend governance with store work.
     path = request.url.path
     if path.startswith(("/v1/erp/", "/v1/support/", "/v1/shop/catalog-admin/")):
-        from app.infra.service_client import platform_client
+        from thor.platform.infra.service_client import platform_client
         legacy_support = path.startswith("/v1/support/") and not path.startswith("/v1/support/desk/")
         identity = await platform_client.erp_identity(context.user_id, context.tenant_id,
                                                       enforce_scope=not legacy_support)
@@ -141,7 +141,7 @@ async def get_mcp_auth(
         redis = await get_redis()
         if await redis.exists(f"jwt:revoked:{claims['jti']}"):
             raise HTTPException(401, "token revoked")
-        from app.infra.service_client import platform_client
+        from thor.platform.infra.service_client import platform_client
         identity = await platform_client.resolve_agent_account(
             str(claims.get("sub") or ""))
         if (str(identity.get("tenant_id") or "") != str(claims.get("tid") or "") or

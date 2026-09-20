@@ -17,10 +17,10 @@ import pytest
 # 注册 ERP 表到 Base.metadata（conftest 的 db_engine 用 create_all 建表，
 # 必须先 import 这个模块——同 test_erp_api.py 顶部的同一理由）。
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from agent.engine.registry import RegistryError
-from app.packs import assembly
-from MAPstore.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
-from app.packs.platform import tools as platform_tools
+from thor.engine.registry import RegistryError
+from thor.packs import assembly
+from thor.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
+from thor.packs.platform import tools as platform_tools
 
 RISK_ORDER = ("low", "medium", "high", "critical")
 
@@ -33,7 +33,7 @@ def registry():
 # ---------------------------------------------------------------- 覆盖率燃尽
 
 def test_every_legacy_platform_tool_is_declared(registry):
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
     legacy = set(LegacyRegistry._tools)  # noqa: SLF001
     mapped = set(platform_tools.LEGACY_NAME_MAP)
     assert legacy == mapped, (
@@ -64,7 +64,7 @@ def test_legacy_name_map_has_no_collisions():
 # ---------------------------------------------------------------- 审批不减弱
 
 def test_platform_approval_never_weaker(registry):
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
     for legacy_name, unified in platform_tools.LEGACY_NAME_MAP.items():
         tool = LegacyRegistry._tools[legacy_name]  # noqa: SLF001
         if tool.high_risk:
@@ -96,7 +96,7 @@ def test_erp_risk_never_lower(registry):
 
 def test_platform_schemas_match_legacy(registry):
     """LLM 可见面切换时必须无感：schema 逐字段一致。"""
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
     for legacy_name, unified in platform_tools.LEGACY_NAME_MAP.items():
         tool = LegacyRegistry._tools[legacy_name]  # noqa: SLF001
         spec = registry.get(unified).spec
@@ -119,7 +119,7 @@ def test_seal_fails_only_for_unbound_handlers():
 
 def test_platform_handlers_delegate_to_legacy():
     """平台工具执行体 = 旧注册表同一函数对象（委托，非复制）。"""
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
     registry = assembly.build_unified_registry(bind_platform_handlers=True)
     for legacy_name, unified in platform_tools.LEGACY_NAME_MAP.items():
         reg = registry.get(unified)
@@ -247,7 +247,7 @@ async def test_erp_session_bound_handlers_delegate_to_legacy(client, db_session)
     """
     from sqlalchemy import select
 
-    from app.api.deps import AuthContext
+    from thor.api.deps import AuthContext
     from MAPstore.backend.domain.erp_models import ErpPurchaseOrder, ErpSupplierFollowUpTask
     from MAPstore.backend.domain.catalog_models import Product
     from MAPstore.services.shop_erp import erp_pure as pure
@@ -382,7 +382,7 @@ def test_production_registry_seals_fully():
     """三期 3C6-1 全量封口：生产装配（平台 + ERP，两个 pack 全绑执行体、
     不含仿真执行体的试点 pack）``seal()`` 必须直接成功——16/16 ERP +
     14/14 平台，每个工具 handler 非 None，且封口后运行期不可再注册。"""
-    from agent.engine.contracts import ApprovalRule, ToolSpec
+    from thor.engine.contracts import ApprovalRule, ToolSpec
 
     registry = assembly.build_production_registry()
 
@@ -423,7 +423,7 @@ async def test_product_create_draft_handler_delegates_to_persist(
     """
     from sqlalchemy import select
 
-    from app.api.deps import AuthContext
+    from thor.api.deps import AuthContext
     from MAPstore.backend.domain.erp_models import ErpSupplierOffer
     from MAPstore.backend.domain.catalog_models import Product
     from MAPstore.services.shop_erp import agent_runtime as ar

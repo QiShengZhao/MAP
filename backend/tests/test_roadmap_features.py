@@ -4,15 +4,15 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.config import settings
-from app.domain.models import Run, RunStatus
-from agent.runtime.state import Checkpoint, load_checkpoint, save_checkpoint
-from app.scheduling.scheduler import cancel_stale_paused_runs
+from thor_platform.config import settings
+from thor.domain.models import Run, RunStatus
+from thor.runtime.state import Checkpoint, load_checkpoint, save_checkpoint
+from thor.scheduling.scheduler import cancel_stale_paused_runs
 
 
 async def test_checkpoint_offloads_and_hydrates_large_history(
         db_session, monkeypatch):
-    from app.infra.object_storage import object_storage
+    from thor_platform.object_storage import object_storage
 
     stored = {}
 
@@ -41,7 +41,7 @@ async def test_checkpoint_offloads_and_hydrates_large_history(
 
 
 async def test_cancel_stale_paused_runs(db_session, db_engine, monkeypatch):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     monkeypatch.setattr(settings, "PAUSED_RUN_MAX_DAYS", 7)
     notified = []
@@ -50,7 +50,7 @@ async def test_cancel_stale_paused_runs(db_session, db_engine, monkeypatch):
         notified.append(payload)
         return True
 
-    monkeypatch.setattr("app.scheduling.scheduler.send_webhook", fake_notify)
+    monkeypatch.setattr("thor.scheduling.scheduler.send_webhook", fake_notify)
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
 

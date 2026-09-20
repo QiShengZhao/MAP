@@ -3,7 +3,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant, User
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant, User
 from MAPstore.backend.domain.commerce_order_models import ShippingZone
 from MAPstore.services.shop_order.api import _quote_fee
 from MAPstore.services.shop_order.platform_admin_api import _shipping_zone_values

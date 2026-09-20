@@ -1,5 +1,5 @@
 """engine/harness/context.py：Context Assembly。"""
-from agent.engine.harness.context import (ContextBudget, ContextMaterial,
+from thor.engine.harness.context import (ContextBudget, ContextMaterial,
                                         DefaultContextStrategy, MemoryItem,
                                         estimate_tokens)
 

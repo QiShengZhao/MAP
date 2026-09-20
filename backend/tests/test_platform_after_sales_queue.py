@@ -1,13 +1,14 @@
 """平台售后队列只允许真实申请与合法的平台审核动作。"""
 from datetime import datetime
 
-from app.api.routes_platform_commerce import _is_platform_after_sales_write
-from app.api.routes_platform_commerce import _record_after_sales_audit
-from app.api.deps import AuthContext
+from thor.platform.api.routes_platform_commerce import _is_platform_after_sales_write
+from thor.platform.api.routes_platform_commerce import _record_after_sales_audit
+from thor.api.deps import AuthContext
 from MAPstore.services.shop_order.platform_admin_api import _return_admin
 from starlette.requests import Request
 from starlette.responses import Response
 import json
+import pytest
 
 
 def test_platform_after_sales_write_allowlist_is_narrow():
@@ -57,6 +58,7 @@ def test_platform_return_dto_exposes_order_owned_audit_fact():
     }
 
 
+@pytest.mark.asyncio
 async def test_platform_after_sales_audit_keeps_decision_reason(monkeypatch):
     seen = {}
 
@@ -64,7 +66,7 @@ async def test_platform_after_sales_audit_keeps_decision_reason(monkeypatch):
         seen.update(kwargs)
 
     monkeypatch.setattr(
-        "app.api.routes_platform_commerce.erp_events_client.record_audit",
+        "thor.platform.api.routes_platform_commerce.erp_events_client.record_audit",
         record_audit)
     body = json.dumps({"reason": "duplicate shipment"}).encode()
     sent = False

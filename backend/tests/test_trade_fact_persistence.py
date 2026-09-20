@@ -21,7 +21,7 @@ async def _register(client, email: str, tenant: str):
 
 async def test_catalog_trade_facts_round_trip_through_owner_dto(client):
     """Merchant edits survive Catalog persistence and its HTTP value DTO."""
-    from app.infra.service_client import catalog_client
+    from thor.platform.infra.service_client import catalog_client
 
     registered, headers = await _register(
         client, "trade-facts-product@example.com", "trade-facts-product")
@@ -81,8 +81,8 @@ async def test_catalog_trade_facts_round_trip_through_owner_dto(client):
 
 async def test_purchase_currency_persists_and_feeds_trade_documents(client):
     """Manual PO currency is canonical, tenant-scoped, and document-readable."""
-    from app.infra import db as db_mod
-    from app.infra.db_bindings import ERP
+    from thor_platform import db as db_mod
+    from thor_platform.db_bindings import ERP
     from MAPstore.backend.domain.erp_models import ErpPurchaseOrder
     from MAPstore.services.shop_erp.trade_documents import (
         document_payload, source_snapshot)
@@ -181,7 +181,7 @@ def test_0183_trade_fact_migration_round_trip(tmp_path, monkeypatch):
     finally:
         engine.dispose()
 
-    backend_root = Path(__file__).resolve().parents[1]
+    backend_root = Path(__file__).resolve().parents[2] / "thor"
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "alembic"))
     config.set_main_option("sqlalchemy.url", url)

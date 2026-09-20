@@ -24,12 +24,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopCategory
-from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
-from app.infra.simple_cache import cached
-from app.infra.service_client import platform_client
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import CATALOG
+from thor_platform.simple_cache import cached
+from thor.platform.infra.service_client import platform_client
 
 router = APIRouter(tags=["seo"])
 get_db = get_db_for(CATALOG)
@@ -56,8 +56,8 @@ _CACHE_TTL = 60.0                          # 商品/列表/分类只读数据缓
 
 # AI 爬虫 UA 识别复用 app.infra.ai_crawler（单一事实源，含中间件/埋点）
 # 社交爬虫另册：要 SSR 壳，但不进 AI_CRAWLER_UAS / GA AI 指标
-from app.infra.ai_crawler import detect_ai_crawler
-from app.infra.social_crawler import detect_social_crawler
+from thor.platform.infra.ai_crawler import detect_ai_crawler
+from thor.platform.infra.social_crawler import detect_social_crawler
 
 _STORE_OG_TITLE = "MAP Shop · 青花瓷跨境商城"
 _STORE_OG_DESC = (

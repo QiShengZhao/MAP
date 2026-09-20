@@ -7,7 +7,7 @@ from MAPstore.backend.domain.erp_models import ErpStockMovement
 
 
 async def test_count_absolute_zero_gain_stale_and_replay(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "count-integrity@example.com", "count")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=20)
     async def snapshot():
@@ -33,7 +33,7 @@ async def test_count_absolute_zero_gain_stale_and_replay(client):
 
 
 async def test_duplicate_inbound_and_reserved_count_guard(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.backend.domain.catalog_models import Product
     reg,h = await _register(client, 'receipt-integrity@example.com', 'receipts')
     pid = await _make_product(client, db_mod, reg['tenant_id'], stock=5)
@@ -83,7 +83,7 @@ async def test_variant_image_draft_does_not_change_binding(client,db_session,mon
 
 
 async def test_transfer_receipt_and_sku_selection_guard(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.backend.domain.catalog_models import ProductVariant
     reg,h=await _register(client,'transfer-integrity@example.com','transfer-integrity')
     pid=await _make_product(client,db_mod,reg['tenant_id'],stock=10)

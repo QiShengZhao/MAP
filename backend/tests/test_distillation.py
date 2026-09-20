@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.dataset.distillation import (
+from thor.intelligence.dataset.distillation import (
     DistillationError,
     DistillationIdempotencyError,
     DistillationIntegrationError,
@@ -13,10 +13,10 @@ from agent.intelligence.dataset.distillation import (
     DistillationRequest,
     TeacherLabel,
 )
-from agent.intelligence.dataset.factory import DatasetFactory, DatasetRepository, RawSample
-from agent.intelligence.training.submission_service import TrainingSubmissionService
-from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
-from app.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
+from thor.intelligence.dataset.factory import DatasetFactory, DatasetRepository, RawSample
+from thor.intelligence.training.submission_service import TrainingSubmissionService
+from thor.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
+from thor.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
 
 
 def _request(**overrides):

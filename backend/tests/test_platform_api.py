@@ -5,9 +5,9 @@ from starlette.requests import Request
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
 from MAPstore.runtime.auth import get_auth as get_shop_auth
-from app.domain.models import (Run, RunStatus, SellerShop, Session, User,
+from thor.domain.models import (Run, RunStatus, SellerShop, Session, User,
                                Workspace)
-from app.api.routes_platform import _platform_counters
+from thor.platform.api.routes_platform import _platform_counters
 
 
 async def _register(client, email, tenant_name):
@@ -262,7 +262,7 @@ async def test_reject_shop_keeps_record(client, db_session):
 
 async def test_platform_overview_elevates_rls_after_admin_guard(client, db_session, monkeypatch):
     """Tenant authentication context must not scope an authorized global read."""
-    from app.infra import db as db_module
+    from thor_platform import db as db_module
     h = await _make_platform_admin(client, db_session)
     original = db_module.set_service_context
     calls = []
@@ -282,7 +282,7 @@ async def test_platform_overview_elevates_rls_after_admin_guard(client, db_sessi
 
 
 async def test_platform_shop_list_elevates_rls_after_admin_guard(client, db_session, monkeypatch):
-    from app.infra import db as db_module
+    from thor_platform import db as db_module
     h = await _make_platform_admin(client, db_session)
     original = db_module.set_service_context
     calls = []

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type IdentityLinkOffer } from "../api";
 import { Card, ErrorBox, Loading } from "./ui";
-import { Button } from "@map/shared";
+import { Button } from "@shop/shared";
 
 const emptyEvidence = { gtin: "", brand: "", mpn: "", binding_id: "", target_master_id: "", review_note: "" };
 

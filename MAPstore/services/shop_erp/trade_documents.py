@@ -9,7 +9,7 @@ from datetime import datetime
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
-from app.infra.service_client import catalog_client, platform_client
+from thor.platform.infra.service_client import catalog_client, platform_client
 from MAPstore.backend.domain.erp_models import (
     ErpPurchaseItem, ErpPurchaseOrder, ErpSupplier, ErpTradeDocument,
 )

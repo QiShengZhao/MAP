@@ -12,7 +12,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from app.config import settings
+from thor_platform.config import settings
 
 from .base import CheckoutResult, PaymentError, PaymentProvider
 

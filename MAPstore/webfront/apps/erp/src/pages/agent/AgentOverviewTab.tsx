@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Spinner, useAuth } from "@map/shared";
+import { Spinner, useAuth } from "@shop/shared";
 import { Card } from "../../components/ui";
 import { Link } from "react-router-dom";
 import { agentApi } from "../../agentApi";

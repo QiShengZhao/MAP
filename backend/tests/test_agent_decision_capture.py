@@ -11,9 +11,9 @@ from sqlalchemy import select
 
 # 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表）
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from app.domain.models import EvalCaseRecord
-from agent.domain.models import AgentDecision
-from app.infra import db as db_mod
+from thor.domain.models import EvalCaseRecord
+from thor.domain.models import AgentDecision
+from thor_platform import db as db_mod
 
 
 async def _register(client, email: str, tenant: str):

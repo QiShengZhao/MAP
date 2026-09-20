@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.catalog_models import (FxRate, OpsAutomationRun,
     PlatformContent, Product, ProductVariant, ShopCategory, ProductReview,
     ShopBlogPost, ShopNewsletterSubscriber, ShopReferral, ShopImage,
@@ -18,9 +18,9 @@ from MAPstore.services.shop_catalog.content_products_api import (
     _public_links, _reference_public)
 from MAPstore.services.shop_catalog.content_governance_api import (
     next_platform_content_status)
-from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
-from app.infra.service_client import order_client
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import CATALOG
+from thor.platform.infra.service_client import order_client
 
 
 router = APIRouter(prefix="/internal/platform-admin", tags=["internal-platform-admin"])

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent.intelligence.continuous.promotion import (
+from thor.intelligence.continuous.promotion import (
     ControlledPromotionService,
     DowngradeReceipt,
     HumanApproval,

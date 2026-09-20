@@ -1,8 +1,8 @@
 """3I3 ADS contracts for the six migrated response documents."""
 from pathlib import Path
 
-from app.analytics.data_api import shape_endpoint_response
-from app.analytics.metrics.registry import CORE_METRICS
+from thor.data.analytics.data_api import shape_endpoint_response
+from thor.data.analytics.metrics.registry import CORE_METRICS
 
 
 ROOT = Path(__file__).parents[2]

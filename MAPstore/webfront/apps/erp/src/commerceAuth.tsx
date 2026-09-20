@@ -14,7 +14,7 @@ import {
   decodeJwt,
   type AuthSession as SharedAuthSession,
   type LoginResponse,
-} from "@map/shared";
+} from "@shop/shared";
 
 type AccountType = "platform_manager" | "self_operated" | "merchant";
 interface AuthSession extends SharedAuthSession { accountType?: AccountType }

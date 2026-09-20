@@ -164,7 +164,7 @@ async def test_subdomain_host_rewrite(client):
 async def test_production_apex_redirects_to_canonical_www_for_get_and_head(
         client, monkeypatch):
     """The apex must never serve a second origin (including HEAD probes)."""
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "ENV", "production")
     for method in ("GET", "HEAD"):
@@ -186,7 +186,7 @@ async def test_production_apex_redirects_to_canonical_www_for_get_and_head(
 
 
 async def test_production_apex_preserves_admin_and_erp_paths(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "ENV", "production")
     for path in ("/admin/", "/erp/"):
@@ -300,14 +300,14 @@ async def test_client_config_default_same_origin(client):
 
 
 async def test_client_config_honors_public_api_base(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "PUBLIC_API_BASE", "https://api.example.com/")
     r = await client.get("/client-config.js")
     assert 'window.API_BASE = "https://api.example.com";' in r.text  # 尾部 / 被规范化
 
 
 async def test_client_config_rejects_invalid_base(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "PUBLIC_API_BASE", 'javascript:alert(1)";')
     r = await client.get("/client-config.js")
     assert 'window.API_BASE = "";' in r.text  # 非法值降级为同源

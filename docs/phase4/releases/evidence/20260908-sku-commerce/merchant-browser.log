@@ -1,1 +1,0 @@
-{"environment":"local production ERP build with intercepted API fixture","createPayload":{"payment_provider":"stripe","active":false,"name":"Browser merchant fixture"},"pageErrors":[]}

@@ -5,8 +5,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
-from app.domain.models import SellerShop, Tenant, User
-from app.infra.service_client import catalog_client
+from thor.domain.models import SellerShop, Tenant, User
+from thor.platform.infra.service_client import catalog_client
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 from MAPstore.backend.domain.erp_models import ErpCarrier, ErpWebsitePage
 from MAPstore.backend.domain.c5_storefront_models import (
@@ -22,7 +22,7 @@ async def login(client, db, *, kind="merchant"):
     response = await client.post("/v1/auth/register", json={**credentials, "tenant_name": "Readiness"})
     assert response.status_code in {200, 201}, response.text
     user = await db.scalar(select(User).where(User.email == credentials["email"]))
-    from app.domain.models import TenantMember
+    from thor.domain.models import TenantMember
     member = await db.scalar(select(TenantMember).where(TenantMember.user_id == user.id))
     tenant = await db.get(Tenant, member.tenant_id)
     tenant.commerce_kind = kind
@@ -32,7 +32,7 @@ async def login(client, db, *, kind="merchant"):
 
 
 async def fetch(headers, **params):
-    from app.main import app
+    from thor.platform.main import app
     # Public gateway -> formally mounted ERP service -> owner RPCs.
     # No test-only router registration or direct ERP-port bypass.
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://platform") as http:
@@ -166,9 +166,9 @@ async def test_exact_sku_and_source_failure_are_not_success(client, db_session, 
 
 
 async def test_missing_upstreams_empty_shop_and_member_denied(client, db_session, monkeypatch):
-    from app.config import settings
-    from app.infra.service_client import platform_client
-    from app.domain.models import TenantMember
+    from thor_platform.config import settings
+    from thor.platform.infra.service_client import platform_client
+    from thor.domain.models import TenantMember
     tenant, user, headers = await login(client, db_session)
 
     async def no_shop(*args, **kwargs):

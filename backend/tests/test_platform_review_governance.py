@@ -4,7 +4,7 @@ from MAPstore.backend.domain.catalog_models import ProductReview
 from MAPstore.backend.domain.commerce_order_models import Order
 from MAPstore.services.shop_catalog.platform_admin_api import _review_public
 from MAPstore.services.shop_order.internal_api import _order_has_payment_fact
-from app.api.routes_platform_commerce import _is_platform_review_write
+from thor.platform.api.routes_platform_commerce import _is_platform_review_write
 
 
 def test_platform_review_public_snapshot_contains_tenant_and_real_review_audit_fields():

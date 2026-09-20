@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from app.config import settings
+from thor_platform.config import settings
 
 
 COMMERCE_SIGNAL_SCHEMA_VERSION = 1

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type BatchDetail, type BatchRow, type CarrierAvailability, type CarrierRow, type FOrder } from "../api";
 import { Badge, Card, Modal, PageHeader, Table, fmtMoney, fmtTime, statusTone, useToast } from "../components/ui";

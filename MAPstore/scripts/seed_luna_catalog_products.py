@@ -201,7 +201,7 @@ def variant_payload(row: dict[str, Any], tenant_id: str) -> dict[str, Any]:
 def invalidate_cache(tenant_id: str) -> None:
     """Invalidate local Redis/catalog cache when run in the API container."""
     try:
-        from app.infra.simple_cache import invalidate_prefix
+        from thor_platform.simple_cache import invalidate_prefix
 
         asyncio.run(invalidate_prefix("cat:tree:"))
         asyncio.run(invalidate_prefix(f"cat:list:{tenant_id}|"))

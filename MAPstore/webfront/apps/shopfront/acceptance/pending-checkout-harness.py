@@ -27,10 +27,10 @@ import uvicorn
 from httpx import ASGITransport
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.config import settings
-from app.domain.models import SellerShop, Tenant
-from app.infra.db_base import Base
-from app.infra.db_bindings import LOGICAL_DBS, PLATFORM, TABLE_DB
+from thor_platform.config import settings
+from thor.domain.models import SellerShop, Tenant
+from thor_platform.db_base import Base
+from thor_platform.db_bindings import LOGICAL_DBS, PLATFORM, TABLE_DB
 from MAPstore.backend.domain import (  # noqa: F401
     c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
     commerce_order_models, d3_inventory_integrity, d4_openapi_models,
@@ -47,7 +47,7 @@ PRODUCT_ID = os.environ.get("SHOPFRONT_T13_PRODUCT", "test-checkout-a-product-4"
 
 async def main() -> None:
     from app import main as platform_main
-    from app.infra import db, redis_client
+    from thor_platform import db, redis_client
     from MAPstore.services import shop_common as shop_common_mod
     from MAPstore.services.shop_catalog.main import app as catalog_app
     from MAPstore.services.shop_order.main import app as order_app

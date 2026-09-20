@@ -2,7 +2,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
 
 
@@ -16,7 +16,7 @@ async def _register(client, email, tenant_name):
 
 async def _make_admin(client, db_session, email="waffo-boss@x.com"):
     cred, _ = await _register(client, email, "waffo-desk")
-    from app.domain.models import User
+    from thor.domain.models import User
     user = await db_session.scalar(select(User).where(User.email == email))
     user.is_platform_admin = True
     await db_session.commit()
@@ -71,7 +71,7 @@ async def test_sync_waffo_fills_product_id(client, db_session, monkeypatch):
     monkeypatch.setattr(
         "MAPstore.backend.platform_services.shop_waffo_sync.PancakeClient",
         FakeClient)
-    from app.config import settings as cfg
+    from thor_platform.config import settings as cfg
     monkeypatch.setattr(cfg, "WAFFO_STORE_ID", "STO_test")
 
     r = await client.post("/v1/platform/products/sync-waffo", headers=h)

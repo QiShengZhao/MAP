@@ -11,11 +11,11 @@ from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.schema import CreateTable
 
-from app.config import settings
-from app.domain.models import Tenant, User
+from thor_platform.config import settings
+from thor.domain.models import Tenant, User
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
-from app.infra.service_client import (CatalogClient, OrderClient,
+from thor.platform.infra.service_client import (CatalogClient, OrderClient,
                                       PlatformClient)
 
 
@@ -37,7 +37,7 @@ def test_0156_stock_idempotency_migration_runs_on_sqlite(tmp_path, monkeypatch):
     from sqlalchemy import create_engine, inspect
 
     db_path = tmp_path / "catalog-stock-idempotency.db"
-    backend_root = Path(__file__).resolve().parents[1]
+    backend_root = Path(__file__).resolve().parents[2] / "thor"
     cfg = Config(str(backend_root / "alembic.ini"))
     cfg.set_main_option("script_location", str(backend_root / "alembic"))
     cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.as_posix()}")
@@ -65,7 +65,7 @@ def test_0156_stock_idempotency_migration_runs_on_sqlite(tmp_path, monkeypatch):
 @pytest.fixture
 def rpc_via_main_app(client, monkeypatch):
     """Route each RPC host to its real owning microservice ASGI app."""
-    from app import main
+    from thor.platform import main
     from MAPstore.services.shop_catalog.main import app as catalog_app
     from MAPstore.services.shop_order.main import app as order_app
 
@@ -83,7 +83,7 @@ def rpc_via_main_app(client, monkeypatch):
         kw.pop("transport", None)
         return real(transport=HostTransport(), **kw)
 
-    monkeypatch.setattr("app.infra.service_client.httpx.AsyncClient",
+    monkeypatch.setattr("thor.platform.infra.service_client.httpx.AsyncClient",
                         fake_async_client)
     monkeypatch.setattr(settings, "PLATFORM_SERVICE_URL", "http://platform-svc")
     monkeypatch.setattr(settings, "CATALOG_SERVICE_URL", "http://catalog-svc")

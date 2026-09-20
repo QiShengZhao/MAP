@@ -13,7 +13,7 @@ from MAPstore.backend.domain.e2_customers import (
 from MAPstore.backend.domain.e3_b2b import B2bQuoteRequest
 from MAPstore.backend.domain.erp_models import CrmContact
 from MAPstore.services.shop_erp import membership_b2b as svc
-from app.infra.service_client import CatalogClient
+from thor.platform.infra.service_client import CatalogClient
 
 
 async def _register(client, email: str, tenant: str) -> dict:

@@ -5,15 +5,15 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from app.eventbus import bus
-from app.eventbus.avro_serde import avro_encode
-from app.eventbus.kafka_client import KafkaProducerHolder
-from app.eventbus.schemas import DOMAIN_EVENT_V1
-from app.infra import db as db_mod
-from app.infra.db_bindings import ERP
-from app.infra.redis_client import redis_client
+from thor.data.eventbus import bus
+from thor.data.eventbus.avro_serde import avro_encode
+from thor.data.eventbus.kafka_client import KafkaProducerHolder
+from thor.data.eventbus.schemas import DOMAIN_EVENT_V1
+from thor_platform import db as db_mod
+from thor_platform.db_bindings import ERP
+from thor_platform.redis_client import redis_client
 
 log = logging.getLogger("shop_erp.outbox")
 
@@ -67,7 +67,7 @@ async def enqueue_event(db, *, tenant_id: str, event_type: str,
                         idempotency_key: str, payload: dict,
                         aggregate_type: str = "", aggregate_id: str = ""):
     """在当前业务事务中幂等写入事件。"""
-    from app.infra.trace import get_trace_id
+    from thor.platform.infra.trace import get_trace_id
 
     bind = db.bind.dialect.name if db.bind else "postgresql"
     values = dict(tenant_id=tenant_id, event_type=event_type,
@@ -262,7 +262,7 @@ async def enqueue_price_changed(db, *, tenant_id: str, product_id: str,
     而「A 改成 B 再改回 A」是两次真实变更，各发各的。后台任务没有 trace 时退
     回用时间戳——那种场景下宁可多发也不要漏发。
     """
-    from app.infra.trace import get_trace_id
+    from thor.platform.infra.trace import get_trace_id
 
     old_c, new_c = int(old_cents or 0), int(new_cents or 0)
     if old_c == new_c:

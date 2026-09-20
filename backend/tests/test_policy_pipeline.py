@@ -2,8 +2,8 @@
 
 import pytest
 
-from agent.intelligence.policy.bandit import ContextualBandit
-from agent.intelligence.policy.pipeline import (
+from thor.intelligence.policy.bandit import ContextualBandit
+from thor.intelligence.policy.pipeline import (
     PipelineConflict, PolicyPipeline, PolicyPipelineError,
 )
 

@@ -7,17 +7,17 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from thor.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.registry import ToolRegistry
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.registry import ToolRegistry
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
-from agent.engine.rsi.text_path import PromptVariant, apply_prompt_variant
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
+from thor.engine.rsi.text_path import PromptVariant, apply_prompt_variant
 
 
 def _pacing() -> PacingContext:
@@ -215,17 +215,17 @@ def test_engine_module_does_not_import_packs():
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                assert not alias.name.startswith("app.packs"), alias.name
+                assert not alias.name.startswith("thor.packs"), alias.name
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            assert not module.startswith("app.packs"), module
+            assert not module.startswith("thor.packs"), module
 
 
 # ---------------------------------------------------------------- commerce 端到端
 
 
 async def test_commerce_run_lb_round_end_to_end_applied():
-    from MAPstore.packs.commerce.prompt_variants import run_lb_round
+    from thor.packs.commerce.prompt_variants import run_lb_round
 
     result = await run_lb_round(human_confirmed=True)
     assert result.applied is True
@@ -235,7 +235,7 @@ async def test_commerce_run_lb_round_end_to_end_applied():
 
 
 async def test_commerce_run_lb_round_without_confirmation_raises():
-    from MAPstore.packs.commerce.prompt_variants import run_lb_round
+    from thor.packs.commerce.prompt_variants import run_lb_round
 
     with pytest.raises(RSIPermissionError, match="human"):
         await run_lb_round(human_confirmed=False)

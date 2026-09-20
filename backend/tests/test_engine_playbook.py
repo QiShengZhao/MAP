@@ -5,8 +5,8 @@
 """
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.playbook import (load_playbook_file, load_playbook_yaml,
+from thor.engine.contracts import ContractError
+from thor.engine.playbook import (load_playbook_file, load_playbook_yaml,
                                  load_playbooks_dir, playbook_from_dict)
 
 VALID_YAML = """

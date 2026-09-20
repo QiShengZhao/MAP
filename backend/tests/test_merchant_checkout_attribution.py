@@ -5,9 +5,9 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.config import settings
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant
-from app.infra import service_client
+from thor_platform.config import settings
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant
+from thor.platform.infra import service_client
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order
 from MAPstore.services.shop_order import api as shop_api
 from MAPstore.services.shop_order.erp_internal_api import merchant_funnel

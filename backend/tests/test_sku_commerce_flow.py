@@ -7,7 +7,7 @@ import base64
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
-from app.domain.models import SellerShop
+from thor.domain.models import SellerShop
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant, ShopCategory
 from MAPstore.backend.domain.commerce_order_models import ShippingZone
 from test_erp_api import _register, _catalog_projection
@@ -26,7 +26,7 @@ async def _merchant(client, db_session):
 
 
 def _storage(monkeypatch):
-    from app.infra.object_storage import object_storage
+    from thor_platform.object_storage import object_storage
     files = {}
     async def put(key, data, mime='image/png'): files[key] = data
     async def get(key): return files[key]
@@ -38,8 +38,8 @@ def _storage(monkeypatch):
 
 
 async def test_upload_publish_select_buy_cancel_exact_sku(client, db_session, monkeypatch):
-    from app.infra import db as db_mod
-    from app.infra.service_client import catalog_client
+    from thor_platform import db as db_mod
+    from thor.platform.infra.service_client import catalog_client
     from MAPstore.services.shop_order.erp_stock_outbox import dispatch_pending_stock_adjustments
     from MAPstore.backend.domain.erp_models import ErpInventory
     reg, headers, category_id = await _merchant(client, db_session)
@@ -150,9 +150,9 @@ async def test_sku_single_row_integrity_and_stock_guard(client,db_session):
 
 
 async def test_fulfillment_consumes_reservation_once(client, db_session, monkeypatch):
-    from app.infra import db as db_mod
-    from app.infra.db_bindings import ERP
-    from app.infra.service_client import catalog_client
+    from thor_platform import db as db_mod
+    from thor_platform.db_bindings import ERP
+    from thor.platform.infra.service_client import catalog_client
     from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
     from MAPstore.services.shop_erp.inventory_internal_api import adjust_inventory, InventoryAdjustIn
     from MAPstore.backend.domain.erp_models import ErpInventory

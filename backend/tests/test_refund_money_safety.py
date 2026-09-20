@@ -21,7 +21,7 @@ from sqlalchemy import func, select
 # 不写这一行，本文件单独跑时会因 "no such table: erp_warehouses" 全红，
 # 跟着全量跑却是绿的——这种「只在单独跑时失败」最难查。
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from app.domain.models import SellerShop
+from thor.domain.models import SellerShop
 from MAPstore.backend.domain.commerce_order_models import (
     Order,
     OrderItem,
@@ -47,7 +47,7 @@ async def _refund_as_seller(db_session, order, amount_cents: int = 0):
     helper calls the ERP-facing RPC with its service token and the order's
     seller tenant scope; it does not grant a platform actor store authority.
     """
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.services.shop_order.main import app as order_app
 
     async with AsyncClient(transport=ASGITransport(app=order_app),
@@ -462,7 +462,7 @@ async def test_erp_refund_approval_executes_provider_refund_before_approval(
     from MAPstore.services.shop_order.erp_internal_api import (
         RefundApprovalIn, approve_refund_request,
     )
-    from app.infra.internal_service_auth import InternalServiceContext
+    from thor.platform.infra.internal_service_auth import InternalServiceContext
 
     _, product = await _setup_shop(db_session)
     _, buyer = await _register(client, "erp-refund@x.com", "erp-refund")
@@ -527,7 +527,7 @@ async def test_erp_refund_approval_keeps_request_pending_when_provider_fails(
     from MAPstore.services.shop_order.erp_internal_api import (
         RefundApprovalIn, approve_refund_request,
     )
-    from app.infra.internal_service_auth import InternalServiceContext
+    from thor.platform.infra.internal_service_auth import InternalServiceContext
 
     _, product = await _setup_shop(db_session)
     _, buyer = await _register(client, "erp-refund-fail@x.com", "erp-refund-fail")

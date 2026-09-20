@@ -2,7 +2,7 @@
 import pytest
 from cryptography.fernet import Fernet
 
-from app.security.secret_box import (ENVELOPE_VERSION, SecretBox,
+from thor.security.secret_box import (ENVELOPE_VERSION, SecretBox,
                                      SecretBoxError, get_secret_box,
                                      require_secret_box)
 
@@ -66,7 +66,7 @@ def test_bad_key_material_fails_loud():
 
 
 def test_unconfigured_settings_disable_but_never_downgrade(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     monkeypatch.setattr(settings, "SECRET_ENCRYPTION_KEYS", "", raising=False)
     assert get_secret_box() is None
@@ -76,7 +76,7 @@ def test_unconfigured_settings_disable_but_never_downgrade(monkeypatch):
 
 
 def test_configured_settings_yield_working_box(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     k1, k2 = _key(), _key()
     monkeypatch.setattr(settings, "SECRET_ENCRYPTION_KEYS", f"{k1},{k2}",

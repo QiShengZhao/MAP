@@ -10,16 +10,16 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.observability.t15_signal_dispatcher import (
+from thor_platform.observability.t15_signal_dispatcher import (
     T15DispatchConfig,
     T15SignalDispatcher,
     _backoff_seconds,
 )
-from app.observability.t15_signal_worker import (
+from thor_platform.observability.t15_signal_worker import (
     T15AdapterUnavailable,
     run_t15_worker,
 )
-from app.observability.t15_signal_outbox import T15SignalOutbox
+from thor_platform.observability.t15_signal_outbox import T15SignalOutbox
 
 
 class RecordingTestAdapter:

@@ -5,10 +5,10 @@ import logging
 
 from sqlalchemy import select
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.erp_models import ErpPurchaseOrder, ErpPurchaseShipment
-from app.infra import db as db_mod
-from app.infra.db_bindings import ERP
+from thor_platform import db as db_mod
+from thor_platform.db_bindings import ERP
 from MAPstore.backend.platform_services.carriers import (get_carrier_adapter,
                                             normalize_carrier_status)
 from MAPstore.services.shop_erp.events import enqueue_event

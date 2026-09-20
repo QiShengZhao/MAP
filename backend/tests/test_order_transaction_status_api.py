@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import TenantMember, User
+from thor.domain.models import TenantMember, User
 from MAPstore.backend.domain.commerce_order_models import (
     Order,
     OrderItem,

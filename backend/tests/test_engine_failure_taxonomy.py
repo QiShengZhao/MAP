@@ -13,12 +13,12 @@ from datetime import datetime
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.failure import adapters, normalize
-from agent.engine.failure.contracts import (FailureSignal, FailureSource,
+from thor.engine.contracts import ContractError
+from thor.engine.failure import adapters, normalize
+from thor.engine.failure.contracts import (FailureSignal, FailureSource,
                                           VersionQuadruple)
-from agent.engine.failure.sink import FailureSink, InMemorySink
-from agent.engine.failure.taxonomy import TAXONOMY_13, FailureClass
+from thor.engine.failure.sink import FailureSink, InMemorySink
+from thor.engine.failure.taxonomy import TAXONOMY_13, FailureClass
 
 # ``asyncio_mode = auto``（backend/pytest.ini）已经让唯一的 async 测试
 # （文件末尾 sink 那条）自动被识别，不需要 ``pytestmark``——加了反而会对

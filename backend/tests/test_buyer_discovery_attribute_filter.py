@@ -3,7 +3,7 @@ from sqlalchemy import select
 
 from MAPstore.backend.domain.c4_product_model import ProductAttribute, ShopAttributeDef
 from MAPstore.backend.domain.catalog_models import Product
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant
 
 
 async def test_attribute_key_filter_is_server_side_and_exposes_real_options(client, db_session):

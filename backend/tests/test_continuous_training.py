@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent.intelligence.continuous.training import (
+from thor.intelligence.continuous.training import (
     ApprovalEvidence,
     ContinuousTrainingError,
     ContinuousTrainingService,

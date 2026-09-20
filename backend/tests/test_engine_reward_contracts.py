@@ -20,11 +20,11 @@ import pathlib
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.reward.contracts import ProcessRewardSignal, ProcessRewardProvider
+from thor.engine.contracts import ContractError
+from thor.engine.reward.contracts import ProcessRewardSignal, ProcessRewardProvider
 
 _REWARD_PKG_DIR = (pathlib.Path(__file__).resolve().parents[2]
-                   / "agent" / "engine" / "reward")
+                   / "thor" / "engine" / "reward")
 
 # 与 test_engine_purity.py 的 DOMAIN_LITERALS 保持同一词表——独立断言,
 # 不 import 那个测试文件（自包含,理由同 judge.py/purity 测试一贯做法：
@@ -171,8 +171,8 @@ def test_reward_package_does_not_import_domain_infra_or_packs():
     """``engine/reward/`` 零 domain/infra/packs import——契约定稿这句话
     的字面落点：这个包不持有任何能触达持久层或具体域实现的能力。
     """
-    banned_prefixes = ("app.domain", "app.infra", "app.packs",
-                       "agent.intelligence", "app.services", "app.api")
+    banned_prefixes = ("thor.domain", "thor.platform.infra", "thor.packs",
+                       "thor.intelligence", "thor.platform_services", "thor.platform.api")
     offenders: list[str] = []
     for path in sorted(_REWARD_PKG_DIR.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -194,9 +194,9 @@ def test_reward_package_does_not_import_domain_infra_or_packs():
 
 def test_reward_package_only_depends_on_engine_contracts_and_stdlib():
     """更严格的白名单版本：contracts.py 允许 import 的非标准库符号只能是
-    ``agent.engine.contracts``（同 judge.py 的既定边界）。
+    ``thor.engine.contracts``（同 judge.py 的既定边界）。
     """
-    allowed_app_prefixes = ("agent.engine.contracts",)
+    allowed_app_prefixes = ("thor.engine.contracts",)
     contracts_path = _REWARD_PKG_DIR / "contracts.py"
     tree = ast.parse(contracts_path.read_text(encoding="utf-8"),
                      filename=str(contracts_path))
@@ -204,18 +204,18 @@ def test_reward_package_only_depends_on_engine_contracts_and_stdlib():
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.startswith("app.") and not any(
+                if alias.name.startswith("thor.") and not any(
                         alias.name == p or alias.name.startswith(p + ".")
                         for p in allowed_app_prefixes):
                     offenders.append(f"import {alias.name}")
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
-            if mod.startswith("app.") and not any(
+            if mod.startswith("thor.") and not any(
                     mod == p or mod.startswith(p + ".")
                     for p in allowed_app_prefixes):
                 offenders.append(f"from {mod} import ...")
     assert not offenders, (
-        "engine/reward/contracts.py 只应 import agent.engine.contracts（引擎"
+        "engine/reward/contracts.py 只应 import thor.engine.contracts（引擎"
         f"内部）与标准库,发现越界 import：{offenders}")
 
 

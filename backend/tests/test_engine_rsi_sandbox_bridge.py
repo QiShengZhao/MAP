@@ -11,9 +11,9 @@ Windows 上直接 ``ModuleNotFoundError``，所以这里跑的是能力探测之
 """
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.rsi.code_path import SandboxReport
-from agent.engine.rsi.sandbox_bridge import (_parse_junit_summary,
+from thor.engine.contracts import ContractError
+from thor.engine.rsi.code_path import SandboxReport
+from thor.engine.rsi.sandbox_bridge import (_parse_junit_summary,
                                            _probe_backend,
                                            run_pytest_in_sandbox)
 
@@ -62,7 +62,7 @@ async def test_subprocess_fallback_uses_current_runner_interpreter(monkeypatch):
     the normal tests above exercise the local backend path.
     """
     monkeypatch.setattr(
-        "agent.engine.rsi.sandbox_bridge._probe_backend", lambda: None)
+        "thor.engine.rsi.sandbox_bridge._probe_backend", lambda: None)
     report = await run_pytest_in_sandbox(
         "alpha.thing.add",
         source_files={"candidate.py": _PASSING_SOURCE},

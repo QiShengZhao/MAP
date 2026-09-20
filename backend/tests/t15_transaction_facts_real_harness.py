@@ -61,13 +61,13 @@ def configure_environment(root: Path) -> None:
 
 async def seed(root: Path):
     from app.domain.models import Tenant, TenantMember, TenantPolicy, User
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from app.security.passwords import hash_password
     from MAPstore.backend.domain.commerce_order_models import (
         AnalyticsEvent, Order, PaymentRefundReceipt, ProcessedWebhookEvent,
         ShopSession,
     )
-    from app.infra.db_base import Base
+    from thor_platform.db_base import Base
 
     platform_engine = create_async_engine(f"sqlite+aiosqlite:///{root / 'platform.db'}")
     order_engine = create_async_engine(f"sqlite+aiosqlite:///{root / 'order.db'}")
@@ -166,7 +166,7 @@ async def main() -> None:
     try:
         configure_environment(root)
         import fakeredis.aioredis
-        from app.infra import redis_client as redis_mod
+        from thor_platform import redis_client as redis_mod
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
         redis_mod.redis_client = redis
         from app import main as platform_main
@@ -191,7 +191,7 @@ async def main() -> None:
             servers.append(server)
             tasks.append(asyncio.create_task(server.serve()))
         frontend = subprocess.Popen(
-            ["npm", "run", "dev", "--workspace", "@map/erp", "--", "--host", "127.0.0.1", "--port", str(PORTS["frontend"])],
+            ["npm", "run", "dev", "--workspace", "@shop/erp", "--", "--host", "127.0.0.1", "--port", str(PORTS["frontend"])],
             cwd=ROOT / "MAPstore" / "webfront", env=os.environ.copy(),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         await wait_health([f"http://127.0.0.1:{PORTS[name]}" for name in ("platform", "order", "erp")])

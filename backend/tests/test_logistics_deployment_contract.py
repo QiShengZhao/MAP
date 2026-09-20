@@ -23,7 +23,7 @@ def test_compose_scopes_yunexpress_booking_and_tracking_credentials():
 
 
 def test_production_k8s_uses_service_specific_logistics_secrets():
-    text = (ROOT / "backend/deploy/k8s-shop.yaml").read_text()
+    text = (ROOT / "thor/deploy/k8s-shop.yaml").read_text()
     order = _service_block(
         text, "metadata: { name: shop-order, namespace:",
         "metadata: { name: shop-order, namespace: agent-platform }\nspec:\n  selector:")

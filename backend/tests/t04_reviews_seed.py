@@ -7,7 +7,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.domain.models import Tenant, TenantMember, User
+from thor.domain.models import Tenant, TenantMember, User
 from MAPstore.backend.domain.catalog_models import Product, ProductReview
 
 

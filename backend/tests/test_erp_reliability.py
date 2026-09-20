@@ -17,7 +17,7 @@ from MAPstore.backend.domain.erp_models import (ErpCollectionTask, ErpFulfillmen
                                    ErpMigrationTask, ErpPurchaseInspection,
                                    ErpPurchaseItem, ErpOutboxEvent,
                                    ErpPurchaseOrder, ErpStockMovement)
-from app.domain.models import Base
+from thor.domain.models import Base
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant, ShopCategory
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment
 
@@ -45,7 +45,7 @@ async def _make_product(client, db_mod, tid: str, name="测试商品",
 
 async def _drain_catalog_stock_outbox(db_mod) -> None:
     """Advance the ERP-owned worker before asserting a Catalog projection."""
-    from app.infra.db_bindings import ERP
+    from thor_platform.db_bindings import ERP
     from MAPstore.services.shop_erp.stock_sync import dispatch_pending_stock_sync
     async with db_mod.session_maker(ERP)() as erp_db:
         while await dispatch_pending_stock_sync(db=erp_db):
@@ -225,7 +225,7 @@ async def test_outbox_enqueue_is_idempotent(file_db):
 # ---------- 超卖拒绝 ----------
 async def test_oversell_rejected_no_movement(client):
     """超卖拒绝：409 + 无流水 + 主档不变（不再静默截断）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "rel3@x.com", "rel3")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=2)
@@ -255,7 +255,7 @@ async def test_inventory_rejects_unknown_product(client):
 
 async def test_transfer_oversell_rejected(client):
     """调拨源仓不足：409 且目标仓不增加、主档不变。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "rel4@x.com", "rel4")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=1)
@@ -285,7 +285,7 @@ async def test_transfer_oversell_rejected(client):
 # ---------- 重复操作拒绝 ----------
 async def test_duplicate_receive_rejected(client):
     """二次收货不重复入账；并发重复收货（CAS）只有一个成功。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "rel5@x.com", "rel5")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=0)
@@ -316,7 +316,7 @@ async def test_duplicate_receive_rejected(client):
 
 async def test_purchase_receive_supports_partial_line_quantities(client):
     """采购到货允许按明细分批入库，最终收齐才进入 received。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "rel-partial-receive@x.com", "rel-partial")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=0)
@@ -357,7 +357,7 @@ async def test_purchase_receive_supports_partial_line_quantities(client):
 
 
 async def test_purchase_return_reverses_received_stock(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "rel-purchase-return@x.com", "rel-return")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=0)
@@ -396,7 +396,7 @@ async def test_purchase_return_reverses_received_stock(client):
 
 
 async def test_purchase_receive_records_quality_lot_and_serials(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     reg, h = await _register(client, "rel-quality-receive@x.com", "rel-quality")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=0)
@@ -440,7 +440,7 @@ async def test_purchase_receive_records_quality_lot_and_serials(client):
 
 async def test_duplicate_collection_rejected(client, monkeypatch):
     """重复采集同 URL：409 且不重复建商品（失败任务可重试）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.services.shop_erp import api as erp_api
     reg, h = await _register(client, "rel7@x.com", "rel7")
     tid = reg["tenant_id"]
@@ -471,8 +471,8 @@ async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch
     熔断且降级为规则、不报 500——这条测试模拟 BudgetGuard.reserve 命中熔断
     （三级预算之一），验证 erp_ai 调用链在这条路径上仍能优雅降级。
     """
-    from app.infra import db as db_mod
-    from app.runtime.budget import BudgetExceeded, BudgetGuard
+    from thor_platform import db as db_mod
+    from thor.llm_runtime.budget import BudgetExceeded, BudgetGuard
     from MAPstore.services.shop_erp import api as erp_api
     reg, h = await _register(client, "rel8@x.com", "rel8")
     tid = reg["tenant_id"]
@@ -507,7 +507,7 @@ async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch
 # ---------- durable 发货 saga ----------
 async def test_ship_rolls_back_on_failure(client, monkeypatch):
     """库存失败在 saga 中可见且可重试，不依赖 HTTP 双库回滚。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.services.shop_erp import fulfillment_saga
     from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
     reg, h = await _register(client, "rel6@x.com", "rel6")
@@ -564,7 +564,7 @@ async def test_ship_rolls_back_on_failure(client, monkeypatch):
 # ---------- 任务失败可见性 ----------
 async def test_migration_failure_visible_and_rolled_back(client, monkeypatch):
     """搬家失败：已建商品回滚 + 落 failed 任务记录。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from MAPstore.services.shop_erp import api as erp_api
     reg, h = await _register(client, "rel8@x.com", "rel8")
     tid = reg["tenant_id"]

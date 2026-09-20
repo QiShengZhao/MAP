@@ -14,11 +14,11 @@ from sqlalchemy import select
 
 # 顶层显式导入——保证 Base.metadata 在 conftest.db_engine 的
 # ``create_all`` 跑之前已经收到 annotation_tasks 表定义（这个测试文件
-# 单独运行时,app.main/routes_annotation 要到 client fixture 内部才会被
+# 单独运行时,thor.platform.main/routes_annotation 要到 client fixture 内部才会被
 # import,晚于 create_all；与 test_reward_registry.py 顶部直接
 # import reward_models 同一原因/同一写法）。
-from app.domain.annotation_models import AnnotationTask  # noqa: F401
-from app.domain.eval_models import EvalRegistryResult
+from thor.domain.annotation_models import AnnotationTask  # noqa: F401
+from thor.domain.eval_models import EvalRegistryResult
 
 
 async def _register(client, email, tenant_name):
@@ -30,7 +30,7 @@ async def _register(client, email, tenant_name):
 
 
 async def _make_admin(client, db_session, email):
-    from app.domain.models import User
+    from thor.domain.models import User
 
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",

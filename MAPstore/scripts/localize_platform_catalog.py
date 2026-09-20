@@ -54,7 +54,7 @@ def parse_json_object(raw: str) -> dict:
 
 
 async def translate_batch(tenant_id: str, categories: list[dict], locales: list[str]) -> dict:
-    from app.runtime.judge_adapter import ModelRouterJudgeCaller
+    from thor.llm_runtime.judge_adapter import ModelRouterJudgeCaller
 
     source = [{"slug": row["slug"], "name": (row.get("names") or {}).get("en") or row["name"]}
               for row in categories]
@@ -127,7 +127,7 @@ async def run() -> None:
         names = {**(row.get("names") or {}), **translations[row["slug"]]}
         request_json("PUT", f"{endpoint}/{row['id']}", headers, {"names": names})
 
-    from app.infra.simple_cache import invalidate_prefix
+    from thor_platform.simple_cache import invalidate_prefix
     await invalidate_prefix("cat:tree:")
     await invalidate_prefix(f"cat:list:{tenant_id}|")
     final_payload = request_json("GET", endpoint, headers)

@@ -16,11 +16,9 @@ import uuid
 import fastavro
 import pytest
 
-from app.config import settings
-from app.eventbus import avro_serde, bus
-from app.eventbus.schemas import (
-    DOMAIN_EVENT_V1, ENV_VALUES, RUN_EVENT_V2, RUN_EVENT_V3,
-)
+from thor_platform.config import settings
+from thor.data.eventbus import avro_serde, bus
+from thor.data.eventbus.schemas import DOMAIN_EVENT_V1, ENV_VALUES, RUN_EVENT_V2, RUN_EVENT_V3
 
 pytestmark = pytest.mark.asyncio
 

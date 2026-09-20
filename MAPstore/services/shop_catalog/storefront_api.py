@@ -7,12 +7,12 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from MAPstore.runtime.auth import AuthContext, get_auth, get_auth_optional, require_role
-from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
-from app.infra.service_client import order_client
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import CATALOG
+from thor.platform.infra.service_client import order_client
 from sqlalchemy import String, func, select
 from MAPstore.backend.domain.catalog_models import Product
-from app.infra.erp_storefront_client import erp_storefront_client
+from thor.platform.infra.erp_storefront_client import erp_storefront_client
 from MAPstore.services.shop_catalog.storefront import (
     DEFAULT_THEME, _module_visible, default_site, landing_page, preview_page,
     theme_tokens, upsert_page_variant)
@@ -102,7 +102,7 @@ async def _platform_editor(auth: AuthContext = Depends(get_auth)) -> AuthContext
     """Platform managers can edit only the canonical platform storefront."""
     if not auth.is_platform_admin:
         raise HTTPException(403, "platform storefront manager required")
-    from app.infra.service_client import platform_client
+    from thor.platform.infra.service_client import platform_client
     platform_tenant = await platform_client.platform_tenant_id(None)
     if auth.tenant_id != platform_tenant:
         raise HTTPException(403, "platform managers cannot operate merchant storefronts")
@@ -178,7 +178,7 @@ async def _validate_collection_bindings(auth: AuthContext, modules: list) -> Non
     category_ids.discard("")
     if not category_ids:
         return
-    from app.infra.service_client import catalog_client
+    from thor.platform.infra.service_client import catalog_client
     try:
         categories = await catalog_client.categories(auth.tenant_id)
     except HTTPException as exc:
@@ -312,7 +312,7 @@ async def _resolve_public_preview(token: str, *, shop: str | None,
     if version is not None and version != snapshot.get("source_revision"):
         raise HTTPException(404, "storefront preview not found")
     if shop is not None:
-        from app.infra.service_client import platform_client
+        from thor.platform.infra.service_client import platform_client
         bound_shop = await platform_client.seller_shop_by_tenant(snapshot["tenant_id"])
         if bound_shop.get("exists") and bound_shop.get("tenant_id") != snapshot["tenant_id"]:
             raise HTTPException(502, "storefront shop binding tenant mismatch")
@@ -330,7 +330,7 @@ async def storefront_preview(token: str, country: str = Query("", min_length=0, 
                              db=Depends(get_db_catalog)):
     snapshot = await _resolve_public_preview(token, shop=shop, version=version)
     site = await default_site(erp_storefront_client, tenant_id=snapshot["tenant_id"])
-    from app.infra.service_client import platform_client
+    from thor.platform.infra.service_client import platform_client
     shop_record = await platform_client.seller_shop_by_tenant(snapshot["tenant_id"])
     if shop_record.get("exists") and shop_record.get("tenant_id") != snapshot["tenant_id"]:
         raise HTTPException(502, "storefront shop binding tenant mismatch")

@@ -12,7 +12,7 @@ from MAPstore.services.shop_erp.connectors import (
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
 from MAPstore.services.shop_erp.supplier_follow_up import send_follow_up
 from MAPstore.services.shop_erp.webhooks import WebhookURLValidationError
-from app.config import settings
+from thor_platform.config import settings
 
 
 class _Auth:

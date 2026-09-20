@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
-import { I18nProvider } from "@map/shared";
+import { I18nProvider } from "@shop/shared";
 import { API_BASE, STORAGE_KEY } from "./config";
 import { App } from "./App";
 import { CommerceAuthProvider } from "./commerceAuth";

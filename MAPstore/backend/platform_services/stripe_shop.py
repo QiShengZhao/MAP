@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from app.config import settings
+from thor_platform.config import settings
 
 log = logging.getLogger(__name__)
 

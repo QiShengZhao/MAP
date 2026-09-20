@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button } from "@map/shared";
+import { Button } from "@shop/shared";
 import { storefrontEditorApi, type ErpClient, type ScheduleStatus } from "./api";
 
 const labels: Record<ScheduleStatus, string> = {

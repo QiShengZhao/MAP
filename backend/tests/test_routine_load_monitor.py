@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch, MagicMock
 @pytest.mark.asyncio
 async def test_all_running_jobs_beat_called():
     """全部 job RUNNING → beat 被调用."""
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     jobs = [
         {"Name": "rl_fact_agent_runs", "State": "RUNNING", "CreateTime": "2026-08-17 10:00:00"},
@@ -27,7 +27,7 @@ async def test_all_running_jobs_beat_called():
 @pytest.mark.asyncio
 async def test_cancelled_job_does_not_beat():
     """有 CANCELLED job → beat 不被调用、log.error 被记."""
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     jobs = [
         {"Name": "rl_fact_agent_runs", "State": "RUNNING", "CreateTime": "2026-08-17 10:00:00"},
@@ -49,7 +49,7 @@ async def test_cancelled_job_does_not_beat():
 @pytest.mark.asyncio
 async def test_paused_job_does_not_beat():
     """有 PAUSED job → beat 不被调用、log.error 被记."""
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     jobs = [
         {"Name": "rl_fact_agent_runs", "State": "RUNNING", "CreateTime": "2026-08-17 10:00:00"},
@@ -74,7 +74,7 @@ async def test_dedup_rule_old_cancelled_new_running():
     status_all() 后应该被视为只有一个 job（最新的 RUNNING 那条），因此判定
     为健康、beat 被调用。
     """
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     # 同一个 job 名字，旧记录（CANCELLED）和新记录（RUNNING）
     jobs = [
@@ -106,7 +106,7 @@ async def test_dedup_rule_old_cancelled_new_running():
 @pytest.mark.asyncio
 async def test_stopped_job_beats_with_warning():
     """STOPPED job（人为停止）→ beat 仍被调用，但记 log.warning."""
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     jobs = [
         {"Name": "rl_fact_agent_runs", "State": "RUNNING", "CreateTime": "2026-08-17 10:00:00"},
@@ -129,7 +129,7 @@ async def test_stopped_job_beats_with_warning():
 @pytest.mark.asyncio
 async def test_doris_connection_exception_no_beat():
     """Doris 连接失败 → log.exception 被记、beat 不被调用、不炸."""
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     with patch("analytics.ingest.routine_load_monitor.routine_load.status_all",
                side_effect=Exception("Doris FE unreachable")):
@@ -144,7 +144,7 @@ async def test_doris_connection_exception_no_beat():
 @pytest.mark.asyncio
 async def test_heartbeat_exception_logged_not_fatal():
     """beat() 调用失败 → log.exception 被记、不影响后续逻辑."""
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     jobs = [
         {"Name": "rl_fact_agent_runs", "State": "RUNNING", "CreateTime": "2026-08-17 10:00:00"},
@@ -166,7 +166,7 @@ async def test_heartbeat_exception_logged_not_fatal():
 @pytest.mark.asyncio
 async def test_need_schedule_state_is_healthy():
     """NEED_SCHEDULE 状态也视为健康（healthy states 列表包含它）."""
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     jobs = [
         {"Name": "rl_fact_agent_runs", "State": "NEED_SCHEDULE", "CreateTime": "2026-08-17 10:00:00"},
@@ -182,7 +182,7 @@ async def test_need_schedule_state_is_healthy():
 @pytest.mark.asyncio
 async def test_mixed_healthy_and_stopped():
     """RUNNING + STOPPED 混合 → beat 被调用、warning 被记."""
-    from analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
+    from thor.analytics.ingest.routine_load_monitor import _routine_load_monitor_tick
 
     jobs = [
         {"Name": "rl_fact_agent_runs", "State": "RUNNING", "CreateTime": "2026-08-17 10:00:00"},

@@ -16,15 +16,15 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.infra.db import set_service_context, set_tenant_context
-from app.infra import db as db_mod
-from app.infra.db_bindings import ERP
-import app.observability.shop_t15_signals as signals
-from app.observability.shop_t15_signals import (
+from thor_platform.db import set_service_context, set_tenant_context
+from thor_platform import db as db_mod
+from thor_platform.db_bindings import ERP
+import thor_platform.observability.shop_t15_signals as signals
+from thor_platform.observability.shop_t15_signals import (
     T15ExceptionEmitter,
     emit_persisted_t15_exception,
 )
-from app.observability.t15_signal_outbox import T15SignalOutbox
+from thor_platform.observability.t15_signal_outbox import T15SignalOutbox
 
 
 def _migration_0208():

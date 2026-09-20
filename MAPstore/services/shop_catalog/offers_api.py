@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 
-from app.infra.db import get_db_for, set_tenant_context
-from app.infra.db_bindings import CATALOG
-from app.infra.service_client import platform_client
+from thor_platform.db import get_db_for, set_tenant_context
+from thor_platform.db_bindings import CATALOG
+from thor.platform.infra.service_client import platform_client
 from MAPstore.runtime.auth import AuthContext, get_auth
 from MAPstore.backend.domain.catalog_models import (
     Product, ProductVariant, MarketplaceProduct, MarketplaceOffer,
@@ -334,7 +334,7 @@ async def approve_offer(body: OfferIn, auth=Depends(curator), db=Depends(get_db)
         previous_catalog_product_id = row.catalog_product_id
         action = 'reassigned' if previous_catalog_product_id != master.id else 'reapproved'
     # Same identity reassignment is an explicit curator action, with a new audit stamp.
-    from app.infra.db_base import now
+    from thor_platform.db_base import now
     row.catalog_product_id = master.id
     row.condition = body.condition
     row.identity_hash = fingerprint
@@ -364,7 +364,7 @@ async def _revoke_offer(offer_id: str, *, reason: str, auth, db):
         raise HTTPException(404, 'offer not found')
     row.active = False
     row.reviewed_by = auth.user_id
-    from app.infra.db_base import now
+    from thor_platform.db_base import now
     row.reviewed_at = now()
     record_offer_audit(db, offer=row, action='revoked', reason=reason)
     await db.commit()
@@ -530,7 +530,7 @@ async def merge_identity_link(body: IdentityLinkMergeIn,
     row.match_evidence = body.match_evidence
     row.active = True
     row.reviewed_by = auth.user_id
-    from app.infra.db_base import now
+    from thor_platform.db_base import now
     row.reviewed_at = now()
     row.version += 1
     await db.flush()
@@ -576,7 +576,7 @@ async def unmerge_identity_link(offer_id: str, body: IdentityLinkUnmergeIn,
     row.match_basis = ''
     row.match_evidence = {}
     row.reviewed_by = auth.user_id
-    from app.infra.db_base import now
+    from thor_platform.db_base import now
     row.reviewed_at = now()
     row.version += 1
     await db.flush()

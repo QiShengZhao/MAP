@@ -12,7 +12,7 @@ from MAPstore.backend.domain.erp_models import (
     ErpProductExtra,
     ErpSourceSnapshot, ErpSupplierOffer, ErpSupplierOfferPrice,
 )
-from app.infra.service_client import CatalogClient, ns
+from thor.platform.infra.service_client import CatalogClient, ns
 from MAPstore.services.shop_erp.agent_tools import get_tool, safe_plan
 from MAPstore.services.shop_erp.agent_executor import execute_tool
 from MAPstore.services.shop_erp.audit import record_audit

@@ -7,9 +7,9 @@ CSP 条件放行 Google 统计域名。
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import settings
-from app.main import app
-from app.security import hardening
+from thor_platform.config import settings
+from thor.platform.main import app
+from thor.security import hardening
 
 
 def _client_config(monkeypatch, ga_id=""):

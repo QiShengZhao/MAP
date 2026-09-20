@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.infra.db_bindings import ORDER
+from thor_platform.db_bindings import ORDER
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment
 
 pytestmark = pytest.mark.asyncio

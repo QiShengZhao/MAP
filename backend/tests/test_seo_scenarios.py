@@ -5,10 +5,10 @@
 """
 import pytest
 
-from agent.engine.eval import scoring
-from agent.engine.eval.e2e import run_case_layer_c, run_perturbation_gate
-from app.packs.seo.scenarios import build_perturbation_check
-from app.packs.seo.sim import SeoSim
+from thor.engine.eval import scoring
+from thor.engine.eval.e2e import run_case_layer_c, run_perturbation_gate
+from thor.packs.seo.scenarios import build_perturbation_check
+from thor.packs.seo.sim import SeoSim
 
 pytestmark = pytest.mark.asyncio
 
