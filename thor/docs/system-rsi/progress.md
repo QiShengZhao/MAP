@@ -95,3 +95,21 @@
 - 实现级设计选择 ExecutionWait + 恢复代数，不延续父 Worker 内轮询，也不新建独立编排器。
 - 已明确子调用事务、父挂起、子先完成、重复完成、漏唤醒、超时和旧代数消息的处理边界；详细设计与 TDD 计划位于 `plans/2026-09-21-m2-w2w-durable-wait-*.md`。
 - 当前仅完成设计冻结，0213、运行时代码与测试尚未开始，不能作为 durable wait 已实现的证据。
+
+## 2026-09-21：M2 W2W 持久等待与结果恢复（定向切片）
+
+- 新增迁移 0213 与 PLATFORM-owned `ExecutionWait`；WorkflowRun、dispatch outbox 和 Redis marker 贯通恢复代数。同步 W2W 节点不再在父 Worker 内轮询，而是保存 `waiting` / `waiting_children` 后释放执行槽位。
+- 子 WorkflowRun、子 Invocation、首次 dispatch intent 与 wait 在同一子事务写入；子终态结果只从 `pending` 结算一次。父恢复消费原节点 wait，不重复创建子流程；失败、取消和超时继续走原节点失败路径。
+- scheduler 会有界补偿终态子流程、到期 wait、父登记崩溃和漏建恢复 intent。PostgreSQL 路径统一采用父 WorkflowRun 后 wait-id 的锁序；Redis 恢复投递以 Lua 原子检查执行锁/marker/stream，锁竞争消息不 ACK 并由常驻 PEL 回收循环重试。
+- Worker 完成消息时以 Lua 原子执行 ACK、XDEL 和代数 marker 删除，不再通过 MAXLEN 裁剪可能仍在 PEL 的消息。scheduler 还会筛选仍处于精确可投递状态的 WorkflowRun，把 marker 丢失的 dispatched outbox 重新置为 pending；终态和已被新代数取代的行不会重放。
+- 系统恢复和手工恢复已分离：正代数只接受 `waiting_children` 的精确代数，generation 0 只有带显式 `manual_resume` 的 `queued` 管理员恢复可以执行，其他消息返回 `stale`。
+- 独立评审发现并已修复：恢复投递锁竞态、waiting 与可恢复 sibling failure 混合批次污染、共享 AsyncSession 并发 flush、T17 0212 误按 0213 断言、generation 列/唯一键后继校验不足、scanner wait-first 潜在死锁、Redis Stream 盲裁剪和 generation 0 恢复绕过。
+- fresh 验证：wait/outbox/queue/迁移/单 head 核心组 63 passed；Workflow 全量 48 passed；Agent 节点、map/reduce、saga、Invocation 与 Agent→Workflow 相邻兼容组 52 passed。修改模块 `compileall`、迁移扫描（单一 head 0213，共 205 个迁移）和 `git diff --check` 均通过。
+- 本机 PostgreSQL T17 被显式执行并 fail closed：在确认 head 0213、parent 0212、205 个迁移后，连接 `127.0.0.1:55439/postgres` 被拒绝，因此没有 PostgreSQL 实库升级/回退通过声明。测试仍报告既有 Pydantic/Starlette deprecation 和一个 aiosqlite 非 checked-in connection 警告。
+- 本切片不是完整 M2：A2A、W2A、A2W、根预算、跨类型取消/等待环和稳定公共 Workflow 输出 Schema 仍待后续；前端拓扑、经历记忆与全体系 RSI 属于 M3–M7。
+
+## 2026-09-21：M2 Agent→Agent 设计探索（进行中）
+
+- 已按路线开始核对下一条 A2A 调用边；本轮只读检查确认 `ask_agent_*` 仍是父 Runner 内联循环，而 `transfer_to_*` 是同一 Run 内主导权切换，两者语义不能混合。
+- 初步建议把 agent-as-tool delegation 升级为独立 Agent Run + child Invocation + durable wait/result/resume；handoff 保持同一 Run。父 checkpoint 必须保存原 tool_call，子 Run 使用隔离的委派输入/输出模式，不向主会话提前写普通 assistant 消息。
+- 仍需冻结 A2A 切片是否仅覆盖 delegation，随后形成实现级设计和 TDD 计划；本节没有实现代码、迁移或通过声明。

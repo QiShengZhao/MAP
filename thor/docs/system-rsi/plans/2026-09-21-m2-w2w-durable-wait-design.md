@@ -28,7 +28,7 @@
 (tenant_id, execution_kind, execution_id, dispatch_generation)
 ```
 
-Redis marker 同样包含代数。Worker 把队列携带的代数传入引擎并在消费后只删除对应 marker。旧代数恢复消息返回 `stale` 并被确认，不能覆盖新状态。
+Redis marker 同样包含代数。Worker 把队列携带的代数传入引擎，并在 handled outcome 后以原子完成协议 ACK、删除对应流记录和 marker。旧代数恢复消息返回 `stale` 并被确认，不能覆盖新状态；若 Redis 的流记录与 marker 整体丢失，scheduler 只会从仍精确等待该代数的数据库 outbox 事实补投。
 
 ## 4. ExecutionWait 最小契约
 
@@ -79,4 +79,3 @@ parent running
 3. 旧恢复代数不能执行或删除新代数 marker。
 4. 子成功结果回填原节点；子失败/取消/超时通过原节点失败路径传播。
 5. 0212→0213 和 0213→0212 的对象所有权、列、约束与索引有独立迁移测试。
-

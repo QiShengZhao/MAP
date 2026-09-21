@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed T17 migration gate for the current 0212 release chain.
+"""Fail-closed T17 migration gate for the current 0213 release chain.
 
 The rehearsal is local-only. It requires an explicit loopback PostgreSQL URL,
 creates random t17_* schemas, and removes only those schemas in finally.
@@ -31,10 +31,10 @@ VERSIONS = THOR / "alembic" / "versions"
 EXPECTED_CHAIN = [
     "0198", "0199", "0200", "0201", "0202", "0203", "0203b",
     "0204s", "0204", "0205", "0206", "0207", "0208", "0209", "0210",
-    "0211", "0212",
+    "0211", "0212", "0213",
 ]
-EXPECTED_HEAD = "0212"
-EXPECTED_HEAD_PARENT = "0211"
+EXPECTED_HEAD = "0213"
+EXPECTED_HEAD_PARENT = "0212"
 RELEASE_ROUND_TRIP_PAIRS = (
     ("0206", "0207", "quote_snapshot"),
     ("0207", "0208", "t15_signal_outbox"),
@@ -42,6 +42,7 @@ RELEASE_ROUND_TRIP_PAIRS = (
     ("0209", "0210", "marketplace_offer_identity"),
     ("0210", "0211", "execution_invocations"),
     ("0211", "0212", "execution_dispatch_outbox"),
+    ("0212", "0213", "execution_waits"),
 )
 MIGRATION_FILES = {
     "0199": "20260911_0199_platform_category_mappings.py",
@@ -60,6 +61,7 @@ MIGRATION_FILES = {
     "0210": "20260912_0210_marketplace_offer_identity_fields.py",
     "0211": "20260921_0211_execution_invocations.py",
     "0212": "20260921_0212_execution_dispatch_outbox.py",
+    "0213": "20260921_0213_execution_waits.py",
 }
 PG_DUMP = shutil.which("pg_dump") or "/opt/homebrew/Cellar/postgresql@15/15.14/bin/pg_dump"
 PG_RESTORE = shutil.which("pg_restore") or "/opt/homebrew/Cellar/postgresql@15/15.14/bin/pg_restore"
@@ -178,7 +180,7 @@ def _assert_head(engine, expected_version: str = EXPECTED_HEAD) -> dict:
             SELECT table_name FROM information_schema.tables
             WHERE table_schema = current_schema()
         """)).scalars())
-        if expected_version in {"0211", EXPECTED_HEAD}:
+        if expected_version in {"0211", "0212", EXPECTED_HEAD}:
             _assert_columns(conn, "marketplace_offers", {"match_basis", "match_evidence", "version"})
             _assert_marketplace_offer_identity_schema(conn)
             _assert_columns(
@@ -190,13 +192,26 @@ def _assert_head(engine, expected_version: str = EXPECTED_HEAD) -> dict:
             )
             _assert_columns(conn, "runs", {"invocation_id"})
             _assert_columns(conn, "workflow_runs", {"invocation_id"})
-        if expected_version == EXPECTED_HEAD:
+        if expected_version in {"0212", EXPECTED_HEAD}:
             _assert_columns(
                 conn, "execution_dispatch_outbox",
                 {"id", "tenant_id", "invocation_id", "execution_kind",
                  "execution_id", "application_id", "resume", "status",
                  "attempts", "available_at", "locked_at", "lock_token",
                  "dispatched_at", "last_error", "created_at", "updated_at"},
+            )
+        if expected_version == EXPECTED_HEAD:
+            _assert_columns(conn, "workflow_runs", {"dispatch_generation"})
+            _assert_columns(
+                conn, "execution_dispatch_outbox", {"dispatch_generation"})
+            _assert_columns(
+                conn, "execution_waits",
+                {"id", "tenant_id", "invocation_id",
+                 "parent_execution_kind", "parent_execution_id",
+                 "parent_node_id", "child_execution_kind",
+                 "child_execution_id", "status", "resume_generation",
+                 "deadline_at", "result_status", "result", "error",
+                 "settled_at", "consumed_at", "created_at", "updated_at"},
             )
         _assert_columns(conn, "orders", {"marketing_content_source_id"})
         _assert_columns(conn, "shop_promo_rules", {"version"})
@@ -323,20 +338,50 @@ def _assert_head(engine, expected_version: str = EXPECTED_HEAD) -> dict:
                     and "ix_execution_invocations_execution" in indexes
                 ),
             })
-        if expected_version == EXPECTED_HEAD:
+        if expected_version in {"0212", EXPECTED_HEAD}:
             checks.update({
                 "0212_execution_dispatch_outbox": (
                     "execution_dispatch_outbox" in tables
                     and "ix_execution_dispatch_outbox_due" in indexes
                     and "ix_execution_dispatch_outbox_tenant" in indexes
                 ),
-                "0212_execution_dispatch_outbox_unique": bool(
+            })
+            checks["0212_execution_dispatch_outbox_unique"] = bool(
+                conn.execute(text("""
+                    SELECT 1 FROM pg_constraint
+                    WHERE connamespace = current_schema()::regnamespace
+                      AND conrelid = 'execution_dispatch_outbox'::regclass
+                      AND conname = :outbox_unique
+                """), {"outbox_unique": (
+                    "uq_execution_dispatch_outbox_generation"
+                    if expected_version == EXPECTED_HEAD
+                    else "uq_execution_dispatch_outbox_execution"
+                )}).first())
+        if expected_version == EXPECTED_HEAD:
+            checks.update({
+                "0213_execution_waits": (
+                    "execution_waits" in tables
+                    and "ix_execution_waits_child" in indexes
+                    and "ix_execution_waits_parent_status" in indexes
+                    and "ix_execution_waits_recovery" in indexes
+                ),
+                "0213_dispatch_generation_unique": bool(
                     conn.execute(text("""
                         SELECT 1 FROM pg_constraint
                         WHERE connamespace = current_schema()::regnamespace
                           AND conrelid = 'execution_dispatch_outbox'::regclass
-                          AND conname = 'uq_execution_dispatch_outbox_execution'
+                          AND conname = 'uq_execution_dispatch_outbox_generation'
                     """)).first()),
+                "0213_execution_wait_checks": set(conn.execute(text("""
+                    SELECT conname FROM pg_constraint
+                    WHERE connamespace = current_schema()::regnamespace
+                      AND conrelid = 'execution_waits'::regclass
+                      AND contype = 'c'
+                """)).scalars()) >= {
+                    "ck_execution_waits_parent_kind",
+                    "ck_execution_waits_child_kind",
+                    "ck_execution_waits_status",
+                },
             })
         if version != expected_version or not all(value is True for key, value in checks.items() if key != "alembic_version"):
             raise AssertionError(f"head checks failed: {checks}")
@@ -483,6 +528,54 @@ def _remove_0210_surface(admin, schema: str) -> None:
             ))
 
 
+def _remove_0212_bootstrap_surface(admin, schema: str) -> None:
+    """Rehearse a real 0211 shape when current bootstrap created the outbox."""
+    qschema = _sql_name(schema)
+    with admin.begin() as conn:
+        conn.execute(text(
+            f"DROP TABLE IF EXISTS "
+            f"{qschema}.execution_dispatch_outbox_0212_objects"
+        ))
+        conn.execute(text(
+            f"DROP TABLE IF EXISTS {qschema}.execution_dispatch_outbox"
+        ))
+
+
+def _normalize_0212_wait_predecessor(admin, schema: str) -> None:
+    """Remove current-bootstrap 0213 objects before the 0213 round trip."""
+    qschema = _sql_name(schema)
+    with admin.begin() as conn:
+        conn.execute(text(
+            f"DROP TABLE IF EXISTS {qschema}.execution_waits_0213_objects"
+        ))
+        conn.execute(text(
+            f"DROP TABLE IF EXISTS {qschema}.execution_waits"
+        ))
+        conn.execute(text(
+            f"ALTER TABLE {qschema}.execution_dispatch_outbox "
+            "DROP CONSTRAINT IF EXISTS "
+            "uq_execution_dispatch_outbox_generation"
+        ))
+        conn.execute(text(
+            f"ALTER TABLE {qschema}.execution_dispatch_outbox "
+            "DROP CONSTRAINT IF EXISTS "
+            "uq_execution_dispatch_outbox_execution"
+        ))
+        conn.execute(text(
+            f"ALTER TABLE {qschema}.execution_dispatch_outbox "
+            "ADD CONSTRAINT uq_execution_dispatch_outbox_execution "
+            "UNIQUE (tenant_id, execution_kind, execution_id)"
+        ))
+        conn.execute(text(
+            f"ALTER TABLE {qschema}.execution_dispatch_outbox "
+            "DROP COLUMN IF EXISTS dispatch_generation"
+        ))
+        conn.execute(text(
+            f"ALTER TABLE {qschema}.workflow_runs "
+            "DROP COLUMN IF EXISTS dispatch_generation"
+        ))
+
+
 def _run_pg(argv: list[str], evidence: Path) -> None:
     result = subprocess.run(argv, text=True, capture_output=True)
     evidence.write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -549,7 +642,7 @@ def main() -> int:
         "started_at": datetime.now(timezone.utc).isoformat(),
         "expected_chain": EXPECTED_CHAIN,
         "migration_files_sha256": _migration_hashes(),
-        "scope": "local PostgreSQL base-to-0212 rehearsal only",
+        "scope": "local PostgreSQL base-to-0213 rehearsal only",
         "production_backup_completed": False,
         "deployed": False,
         "real_environment_data_deleted": False,
@@ -557,7 +650,7 @@ def main() -> int:
             "PostgreSQL owner databases ready",
             "apply 0199 -> 0200 -> 0201 -> 0202",
             "apply both 0203 and 0203b branches",
-            "apply 0203/0203b/0204s, merge-only 0204, then 0205 -> 0206 -> 0207 -> 0208 -> 0209 -> 0210 -> 0211 -> 0212",
+            "apply 0203/0203b/0204s, merge-only 0204, then 0205 -> 0206 -> 0207 -> 0208 -> 0209 -> 0210 -> 0211 -> 0212 -> 0213",
             "start Catalog/Order owners, then ERP/API gateway",
         ],
         "rollback_boundary": {
@@ -577,6 +670,7 @@ def main() -> int:
             "0210": "marketplace offer identity fields reuse only exact type/length/nullability/default definitions; ambiguous pre-existing columns refuse downgrade",
             "0211": "execution invocation objects are removed only when migration ownership is explicit",
             "0212": "execution dispatch outbox objects are removed only when migration ownership is explicit",
+            "0213": "execution waits and generation columns are removed only when migration ownership is explicit",
         },
         "checks": {},
     }
@@ -930,13 +1024,15 @@ def main() -> int:
         dispatch_engine = create_engine(dispatch_url, pool_pre_ping=True)
         engines.append(dispatch_engine)
         _alembic(dispatch_url, "0211")
+        _remove_0212_bootstrap_surface(admin, dispatch_schema)
         manifest["checks"]["0211_dispatch_precondition"] = {
             **_assert_head(dispatch_engine, "0211"),
             "schema": dispatch_schema,
         }
         _alembic(dispatch_url, "0212")
         manifest["checks"]["0211_to_0212_upgrade"] = {
-            **_assert_head(dispatch_engine), "schema": dispatch_schema,
+            **_assert_head(dispatch_engine, "0212"),
+            "schema": dispatch_schema,
         }
         _downgrade(dispatch_url, "0211")
         with dispatch_engine.connect() as conn:
@@ -966,6 +1062,69 @@ def main() -> int:
             **_assert_head(dispatch_engine), "schema": dispatch_schema,
         }
         _drop_schema(admin, dispatch_schema)
+
+        wait_schema = _new_schema(admin, "t17_0212_to_0213")
+        schemas.append(wait_schema)
+        wait_url = _schema_url(base_url, wait_schema)
+        wait_engine = create_engine(wait_url, pool_pre_ping=True)
+        engines.append(wait_engine)
+        _alembic(wait_url, "0212")
+        _normalize_0212_wait_predecessor(admin, wait_schema)
+        manifest["checks"]["0212_wait_precondition"] = {
+            **_assert_head(wait_engine, "0212"),
+            "schema": wait_schema,
+        }
+        _alembic(wait_url, "0213")
+        manifest["checks"]["0212_to_0213_upgrade"] = {
+            **_assert_head(wait_engine), "schema": wait_schema,
+        }
+        _downgrade(wait_url, "0212")
+        with wait_engine.connect() as conn:
+            version = conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar_one()
+            remaining_tables = set(conn.execute(text("""
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema = current_schema()
+            """)).scalars())
+            workflow_columns = set(conn.execute(text("""
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'workflow_runs'
+            """)).scalars())
+            outbox_columns = set(conn.execute(text("""
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'execution_dispatch_outbox'
+            """)).scalars())
+            old_unique = bool(conn.execute(text("""
+                SELECT 1 FROM pg_constraint
+                WHERE connamespace = current_schema()::regnamespace
+                  AND conrelid = 'execution_dispatch_outbox'::regclass
+                  AND conname = 'uq_execution_dispatch_outbox_execution'
+            """)).first())
+        wait_downgrade = {
+            "alembic_version": version,
+            "execution_waits_removed": "execution_waits" not in remaining_tables,
+            "ownership_marker_removed": (
+                "execution_waits_0213_objects" not in remaining_tables),
+            "workflow_generation_removed": (
+                "dispatch_generation" not in workflow_columns),
+            "outbox_generation_removed": (
+                "dispatch_generation" not in outbox_columns),
+            "0212_unique_restored": old_unique,
+            "schema": wait_schema,
+        }
+        if (version != "0212"
+                or not all(value is True for key, value in wait_downgrade.items()
+                           if key not in {"alembic_version", "schema"})):
+            raise AssertionError(
+                f"0213 downgrade checks failed: {wait_downgrade}")
+        manifest["checks"]["0213_to_0212_downgrade"] = wait_downgrade
+        _alembic(wait_url, "head")
+        manifest["checks"]["0212_to_head_after_wait_round_trip"] = {
+            **_assert_head(wait_engine), "schema": wait_schema,
+        }
+        _drop_schema(admin, wait_schema)
 
         old_schema = _new_schema(admin, "t17_old")
         schemas.append(old_schema)

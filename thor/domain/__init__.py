@@ -33,6 +33,8 @@ from thor.domain import dataset_deletion_governance_models  # noqa: F401
 from thor.domain import dataset_publication_request_models  # noqa: F401
 # Subscription billing receipts register with PLATFORM metadata atomically.
 from thor.domain import billing_webhook_models  # noqa: F401
+# Durable cross-execution wait/result facts.
+from thor.domain import execution_wait_models  # noqa: F401
 # L-X storage guard — early-fail ORM listener for optimization writes.
 # Migrated to agent/governance/ (Phase B).
 try:

@@ -19,14 +19,15 @@ import logging
 import re
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from thor_platform.config import settings
 from thor.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
                                Skill, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
+from thor.domain.execution_wait_models import ExecutionWait
 from thor.engine.loop import critic as loop_critic
 from thor.execution.agent_loop_common import (PARALLEL_SAFE_TOOLS,
                                               extract_json_object as
@@ -35,7 +36,8 @@ from thor.execution.agent_loop_common import (PARALLEL_SAFE_TOOLS,
 from thor.execution.dispatch_outbox import (ExecutionDispatchOutboxRelay,
                                             ExecutionDispatchOutboxService)
 from thor.execution.invocations import InvocationService
-from thor.execution.runner import Runner
+from thor.execution.runner import RunOutcome, Runner
+from thor.execution.waits import ExecutionWaitService
 from thor.execution.session_discipline import SessionDiscipline
 from thor_platform.db import tenant_session
 from thor_platform.redis_client import redis_client
@@ -50,6 +52,7 @@ from thor.llm_runtime.model_provider import ToolCall
 from thor.llm_runtime.model_router import ModelRouter
 from thor.runtime.agents import AgentRegistry
 from thor.runtime.tools import ToolContext, ToolRegistry
+from thor.scheduling.queue import RunQueue  # compatibility patch/test seam
 
 log = logging.getLogger("workflow")
 
@@ -98,6 +101,14 @@ class WorkflowValidationError(ValueError):
 
 class RunCancelled(Exception):
     pass
+
+
+class WorkflowNodeWaiting(Exception):
+    """Internal control flow: a node has a durable unresolved child wait."""
+
+    def __init__(self, wait_id: str):
+        self.wait_id = wait_id
+        super().__init__(f"workflow node waiting: {wait_id}")
 
 
 def _lookup(path: str, ctx: dict):
@@ -643,7 +654,9 @@ class WorkflowEngine:
                     parent_execution_kind: str | None = None,
                     parent_execution_id: str | None = None,
                     invocation_callsite_id: str = "",
-                    invocation_iteration_path: str = "") -> WorkflowRun:
+                    invocation_iteration_path: str = "",
+                    durable_wait: bool = False,
+                    wait_deadline_at: datetime | None = None) -> WorkflowRun:
         """创建运行实例与节点记录，入队由 worker 异步执行。
 
         parent_run_id/parent_node_id 记录子流程调用链；depth 写入
@@ -726,6 +739,20 @@ class WorkflowEngine:
                 node_type=str(node.get("type", "agent"))))
         await ExecutionDispatchOutboxService.enqueue_workflow(
             db, run=run, invocation=invocation)
+        if durable_wait:
+            if (parent_execution_kind != "workflow_run"
+                    or str(parent_execution_id or "") != str(parent_run_id or "")
+                    or not parent_node_id):
+                raise WorkflowValidationError(
+                    "durable workflow wait requires exact parent run and node")
+            parent = await db.get(WorkflowRun, str(parent_execution_id))
+            if not parent:
+                raise WorkflowValidationError(
+                    "durable workflow wait parent run is missing")
+            await ExecutionWaitService.create_workflow_wait(
+                db, parent_run=parent, parent_node_id=str(parent_node_id),
+                child_run=run, child_invocation=invocation,
+                deadline_at=wait_deadline_at)
         await db.flush()
         await db.commit()  # execution identity and dispatch intent are atomic
         try:
@@ -738,19 +765,40 @@ class WorkflowEngine:
             log.warning("workflow dispatch relay unavailable for %s", run.id)
         return run
 
-    async def execute(self, *, resume: bool = False) -> str:
+    async def execute(self, *, resume: bool = False,
+                      dispatch_generation: int = 0,
+                      manual_resume: bool = False) -> str:
         outcome = "failed"
         try:
             async with tenant_session(self.tenant_id) as db:
                 run = await db.get(WorkflowRun, self.run_id)
                 if not run:
                     return "failed"
-                if run.status in ("completed", "failed", "cancelled") \
-                        and not resume:
+                generation = int(dispatch_generation or 0)
+                if generation < 0 or manual_resume and (
+                        not resume or generation != 0):
+                    return RunOutcome.STALE
+                if resume:
+                    if generation > 0:
+                        if (manual_resume
+                                or run.status != "waiting_children"
+                                or generation != int(
+                                    run.dispatch_generation or 0)):
+                            return RunOutcome.STALE
+                    elif not manual_resume or run.status != "queued":
+                        return RunOutcome.STALE
+                elif generation > 0:
+                    return RunOutcome.STALE
+                if run.status == "waiting_children" and not resume:
+                    return RunOutcome.WAITING
+                if run.status in ("completed", "failed", "cancelled"):
                     return run.status
                 run.status = "running"
                 run.started_at = run.started_at or datetime.utcnow()
                 run.error = ""
+                self.seq = int(await db.scalar(select(
+                    func.max(RunEvent.seq)).where(
+                        RunEvent.run_id == self.run_id)) or 0)
                 await db.commit()
                 outcome = await self._run_graph(db, run, resume=resume)
         except Exception:
@@ -763,6 +811,8 @@ class WorkflowEngine:
                         run.status = "failed"
                         run.error = "engine crash"
                         run.finished_at = datetime.utcnow()
+                        await ExecutionWaitService.settle_workflow_child(
+                            db, child_run=run)
                         await db.commit()
             except Exception:  # noqa: BLE001
                 pass
@@ -774,6 +824,8 @@ class WorkflowEngine:
         if not workflow or not workflow.enabled:
             run.status, run.error = "failed", "workflow missing or disabled"
             run.finished_at = datetime.utcnow()
+            await ExecutionWaitService.settle_workflow_child(
+                db, child_run=run)
             await db.commit()
             return "failed"
         graph = WorkflowGraph(workflow.nodes or [], workflow.edges or [])
@@ -851,9 +903,13 @@ class WorkflowEngine:
                                        usage, mcp_tools, nid)
                     for nid in ready
                 ], return_exceptions=True)
+                waiting: list[WorkflowNodeWaiting] = []
                 failed = False
                 for nid, result in zip(ready, results):
-                    if isinstance(result, Exception):
+                    if isinstance(result, WorkflowNodeWaiting):
+                        waiting.append(result)
+                        ctx[nid] = {"status": "waiting"}
+                    elif isinstance(result, Exception):
                         failed = True
                         log.warning("workflow %s node %s failed: %s\n%s",
                                     self.run_id, nid, result,
@@ -868,6 +924,18 @@ class WorkflowEngine:
                             mcp_tools=mcp_tools):
                         await usage.flush(db)
                         return "failed"
+                if waiting:
+                    generation = await \
+                        ExecutionWaitService.suspend_workflow_parent(
+                            db, parent_run=run,
+                            wait_ids=[item.wait_id for item in waiting])
+                    await self._emit(db, "workflow.waiting_children", {
+                        "wait_ids": [item.wait_id for item in waiting],
+                        "dispatch_generation": generation,
+                    })
+                    await usage.flush(db)
+                    await self._persist(db, run, ctx)
+                    return RunOutcome.WAITING
             in_body = {nid for body in self._loop_bodies.values()
                        for nid in body}
             missing = [nid for nid in graph.node_defs
@@ -1290,8 +1358,11 @@ class WorkflowEngine:
         再落 failed——补偿不改变终态，只降低资损面（对齐
         engine/graph/dag.py 的 Saga 判定语义，接线到生产执行路径）。
         """
-        failed_keys = [nid for nid, res in zip(ready, results)
-                       if isinstance(res, Exception)]
+        failed_keys = [
+            nid for nid, res in zip(ready, results)
+            if isinstance(res, Exception)
+            and not isinstance(res, WorkflowNodeWaiting)
+        ]
         recovery: list[str] = []
         for key in failed_keys:
             nid = base(key)
@@ -1614,6 +1685,12 @@ class WorkflowEngine:
                                   "output": output,
                                   **node_event_context})
                 return output
+            except WorkflowNodeWaiting:
+                async with self._db_lock:
+                    row.status = "waiting"
+                    row.error = ""
+                    await db.flush()
+                raise
             except (GuardrailBlocked, WorkflowValidationError) as exc:
                 # 非重试类失败（守卫拦截/子流程失败/校验错误）：
                 # 节点直接落 failed，避免 row 停留在 running
@@ -2234,16 +2311,15 @@ class WorkflowEngine:
                                  node_key) -> dict:
         """workflow 节点：调用另一个工作流（子流程协同）。
 
-        wait=True 同步等待子流程终态，聚合其全部已完成节点输出
-        （{run_id, status, outputs, count}），子流程失败/超时则节点失败
-        （可走 on_error 容错分支）；wait=False 仅入队异步触发。
+        wait=True 创建持久 wait 并挂起父流程，恢复后从原节点消费结果；
+        wait=False 仅入队异步触发。
         """
-        from thor.domain.models import WorkflowNodeRun
         target_id = str(node.get("workflow_id") or "")
         if not target_id:
             raise WorkflowValidationError(
                 f"workflow 节点 {node.get('name')} 缺少 workflow_id")
-        target = await db.get(WorkflowDef, target_id)
+        async with self._db_lock:
+            target = await db.get(WorkflowDef, target_id)
         if not target or target.tenant_id != self.tenant_id:
             raise WorkflowValidationError(
                 f"workflow 节点 {node.get('name')} 引用的编排不存在: "
@@ -2271,6 +2347,17 @@ class WorkflowEngine:
         if not run.invocation_id:
             raise WorkflowValidationError(
                 f"workflow run {run.id} has no Invocation identity")
+        if wait:
+            async with self._db_lock:
+                existing_wait = await db.scalar(select(ExecutionWait).where(
+                    ExecutionWait.tenant_id == self.tenant_id,
+                    ExecutionWait.parent_execution_kind == "workflow_run",
+                    ExecutionWait.parent_execution_id == run.id,
+                    ExecutionWait.parent_node_id == node_key,
+                ))
+            if existing_wait:
+                return await self._resolve_workflow_wait(
+                    db, existing_wait, target.name)
         # The child must use its own session to avoid interleaving its commit
         # with parallel parent nodes.  Persist the parent node-start event and
         # running state first; otherwise SQLite's single writer blocks the
@@ -2291,36 +2378,59 @@ class WorkflowEngine:
                 parent_execution_id=run.id,
                 invocation_callsite_id=(
                     f"workflow-node:{run.workflow_id}:{node_key}"),
-                invocation_iteration_path=node_key)
+                invocation_iteration_path=node_key,
+                durable_wait=wait,
+                wait_deadline_at=(
+                    datetime.utcnow() + timedelta(seconds=(timeout or 3600))
+                    if wait else None))
             sub_id = sub.id
             if not wait:
                 return {"run_id": sub_id, "status": "queued",
                         "async": True}
-            deadline = time.monotonic() + (timeout or 3600)
-            while True:
-                await asyncio.sleep(2)
-                sub = await sub_db.get(WorkflowRun, sub_id)
-                # 子流程状态在 worker 的其他 session 中推进：
-                # refresh 强制重新查询，避免读到本 session identity
-                # map 中创建时的陈旧快照（status 永远 queued）
-                await sub_db.refresh(sub)
-                if sub.status in ("completed", "failed", "cancelled"):
-                    break
-                if time.monotonic() >= deadline:
-                    raise WorkflowValidationError(
-                        f"子流程 {target.name} 等待超时（{timeout}s），"
-                        f"run {sub_id} 仍在运行")
-            if sub.status == "completed":
-                rows = (await sub_db.execute(select(WorkflowNodeRun)
-                    .where(WorkflowNodeRun.run_id == sub_id,
-                           WorkflowNodeRun.status == "completed")
-                    )).scalars().all()
-                outputs = {r.node_id: r.output for r in rows}
-                return {"run_id": sub_id, "status": "completed",
-                        "outputs": outputs, "count": len(rows)}
+        async with self._db_lock:
+            durable_wait = await db.scalar(select(ExecutionWait).where(
+                ExecutionWait.tenant_id == self.tenant_id,
+                ExecutionWait.parent_execution_kind == "workflow_run",
+                ExecutionWait.parent_execution_id == run.id,
+                ExecutionWait.parent_node_id == node_key,
+            ))
+        if not durable_wait:
+            raise WorkflowValidationError(
+                f"子流程 {target.name} 缺少持久等待记录: {sub_id}")
+        return await self._resolve_workflow_wait(
+            db, durable_wait, target.name)
+
+    async def _resolve_workflow_wait(
+            self, db, wait: ExecutionWait, target_name: str) -> dict:
+        """Consume a ready result or suspend without creating another child."""
+        async with self._db_lock:
+            if wait.status == "pending":
+                child = await db.get(WorkflowRun, wait.child_execution_id)
+                if child and child.status in \
+                        ExecutionWaitService.TERMINAL_CHILD_STATUSES:
+                    await ExecutionWaitService.settle_workflow_child(
+                        db, child_run=child)
+            if wait.status == "pending":
+                raise WorkflowNodeWaiting(wait.id)
+            if wait.status not in {"ready", "consumed"}:
+                raise WorkflowValidationError(
+                    f"子流程 {target_name} 等待状态无效: {wait.status}")
+            result = dict(wait.result or {})
+            result_status = str(
+                wait.result_status or result.get("status") or "")
+            error = str(wait.error or "")[:300]
+            if wait.status == "ready":
+                wait.status = "consumed"
+                wait.consumed_at = datetime.utcnow()
+                await db.flush()
+        if result_status == "completed":
+            return result
+        if result_status == "timed_out":
+            raise WorkflowValidationError(
+                f"子流程 {target_name} 等待超时: {wait.child_execution_id}")
         raise WorkflowValidationError(
-            f"子流程 {target.name} {sub.status}: "
-            f"{(sub.error or '')[:300]}")
+            f"子流程 {target_name} {result_status or 'failed'}: "
+            f"{error}")
 
     async def _trigger_on_complete(self, db, run, workflow, ctx) -> None:
         """完成时联动：按 on_complete 配置触发其他编排（异步入队）。"""
@@ -2639,6 +2749,9 @@ class WorkflowEngine:
             # 清单等尾轮写入即会命中这个坑）。拷贝成新对象保证每次都能
             # 被正确标记为脏并落库。
             run.context = dict(ctx)
+            if run.status in {"completed", "failed", "cancelled"}:
+                await ExecutionWaitService.settle_workflow_child(
+                    db, child_run=run)
             await db.commit()
 
     async def _check_cancel(self):

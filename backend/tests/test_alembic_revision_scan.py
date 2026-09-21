@@ -62,27 +62,29 @@ def test_marketplace_migrations_are_in_release_chain():
     assert downs['0211'] == ['0210']
     assert revs['0212'] == ['20260921_0212_execution_dispatch_outbox.py']
     assert downs['0212'] == ['0211']
-    assert gate._heads(downs) == ['0212']
+    assert revs['0213'] == ['20260921_0213_execution_waits.py']
+    assert downs['0213'] == ['0212']
+    assert gate._heads(downs) == ['0213']
 
 
-def test_t17_release_graph_is_dynamic_but_enforces_0212_parent_0211():
+def test_t17_release_graph_is_dynamic_but_enforces_0213_parent_0212():
     class Revision:
-        down_revision = '0211'
+        down_revision = '0212'
 
     class Graph:
         def get_heads(self):
-            return ['0212']
+            return ['0213']
 
         def get_revision(self, revision):
-            assert revision == '0212'
+            assert revision == '0213'
             return Revision()
 
         def walk_revisions(self):
-            return iter(range(202))
+            return iter(range(203))
 
     assert t17_gate._release_graph(Graph()) == {
-        'heads': ['0212'], 'head': '0212', 'parent': '0211',
-        'revision_count': 202, 'expected_head': '0212', 'expected_parent': '0211',
+        'heads': ['0213'], 'head': '0213', 'parent': '0212',
+        'revision_count': 203, 'expected_head': '0213', 'expected_parent': '0212',
     }
 
 
@@ -99,6 +101,7 @@ def test_t17_tail_release_checks_use_fixed_version_pairs_not_head_parent():
         ('0209', '0210', 'marketplace_offer_identity'),
         ('0210', '0211', 'execution_invocations'),
         ('0211', '0212', 'execution_dispatch_outbox'),
+        ('0212', '0213', 'execution_waits'),
     )
     source = T17_SCRIPT.read_text(encoding='utf-8')
     assert 'EXPECTED_PARENT' not in source
@@ -114,9 +117,25 @@ def test_t17_tail_release_checks_use_fixed_version_pairs_not_head_parent():
         / 'alembic/versions/20260921_0212_execution_dispatch_outbox.py'
     ).read_text(encoding='utf-8')
     assert '0212 ownership marker is ambiguous' in dispatch_migration_source
+    wait_migration_source = (
+        T17_SCRIPT.parents[1]
+        / 'alembic/versions/20260921_0213_execution_waits.py'
+    ).read_text(encoding='utf-8')
+    assert '0213 ownership marker is ambiguous' in wait_migration_source
     for before, after, _ in t17_gate.RELEASE_ROUND_TRIP_PAIRS:
         assert f'"{before}"' in source
         assert f'"{after}"' in source
+
+
+def test_t17_normalizes_current_bootstrap_to_real_0212_predecessors():
+    source = T17_SCRIPT.read_text(encoding='utf-8')
+    assert '_remove_0212_bootstrap_surface(admin, dispatch_schema)' in source
+    assert '_normalize_0212_wait_predecessor(admin, wait_schema)' in source
+    assert 'DROP TABLE IF EXISTS {qschema}.execution_dispatch_outbox' in source
+    assert 'DROP TABLE IF EXISTS {qschema}.execution_waits' in source
+    assert 'ADD CONSTRAINT uq_execution_dispatch_outbox_execution' in source
+    assert 'DROP COLUMN IF EXISTS dispatch_generation' in source
+    assert '**_assert_head(dispatch_engine, "0212")' in source
 
 
 def test_initial_postgres_bootstrap_removes_non_ascii_sql_comments():

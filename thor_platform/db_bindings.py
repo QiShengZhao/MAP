@@ -42,6 +42,7 @@ TABLE_DB: dict[str, str] = {
     "runs": PLATFORM,
     "execution_invocations": PLATFORM,
     "execution_dispatch_outbox": PLATFORM,
+    "execution_waits": PLATFORM,
     "run_events": PLATFORM,
     "artifacts": PLATFORM,
     "approval_requests": PLATFORM,

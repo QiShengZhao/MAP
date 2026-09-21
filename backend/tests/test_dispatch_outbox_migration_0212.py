@@ -4,7 +4,9 @@ from pathlib import Path
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import MetaData, String, create_engine, inspect
+
+from thor.domain.models import ExecutionDispatchOutbox
 
 
 MIGRATION_PATH = (
@@ -101,5 +103,34 @@ def test_0212_rejects_preexisting_table_without_delivery_constraints() -> None:
                 with pytest.raises(RuntimeError, match="schema contract"):
                     _migration().upgrade()
             assert inspect(conn).has_table("execution_dispatch_outbox")
+    finally:
+        engine.dispose()
+
+
+def test_0212_accepts_exact_successor_shape_from_current_create_all() -> None:
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as conn:
+            ExecutionDispatchOutbox.__table__.create(conn)
+            with Operations.context(MigrationContext.configure(conn)):
+                migration = _migration()
+                migration.upgrade()
+                with pytest.raises(RuntimeError, match="predates this migration"):
+                    migration.downgrade()
+            assert inspect(conn).has_table("execution_dispatch_outbox")
+    finally:
+        engine.dispose()
+
+
+def test_0212_rejects_malformed_successor_generation_column() -> None:
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as conn:
+            table = ExecutionDispatchOutbox.__table__.to_metadata(MetaData())
+            table.c.dispatch_generation.type = String(8)
+            table.create(conn)
+            with Operations.context(MigrationContext.configure(conn)):
+                with pytest.raises(RuntimeError, match="dispatch generation"):
+                    _migration().upgrade()
     finally:
         engine.dispose()

@@ -388,5 +388,5 @@ async def resume_workflow_run(run_id: str, auth=Depends(require_admin),
     run.status = "queued"
     await db.commit()
     await RunQueue.enqueue(auth.tenant_id, run.id, kind="workflow",
-                           resume=True)
+                           resume=True, manual_resume=True)
     return {"ok": True}

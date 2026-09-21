@@ -255,6 +255,8 @@ class RunOutcome:
     FAILED = "failed"
     PAUSED = "paused"
     CANCELLED = "cancelled"
+    WAITING = "waiting"
+    STALE = "stale"
 
 
 class Runner:

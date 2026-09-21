@@ -722,10 +722,12 @@ async def test_flag_on_really_delegates_to_runner_run_agent_turns(
 
     real_init = RealRunner.__init__
 
-    def spy_init(self, tenant_id, run_id, workspace_id="", *, discipline=None):
+    def spy_init(self, tenant_id, run_id, workspace_id="", *, discipline=None,
+                 **kwargs):
         init_calls.append({"tenant_id": tenant_id, "run_id": run_id,
                            "discipline": discipline})
-        real_init(self, tenant_id, run_id, workspace_id, discipline=discipline)
+        real_init(self, tenant_id, run_id, workspace_id,
+                  discipline=discipline, **kwargs)
     monkeypatch.setattr(RealRunner, "__init__", spy_init)
 
     real_run_agent_turns = RealRunner.run_agent_turns

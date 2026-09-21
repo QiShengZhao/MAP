@@ -4,7 +4,7 @@
 
 本文是开发分解和验收路线，不是已批准逐行代码补丁或可直接执行的自动实施脚本。M0 已开始实施，但只完成了调用身份账本的最小切片；M1–M7 和 M0 的其余验收仍待开发。每阶段进入实施时，应以冻结接口和本阶段验收细化测试优先的任务清单。
 
-当前已实现：迁移 0211 的 ExecutionInvocation 账本，Run 与 WorkflowRun 的可空 invocation_id，以及新建本地 Agent Run/WorkflowRun 时写入根 Invocation。Workflow 节点和 on_complete 联动已创建并校验 Workflow→Workflow 子记录。迁移 0212 已实现 WorkflowRun 与 dispatch intent 同事务提交、幂等 Redis relay、失败重试、并发/过期租约 claim 和 scheduler 有界补投。持久等待/结果恢复、根预算、经验图、前端拓扑及其余三种调用方向仍未接入。
+当前已实现：迁移 0211 的 ExecutionInvocation 账本，Run 与 WorkflowRun 的可空 invocation_id，以及新建本地 Agent Run/WorkflowRun 时写入根 Invocation。Workflow 节点和 on_complete 联动已创建并校验 Workflow→Workflow 子记录。迁移 0212 已实现 WorkflowRun 与 dispatch intent 同事务提交、幂等 Redis relay、失败重试、并发/过期租约 claim 和 scheduler 有界补投；迁移 0213 已为同步 W2W 增加持久 wait/result、父流程挂起、恢复代数、子终态唤醒和漏通知/超时扫描。根预算、经验图、前端拓扑及其余三种调用方向仍未接入。
 
 ## 1. 排序原则
 
@@ -78,7 +78,7 @@
 
 迁移次序：Workflow→Workflow → Agent→Agent → Workflow→Agent → Agent→Workflow。
 
-**实施状态（仅第一条边）**：Workflow 节点和 on_complete 联动已经把父 WorkflowRun 的 Invocation 传入子 WorkflowRun，形成根/父链，并保留调用点。子流程创建仍使用现有队列与轮询；没有事务 outbox、等待记录、断点恢复或派发幂等，不能视为 M2 完成。
+**实施状态（仅第一条边）**：Workflow 节点和 on_complete 联动已经把父 WorkflowRun 的 Invocation 传入子 WorkflowRun，形成根/父链并保留调用点。同步 W2W 已使用 ExecutionWait 替代 Worker 内轮询；子 WorkflowRun、Invocation、首次 outbox 与 wait 同事务创建，父流程持久挂起并以恢复代数重入，重复/迟到唤醒和漏通知有定向测试。队列以原子完成协议保护 PEL 消息，并从数据库 outbox 补偿 Redis 丢失投递；管理员 generation-0 恢复与系统正代数恢复显式分流。异步 `wait=false` 保持原语义。其余三向调用、根预算、跨类型取消/等待环和公共输出 Schema 未完成，因此仍不能视为 M2 完成。
 
 交付：
 

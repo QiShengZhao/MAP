@@ -624,6 +624,44 @@ async def test_api_workflow_trigger_and_runs(client, db_session, monkeypatch,
     assert r2.status_code == 422
 
 
+async def test_api_workflow_manual_resume_marks_queue_delivery_explicitly(
+        client, db_session, monkeypatch, redis):
+    from thor.api import routes_workflow as rwf_mod
+
+    monkeypatch.setattr(rwf_mod, "redis_client", redis)
+    enqueued = []
+
+    async def _capture_enqueue(*args, **kwargs):
+        enqueued.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(
+        "thor.scheduling.queue.RunQueue.enqueue", _capture_enqueue)
+    headers = await _admin_auth(client, db_session, "wf-resume@x.com")
+    workflow_id = (await client.post("/v1/workflows", headers=headers, json={
+        "name": "manual-resume-api",
+        "nodes": [{"id": "n1", "type": "condition",
+                   "expression": "1 > 0"}],
+        "edges": [],
+    })).json()["id"]
+    run_id = (await client.post(
+        f"/v1/workflows/{workflow_id}/runs", headers=headers,
+        json={"payload": {}})).json()["run_id"]
+
+    run = await db_session.get(WorkflowRun, run_id)
+    run.status = "failed"
+    await db_session.commit()
+
+    response = await client.post(
+        f"/v1/workflow-runs/{run_id}/resume", headers=headers)
+
+    assert response.status_code == 200
+    assert enqueued[-1][0][1] == run_id
+    assert enqueued[-1][1] == {
+        "kind": "workflow", "resume": True, "manual_resume": True,
+    }
+
+
 async def test_api_workflow_member_cannot_trigger_or_cancel(client, db_session,
                                                             monkeypatch, redis):
     from thor.api import routes_workflow as rwf_mod
@@ -1241,6 +1279,264 @@ async def test_engine_workflow_node_sync_subflow(wf_env, monkeypatch):
         assert out["count"] == 1
     finally:
         _unregister_tool("wf_echo")
+
+
+async def test_engine_workflow_node_suspends_and_resumes_without_duplicate(
+        wf_env):
+    """父流程不轮询：挂起释放 Worker，子完成后恢复原节点。"""
+    from thor.domain.execution_wait_models import ExecutionWait
+
+    env = wf_env
+    sub = await make_workflow(env.factory, "durable-child", nodes=[
+        {"id": "done", "type": "condition", "expression": "1 == 1"},
+    ], edges=[])
+    parent_wf = await make_workflow(env.factory, "durable-parent", nodes=[
+        {"id": "w1", "name": "等待子流程", "type": "workflow",
+         "workflow_id": sub.id, "wait": True, "timeout_sec": 300},
+    ], edges=[])
+    async with env.factory() as db:
+        parent = await WorkflowEngine.start(
+            db, tenant_id=TENANT, workflow=parent_wf, payload={})
+
+    outcome = await WorkflowEngine(TENANT, parent.id).execute()
+    assert outcome == "waiting"
+    async with env.factory() as db:
+        parent_row = await db.get(WorkflowRun, parent.id)
+        child_rows = list((await db.scalars(select(WorkflowRun).where(
+            WorkflowRun.parent_run_id == parent.id))).all())
+        node = await db.scalar(select(WorkflowNodeRun).where(
+            WorkflowNodeRun.run_id == parent.id,
+            WorkflowNodeRun.node_id == "w1"))
+        wait = await db.scalar(select(ExecutionWait).where(
+            ExecutionWait.parent_execution_id == parent.id,
+            ExecutionWait.parent_node_id == "w1"))
+    assert parent_row.status == "waiting_children"
+    assert parent_row.dispatch_generation == 1
+    assert node.status == "waiting"
+    assert len(child_rows) == 1
+    child = child_rows[0]
+    assert wait.status == "pending"
+    assert wait.child_execution_id == child.id
+
+    # Even an explicit same-generation retry while the child is pending must
+    # reuse the wait/child rather than create a second execution.
+    assert await WorkflowEngine(TENANT, parent.id).execute(
+        resume=True, dispatch_generation=1) == "waiting"
+    async with env.factory() as db:
+        children = list((await db.scalars(select(WorkflowRun).where(
+            WorkflowRun.parent_run_id == parent.id))).all())
+        parent_row = await db.get(WorkflowRun, parent.id)
+    assert len(children) == 1
+    assert parent_row.dispatch_generation == 2
+
+    assert await WorkflowEngine(TENANT, child.id).execute() == "completed"
+    async with env.factory() as db:
+        wait = await db.scalar(select(ExecutionWait).where(
+            ExecutionWait.parent_execution_id == parent.id))
+        parent_row = await db.get(WorkflowRun, parent.id)
+    assert wait.status == "ready"
+    assert wait.resume_generation == 2
+    assert parent_row.status == "waiting_children"
+
+    assert await WorkflowEngine(TENANT, parent.id).execute(
+        resume=True, dispatch_generation=2) == "completed"
+    async with env.factory() as db:
+        parent_row = await db.get(WorkflowRun, parent.id)
+        node = await db.scalar(select(WorkflowNodeRun).where(
+            WorkflowNodeRun.run_id == parent.id,
+            WorkflowNodeRun.node_id == "w1"))
+        wait = await db.scalar(select(ExecutionWait).where(
+            ExecutionWait.parent_execution_id == parent.id))
+    assert parent_row.status == "completed"
+    assert node.status == "completed"
+    assert node.output == {
+        "run_id": child.id, "status": "completed",
+        "outputs": {"done": {"result": True}}, "count": 1,
+    }
+    assert wait.status == "consumed"
+    assert wait.consumed_at is not None
+
+
+async def test_engine_rejects_stale_workflow_resume_generation(wf_env):
+    env = wf_env
+    workflow = await make_workflow(
+        env.factory, "stale-resume", nodes=[], edges=[])
+    async with env.factory() as db:
+        run = await WorkflowEngine.start(
+            db, tenant_id=TENANT, workflow=workflow, payload={})
+        stored = await db.get(WorkflowRun, run.id)
+        stored.status = "waiting_children"
+        stored.dispatch_generation = 3
+        await db.commit()
+
+    assert await WorkflowEngine(TENANT, run.id).execute(
+        resume=True, dispatch_generation=2) == "stale"
+    async with env.factory() as db:
+        stored = await db.get(WorkflowRun, run.id)
+    assert stored.status == "waiting_children"
+    assert stored.dispatch_generation == 3
+
+
+async def test_engine_rejects_duplicate_generation_after_parent_terminal(
+        wf_env):
+    env = wf_env
+    workflow = await make_workflow(
+        env.factory, "terminal-resume", nodes=[
+            {"id": "done", "type": "condition", "expression": "1 == 1"},
+        ], edges=[])
+    async with env.factory() as db:
+        run = await WorkflowEngine.start(
+            db, tenant_id=TENANT, workflow=workflow, payload={})
+        stored = await db.get(WorkflowRun, run.id)
+        stored.status = "completed"
+        stored.dispatch_generation = 2
+        await db.commit()
+
+    assert await WorkflowEngine(TENANT, run.id).execute(
+        resume=True, dispatch_generation=2) == "stale"
+    async with env.factory() as db:
+        stored = await db.get(WorkflowRun, run.id)
+    assert stored.status == "completed"
+    assert stored.dispatch_generation == 2
+
+
+async def test_engine_requires_explicit_manual_generation_zero_resume(wf_env):
+    env = wf_env
+    workflow = await make_workflow(
+        env.factory, "manual-resume-fence", nodes=[
+            {"id": "done", "type": "condition", "expression": "1 == 1"},
+        ], edges=[])
+    async with env.factory() as db:
+        run = await WorkflowEngine.start(
+            db, tenant_id=TENANT, workflow=workflow, payload={})
+
+    assert await WorkflowEngine(TENANT, run.id).execute(
+        resume=True, dispatch_generation=0) == "stale"
+    async with env.factory() as db:
+        stored = await db.get(WorkflowRun, run.id)
+        assert stored.status == "queued"
+
+    assert await WorkflowEngine(TENANT, run.id).execute(
+        resume=True, manual_resume=True,
+        dispatch_generation=0) == "completed"
+
+
+async def test_engine_rejects_manual_resume_after_terminal(wf_env):
+    env = wf_env
+    workflow = await make_workflow(
+        env.factory, "manual-terminal-fence", nodes=[
+            {"id": "done", "type": "condition", "expression": "1 == 1"},
+        ], edges=[])
+    async with env.factory() as db:
+        run = await WorkflowEngine.start(
+            db, tenant_id=TENANT, workflow=workflow, payload={})
+        stored = await db.get(WorkflowRun, run.id)
+        stored.status = "completed"
+        await db.commit()
+
+    assert await WorkflowEngine(TENANT, run.id).execute(
+        resume=True, manual_resume=True,
+        dispatch_generation=0) == "stale"
+    async with env.factory() as db:
+        stored = await db.get(WorkflowRun, run.id)
+    assert stored.status == "completed"
+
+
+async def test_engine_durable_subflow_failure_resumes_original_failure_path(
+        wf_env):
+    from thor.domain.execution_wait_models import ExecutionWait
+
+    async def _durable_boom(*_args, **_kwargs):
+        raise RuntimeError("durable child failure")
+
+    env = wf_env
+    _register_tool("wf_durable_boom", _durable_boom)
+    try:
+        child_wf = await make_workflow(env.factory, "durable-failing-child", [
+            {"id": "boom", "type": "tool",
+             "tool_name": "wf_durable_boom"},
+        ], [])
+        parent_wf = await make_workflow(env.factory, "durable-failing-parent", [
+            {"id": "w1", "type": "workflow",
+             "workflow_id": child_wf.id, "wait": True},
+        ], [])
+        async with env.factory() as db:
+            parent = await WorkflowEngine.start(
+                db, tenant_id=TENANT, workflow=parent_wf)
+        assert await WorkflowEngine(TENANT, parent.id).execute() == "waiting"
+        async with env.factory() as db:
+            child = await db.scalar(select(WorkflowRun).where(
+                WorkflowRun.parent_run_id == parent.id))
+        assert await WorkflowEngine(TENANT, child.id).execute() == "failed"
+        assert await WorkflowEngine(TENANT, parent.id).execute(
+            resume=True, dispatch_generation=1) == "failed"
+        async with env.factory() as db:
+            children = list((await db.scalars(select(WorkflowRun).where(
+                WorkflowRun.parent_run_id == parent.id))).all())
+            node = await db.scalar(select(WorkflowNodeRun).where(
+                WorkflowNodeRun.run_id == parent.id,
+                WorkflowNodeRun.node_id == "w1"))
+            wait = await db.scalar(select(ExecutionWait).where(
+                ExecutionWait.parent_execution_id == parent.id))
+        assert len(children) == 1
+        assert node.status == "failed"
+        assert "durable child failure" in node.error
+        assert wait.status == "consumed"
+        assert wait.result_status == "failed"
+    finally:
+        _unregister_tool("wf_durable_boom")
+
+
+async def test_waiting_node_survives_recoverable_parallel_sibling_failure(
+        wf_env):
+    from thor.domain.execution_wait_models import ExecutionWait
+
+    async def _recoverable_boom(*_args, **_kwargs):
+        raise RuntimeError("recoverable sibling failure")
+
+    env = wf_env
+    _register_tool("wf_recoverable_boom", _recoverable_boom)
+    try:
+        child_wf = await make_workflow(
+            env.factory, "parallel-wait-child", [
+                {"id": "done", "type": "condition",
+                 "expression": "1 == 1"},
+            ], [])
+        parent_wf = await make_workflow(
+            env.factory, "parallel-wait-parent", [
+                {"id": "wait", "type": "workflow",
+                 "workflow_id": child_wf.id, "wait": True},
+                {"id": "boom", "type": "tool",
+                 "tool_name": "wf_recoverable_boom"},
+                {"id": "recover", "type": "condition",
+                 "expression": "1 == 1"},
+            ], [{"from": "boom", "to": "recover", "on_error": True}])
+        async with env.factory() as db:
+            parent = await WorkflowEngine.start(
+                db, tenant_id=TENANT, workflow=parent_wf)
+
+        assert await WorkflowEngine(TENANT, parent.id).execute() == "waiting"
+        async with env.factory() as db:
+            parent_row = await db.get(WorkflowRun, parent.id)
+            wait_node = await db.scalar(select(WorkflowNodeRun).where(
+                WorkflowNodeRun.run_id == parent.id,
+                WorkflowNodeRun.node_id == "wait"))
+            child = await db.scalar(select(WorkflowRun).where(
+                WorkflowRun.parent_run_id == parent.id))
+        assert parent_row.context["wait"]["status"] == "waiting"
+        assert wait_node.status == "waiting"
+
+        assert await WorkflowEngine(TENANT, child.id).execute() == "completed"
+        assert await WorkflowEngine(TENANT, parent.id).execute(
+            resume=True,
+            dispatch_generation=parent_row.dispatch_generation,
+        ) == "completed"
+        async with env.factory() as db:
+            wait = await db.scalar(select(ExecutionWait).where(
+                ExecutionWait.parent_execution_id == parent.id))
+        assert wait.status == "consumed"
+    finally:
+        _unregister_tool("wf_recoverable_boom")
 
 
 async def test_engine_workflow_node_async_trigger(wf_env):

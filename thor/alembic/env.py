@@ -53,6 +53,7 @@ from thor.domain import deletion_ledger_models  # noqa: F401,E402
 from thor.domain import dataset_deletion_governance_models  # noqa: F401,E402
 from thor.domain import dataset_publication_request_models  # noqa: F401,E402
 from thor.domain import billing_webhook_models  # noqa: F401,E402
+from thor.domain import execution_wait_models  # noqa: F401,E402
 
 config = context.config
 

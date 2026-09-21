@@ -228,8 +228,10 @@ class ExecutionDispatchOutbox(Base):
         CheckConstraint(
             "status IN ('pending', 'dispatching', 'dispatched', 'dead')",
             name="ck_execution_dispatch_outbox_status"),
-        UniqueConstraint("tenant_id", "execution_kind", "execution_id",
-                         name="uq_execution_dispatch_outbox_execution"),
+        UniqueConstraint(
+            "tenant_id", "execution_kind", "execution_id",
+            "dispatch_generation",
+            name="uq_execution_dispatch_outbox_generation"),
         Index("ix_execution_dispatch_outbox_due",
               "status", "available_at", "created_at"),
         Index("ix_execution_dispatch_outbox_tenant", "tenant_id", "created_at"),
@@ -240,6 +242,8 @@ class ExecutionDispatchOutbox(Base):
     invocation_id: Mapped[str] = mapped_column(String(36))
     execution_kind: Mapped[str] = mapped_column(String(32))
     execution_id: Mapped[str] = mapped_column(String(36))
+    dispatch_generation: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
     application_id: Mapped[str] = mapped_column(String(128), default="")
     resume: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(16), default="pending")
@@ -639,6 +643,10 @@ class WorkflowRun(Base):
     workflow_id: Mapped[str] = mapped_column(String(36), index=True)
     status: Mapped[str] = mapped_column(String(20), default="queued",
                                         index=True)
+    # Initial delivery is generation 0; each durable child-wait suspension
+    # advances this value before a resume intent can be published.
+    dispatch_generation: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0")
     trigger: Mapped[str] = mapped_column(String(16), default="manual")
     trigger_payload: Mapped[dict] = mapped_column(JSON, default=dict)
     context: Mapped[dict] = mapped_column(JSON, default=dict)

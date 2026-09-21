@@ -18,7 +18,9 @@ async def handle(entry_id, task, sem):
     async with sem:
         lock = DistributedLock(f"run:{task['run_id']}", ttl=settings.RUN_LOCK_TTL)
         if not await lock.acquire():
-            await RunQueue.ack(entry_id)
+            # Keep the delivery in Redis PEL.  It may be the only durable
+            # queue copy if the current lock owner dies before completing;
+            # the periodic stale claimer retries it after lock release.
             return
         keepalive = asyncio.create_task(_keepalive(lock))
         handled = False
@@ -27,7 +29,10 @@ async def handle(entry_id, task, sem):
                 from thor.execution.workflow import WorkflowEngine
                 outcome = await WorkflowEngine(
                     task["tenant_id"], task["run_id"]).execute(
-                        resume=bool(task.get("resume")))
+                        resume=bool(task.get("resume")),
+                        manual_resume=bool(task.get("manual_resume")),
+                        dispatch_generation=int(
+                            task.get("dispatch_generation") or 0))
             else:
                 context_strategy = None
                 if settings.SEMANTICA_CONTEXT_ENABLED:
@@ -44,6 +49,7 @@ async def handle(entry_id, task, sem):
             handled = outcome in {
                 RunOutcome.COMPLETED, RunOutcome.FAILED,
                 RunOutcome.PAUSED, RunOutcome.CANCELLED,
+                RunOutcome.WAITING, RunOutcome.STALE,
             }
             if outcome == RunOutcome.PAUSED:
                 log.info("run %s paused (normal exit)", task["run_id"])
@@ -56,15 +62,31 @@ async def handle(entry_id, task, sem):
             except asyncio.CancelledError:
                 pass
             await lock.release()
+            if handled and task.get("kind") == "workflow":
+                try:
+                    from thor.execution.dispatch_outbox import (
+                        ExecutionDispatchOutboxRelay)
+                    await ExecutionDispatchOutboxRelay.dispatch_due(limit=32)
+                except Exception:
+                    log.warning(
+                        "workflow wake relay unavailable after lock release")
             if handled:
-                await RunQueue.ack(entry_id)
-                await RunQueue.mark_consumed(task["run_id"])
+                await RunQueue.complete(
+                    entry_id, task["run_id"],
+                    int(task.get("dispatch_generation") or 0))
 
 
 async def _keepalive(lock):
     while True:
         await asyncio.sleep(60)
         await lock.extend()
+
+
+async def _reclaim_loop(consumer, sem):
+    while True:
+        await asyncio.sleep(60)
+        for entry_id, task in await RunQueue.claim_stale(consumer):
+            asyncio.create_task(handle(entry_id, task, sem))
 
 
 async def main():
@@ -75,8 +97,10 @@ async def main():
     log.info("worker %s started", consumer)
     for entry_id, task in await RunQueue.claim_stale(consumer):
         asyncio.create_task(handle(entry_id, task, sem))
+    reclaimer = asyncio.create_task(_reclaim_loop(consumer, sem))
     async for entry_id, task in RunQueue.consume(consumer):
         asyncio.create_task(handle(entry_id, task, sem))
+    await reclaimer
 
 
 if __name__ == "__main__":

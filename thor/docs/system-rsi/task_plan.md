@@ -72,7 +72,16 @@
 
 - [x] 冻结实现级设计：ExecutionWait 为等待/结果事实，WorkflowRun 保持状态权威，不建立第二套执行状态机。
 - [x] 冻结恢复代数：首次派发为 0，每次持久挂起递增；outbox 和 Redis marker 均按代数去重。
-- [ ] 以 0213 增加 wait 表、WorkflowRun/outbox 代数字段及迁移发布门禁。
-- [ ] 以红测驱动 generation-aware queue/outbox/Worker。
-- [ ] 以红测驱动 W2W 挂起、子结果结算、父恢复和重复/迟到保护。
-- [ ] 增加漏唤醒/超时恢复扫描，执行定向回归并记录证据。
+- [x] 以 0213 增加 wait 表、WorkflowRun/outbox 代数字段及迁移发布门禁。
+- [x] 以红测驱动 generation-aware queue/outbox/Worker。
+- [x] 以红测驱动 W2W 挂起、子结果结算、父恢复和重复/迟到保护。
+- [x] 增加漏唤醒/超时恢复扫描，执行定向回归并记录证据。
+- [x] 移除 Redis Stream 盲裁剪，以原子完成协议清理 handled delivery，并从数据库事实补偿丢失投递。
+- [x] 以显式 `manual_resume` 隔离管理员 generation-0 恢复与系统正代数恢复。
+
+## 2026-09-21：M2 Agent→Agent 独立委派（设计中）
+
+- [x] 核对 `ask_agent_*`、`transfer_to_*`、Run checkpoint、Invocation、wait 与 outbox 的当前边界。
+- [ ] 确认本切片只持久化 delegation，handoff 保持同一 Run 的产品语义。
+- [ ] 冻结 Agent child Run 的输入/输出、父 checkpoint、状态/代数和投递恢复契约。
+- [ ] 编写并审阅实现级设计与 TDD 计划后再修改运行时代码。

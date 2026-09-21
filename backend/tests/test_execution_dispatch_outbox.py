@@ -27,14 +27,18 @@ async def dispatch_env(db_engine, monkeypatch):
     return factory
 
 
-async def _seed_pending(factory, *, suffix: str = "1"):
+async def _seed_pending(factory, *, suffix: str = "1",
+                        dispatch_generation: int = 0,
+                        resume: bool = False):
     from thor.execution.dispatch_outbox import ExecutionDispatchOutboxService
 
     async with factory() as db:
         run = models.WorkflowRun(
             id=f"workflow-run-{suffix}", tenant_id="tenant-1",
-            workflow_id="workflow-1", status="queued",
-            invocation_id=f"invocation-{suffix}")
+            workflow_id="workflow-1",
+            status="waiting_children" if resume else "queued",
+            invocation_id=f"invocation-{suffix}",
+            dispatch_generation=dispatch_generation)
         invocation = models.ExecutionInvocation(
             id=f"invocation-{suffix}", tenant_id="tenant-1",
             root_invocation_id=f"invocation-{suffix}",
@@ -45,7 +49,8 @@ async def _seed_pending(factory, *, suffix: str = "1"):
         db.add_all([run, invocation])
         await db.flush()
         row = await ExecutionDispatchOutboxService.enqueue_workflow(
-            db, run=run, invocation=invocation)
+            db, run=run, invocation=invocation, resume=resume,
+            dispatch_generation=dispatch_generation)
         await db.commit()
         return row.id, run.id
 
@@ -57,9 +62,11 @@ def test_execution_dispatch_outbox_model_is_platform_owned() -> None:
     assert db_bindings.TABLE_DB[model.__tablename__] == db_bindings.PLATFORM
 
     table = model.__table__
-    assert {"tenant_id", "execution_kind", "execution_id"} <= set(table.c.keys())
+    assert {
+        "tenant_id", "execution_kind", "execution_id", "dispatch_generation"
+    } <= set(table.c.keys())
     assert any(
-        constraint.name == "uq_execution_dispatch_outbox_execution"
+        constraint.name == "uq_execution_dispatch_outbox_generation"
         for constraint in table.constraints
     )
     assert {index.name for index in table.indexes} == {
@@ -101,6 +108,29 @@ async def test_dispatch_outbox_scheduler_job_contains_tick_failure(
 
 
 @pytest.mark.asyncio
+async def test_dispatch_tick_contains_wait_recovery_failure_and_still_relays(
+        monkeypatch) -> None:
+    from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
+    from thor.execution.waits import ExecutionWaitRecovery
+    from thor.scheduling.dispatch_outbox_job import dispatch_execution_outbox
+
+    calls = []
+
+    async def _broken_waits(**kwargs):
+        raise RuntimeError("wait database unavailable")
+
+    async def _relay(**kwargs):
+        calls.append(kwargs)
+        return 0
+
+    monkeypatch.setattr(ExecutionWaitRecovery, "recover_due", _broken_waits)
+    monkeypatch.setattr(ExecutionDispatchOutboxRelay, "dispatch_due", _relay)
+
+    assert await dispatch_execution_outbox() is None
+    assert calls == [{"limit": 32}]
+
+
+@pytest.mark.asyncio
 async def test_enqueue_workflow_is_atomic_and_idempotent(db_session) -> None:
     from thor.execution.dispatch_outbox import ExecutionDispatchOutboxService
 
@@ -131,6 +161,49 @@ async def test_enqueue_workflow_is_atomic_and_idempotent(db_session) -> None:
     assert first.execution_id == run.id
     assert first.invocation_id == invocation.id
     assert first.application_id == "application-1"
+    assert first.dispatch_generation == 0
+
+
+@pytest.mark.asyncio
+async def test_enqueue_workflow_distinguishes_resume_generations(
+        db_session) -> None:
+    from thor.execution.dispatch_outbox import ExecutionDispatchOutboxService
+
+    run = models.WorkflowRun(
+        id="workflow-run-generation", tenant_id="tenant-1",
+        workflow_id="workflow-1", status="waiting_children",
+        invocation_id="invocation-generation", dispatch_generation=2)
+    invocation = models.ExecutionInvocation(
+        id="invocation-generation", tenant_id="tenant-1",
+        root_invocation_id="invocation-generation",
+        execution_kind="workflow_run", execution_id=run.id,
+        application_id="application-1", environment="test",
+        task_revision=3, target_kind="workflow", target_id="workflow-1",
+        target_version="v1", definition_digest="sha256:test")
+    db_session.add_all([run, invocation])
+    await db_session.flush()
+
+    initial = await ExecutionDispatchOutboxService.enqueue_workflow(
+        db_session, run=run, invocation=invocation)
+    run.dispatch_generation = 1
+    resume_one = await ExecutionDispatchOutboxService.enqueue_workflow(
+        db_session, run=run, invocation=invocation, resume=True,
+        dispatch_generation=1)
+    run.dispatch_generation = 2
+    resume_two = await ExecutionDispatchOutboxService.enqueue_workflow(
+        db_session, run=run, invocation=invocation, resume=True,
+        dispatch_generation=2)
+    duplicate = await ExecutionDispatchOutboxService.enqueue_workflow(
+        db_session, run=run, invocation=invocation, resume=True,
+        dispatch_generation=2)
+
+    assert [initial.dispatch_generation, resume_one.dispatch_generation,
+            resume_two.dispatch_generation] == [0, 1, 2]
+    assert duplicate.id == resume_two.id
+    assert len(list((await db_session.scalars(
+        select(models.ExecutionDispatchOutbox).where(
+            models.ExecutionDispatchOutbox.execution_id == run.id)
+    )).all())) == 3
 
 
 @pytest.mark.asyncio
@@ -150,13 +223,39 @@ async def test_relay_treats_existing_queue_marker_as_dispatched(
 
     assert await ExecutionDispatchOutboxRelay.dispatch_due(limit=1) == 1
     assert sent == [("tenant-1", run_id, {
-        "resume": False, "kind": "workflow", "application_id": "application-1"
+        "resume": False, "kind": "workflow",
+        "application_id": "application-1", "dispatch_generation": 0,
+        "defer_if_locked": False,
     })]
     async with dispatch_env() as db:
         row = await db.get(models.ExecutionDispatchOutbox, row_id)
         assert row.status == "dispatched"
         assert row.attempts == 1
         assert row.dispatched_at is not None
+        assert row.lock_token == ""
+
+
+@pytest.mark.asyncio
+async def test_relay_defers_parent_resume_while_execution_lock_is_held(
+        dispatch_env, redis, monkeypatch) -> None:
+    from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
+    from thor.scheduling import queue as queue_mod
+
+    row_id, run_id = await _seed_pending(
+        dispatch_env, suffix="locked-resume", dispatch_generation=1,
+        resume=True)
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+    await redis.set(f"lock:run:{run_id}", "active-owner", ex=30)
+
+    assert await ExecutionDispatchOutboxRelay.dispatch_due(limit=1) == 0
+    assert await redis.xlen(queue_mod.STREAM) == 0
+    assert not await redis.exists(
+        queue_mod.RunQueue.dispatch_key(run_id, 1))
+    async with dispatch_env() as db:
+        row = await db.get(models.ExecutionDispatchOutbox, row_id)
+        assert row.status == "pending"
+        assert row.attempts == 0
+        assert row.locked_at is None
         assert row.lock_token == ""
 
 
@@ -272,3 +371,144 @@ async def test_relay_stops_retrying_after_bounded_attempts(
         assert row.lock_token == ""
         assert row.last_error.startswith("queue_unavailable:")
         assert "private infrastructure" not in row.last_error
+
+
+@pytest.mark.asyncio
+async def test_rearm_missing_resume_delivery_and_dispatch_again(
+        dispatch_env, redis, monkeypatch) -> None:
+    from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
+    from thor.scheduling import queue as queue_mod
+
+    row_id, run_id = await _seed_pending(
+        dispatch_env, suffix="lost-resume", dispatch_generation=1,
+        resume=True)
+    async with dispatch_env() as db:
+        row = await db.get(models.ExecutionDispatchOutbox, row_id)
+        row.status = "dispatched"
+        row.dispatched_at = datetime.utcnow()
+        await db.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+
+    assert await ExecutionDispatchOutboxRelay.rearm_missing_workflow_deliveries(
+        limit=1) == 1
+    async with dispatch_env() as db:
+        row = await db.get(models.ExecutionDispatchOutbox, row_id)
+        assert row.status == "pending"
+        assert row.dispatched_at is None
+        assert row.locked_at is None
+        assert row.lock_token == ""
+        assert row.last_error == ""
+
+    assert await ExecutionDispatchOutboxRelay.dispatch_due(limit=1) == 1
+    assert await redis.exists(queue_mod.RunQueue.dispatch_key(run_id, 1))
+    async with dispatch_env() as db:
+        row = await db.get(models.ExecutionDispatchOutbox, row_id)
+        assert row.status == "dispatched"
+
+
+@pytest.mark.asyncio
+async def test_rearm_ignores_terminal_and_superseded_workflow_deliveries(
+        dispatch_env, redis, monkeypatch) -> None:
+    from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
+    from thor.scheduling import queue as queue_mod
+
+    terminal_row_id, terminal_run_id = await _seed_pending(
+        dispatch_env, suffix="terminal")
+    superseded_row_id, superseded_run_id = await _seed_pending(
+        dispatch_env, suffix="superseded", dispatch_generation=1,
+        resume=True)
+    async with dispatch_env() as db:
+        terminal_row = await db.get(
+            models.ExecutionDispatchOutbox, terminal_row_id)
+        terminal_run = await db.get(models.WorkflowRun, terminal_run_id)
+        terminal_row.status = "dispatched"
+        terminal_row.dispatched_at = datetime.utcnow()
+        terminal_run.status = "completed"
+
+        superseded_row = await db.get(
+            models.ExecutionDispatchOutbox, superseded_row_id)
+        superseded_run = await db.get(models.WorkflowRun, superseded_run_id)
+        superseded_row.status = "dispatched"
+        superseded_row.dispatched_at = datetime.utcnow()
+        superseded_run.dispatch_generation = 2
+        await db.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+
+    assert await ExecutionDispatchOutboxRelay.rearm_missing_workflow_deliveries(
+        limit=10) == 0
+    async with dispatch_env() as db:
+        terminal_row = await db.get(
+            models.ExecutionDispatchOutbox, terminal_row_id)
+        superseded_row = await db.get(
+            models.ExecutionDispatchOutbox, superseded_row_id)
+        assert terminal_row.status == "dispatched"
+        assert superseded_row.status == "dispatched"
+
+
+@pytest.mark.asyncio
+async def test_rearm_limit_is_applied_after_live_workflow_filter(
+        dispatch_env, redis, monkeypatch) -> None:
+    from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
+    from thor.scheduling import queue as queue_mod
+
+    terminal_row_id, terminal_run_id = await _seed_pending(
+        dispatch_env, suffix="old-terminal")
+    live_row_id, _ = await _seed_pending(
+        dispatch_env, suffix="new-live")
+    async with dispatch_env() as db:
+        terminal_row = await db.get(
+            models.ExecutionDispatchOutbox, terminal_row_id)
+        terminal_run = await db.get(models.WorkflowRun, terminal_run_id)
+        terminal_row.status = "dispatched"
+        terminal_run.status = "completed"
+        live_row = await db.get(models.ExecutionDispatchOutbox, live_row_id)
+        live_row.status = "dispatched"
+        await db.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+
+    assert await ExecutionDispatchOutboxRelay.rearm_missing_workflow_deliveries(
+        limit=1) == 1
+    async with dispatch_env() as db:
+        terminal_row = await db.get(
+            models.ExecutionDispatchOutbox, terminal_row_id)
+        live_row = await db.get(models.ExecutionDispatchOutbox, live_row_id)
+        assert terminal_row.status == "dispatched"
+        assert live_row.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_tick_contains_missing_delivery_scan_failure(
+        monkeypatch) -> None:
+    from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
+    from thor.execution.waits import ExecutionWaitRecovery
+    from thor.scheduling.dispatch_outbox_job import dispatch_execution_outbox
+
+    calls = []
+
+    async def _waits(**kwargs):
+        calls.append(("waits", kwargs))
+        return 0
+
+    async def _broken_rearm(**kwargs):
+        calls.append(("rearm", kwargs))
+        raise RuntimeError("redis unavailable")
+
+    async def _relay(**kwargs):
+        calls.append(("relay", kwargs))
+        return 0
+
+    monkeypatch.setattr(ExecutionWaitRecovery, "recover_due", _waits)
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay,
+        "rearm_missing_workflow_deliveries", _broken_rearm)
+    monkeypatch.setattr(ExecutionDispatchOutboxRelay, "dispatch_due", _relay)
+
+    assert await dispatch_execution_outbox() is None
+    assert calls == [
+        ("waits", {"limit": 32}),
+        ("rearm", {"limit": 32}),
+        ("relay", {"limit": 32}),
+    ]

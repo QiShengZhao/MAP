@@ -36,7 +36,7 @@
 - Modify `thor/execution/runner.py`
 - Modify `thor/README.md`
 
-1. Write failing tests proving generations use distinct Redis markers, worker consumption deletes only its generation, outbox uniqueness includes generation, and stale/waiting outcomes are acknowledged.
+1. Write failing tests proving generations use distinct Redis markers, worker completion atomically removes only its own delivery and marker, outbox uniqueness includes generation, and stale/waiting outcomes are acknowledged.
 2. Add `dispatch_generation` to queue payload/marker/outbox claims and service lookup.
 3. Add `WAITING` and `STALE` handled outcomes and pass queue generation into WorkflowEngine.
 4. Rerun queue/outbox/worker regression tests.
@@ -87,4 +87,3 @@
 3. Correct the stale roadmap statement that W2W lacks an outbox.
 4. Run focused tests, compileall, migration scanner, `git diff --check`, and PostgreSQL T17 only if the isolated local database is reachable.
 5. Record verified evidence and remaining M2 gaps without claiming complete M2 or production rollout.
-

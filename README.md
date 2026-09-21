@@ -24,6 +24,10 @@ docker-compose.shop.yml
 
 具体运行说明分别见 [Thor README](thor/README.md) 与 [Commerce README](MAPstore/README.md)。
 
+## 当前开发状态
+
+Thor 已完成 M0 调用身份账本，以及 M2 的 Workflow→Workflow 持久派发与等待/结果恢复切片：同步子流程会持久化 `ExecutionWait`，父流程以恢复代数挂起并由子终态或补偿扫描唤醒；队列完成和 Redis 丢失投递补偿已有定向回归。该状态不代表完整 M2 或生产上线，Agent→Agent、Workflow→Agent、Agent→Workflow、根预算、跨类型取消/等待环和稳定公共输出契约仍待开发。详细边界与验证证据见 [Thor README](thor/README.md) 和 [System RSI 路线](thor/docs/system-rsi/delivery-roadmap.md)。
+
 ## 快速启动
 
 ```bash

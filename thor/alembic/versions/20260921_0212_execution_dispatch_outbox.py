@@ -16,6 +16,7 @@ depends_on = None
 TABLE = "execution_dispatch_outbox"
 MARKER = "execution_dispatch_outbox_0212_objects"
 UNIQUE = "uq_execution_dispatch_outbox_execution"
+SUCCESSOR_UNIQUE = "uq_execution_dispatch_outbox_generation"
 INDEXES = {
     "ix_execution_dispatch_outbox_due": (
         "status", "available_at", "created_at"),
@@ -40,12 +41,40 @@ def _columns(bind, table: str) -> set[str]:
 def _schema_contract_violations(bind) -> list[str]:
     inspector = sa.inspect(bind)
     violations = []
+    columns = _columns(bind, TABLE)
     unique_columns = {
         tuple(constraint.get("column_names") or [])
         for constraint in inspector.get_unique_constraints(TABLE)
     }
-    if ("tenant_id", "execution_kind", "execution_id") not in unique_columns:
+    identity = ("tenant_id", "execution_kind", "execution_id")
+    successor_identity = identity + ("dispatch_generation",)
+    if "dispatch_generation" in columns:
+        unique_contract_valid = (
+            successor_identity in unique_columns
+            and identity not in unique_columns
+        )
+    else:
+        unique_contract_valid = (
+            identity in unique_columns
+            and successor_identity not in unique_columns
+        )
+    if not unique_contract_valid:
         violations.append("unique execution identity")
+    if "dispatch_generation" in columns:
+        generation = next(
+            (item for item in inspector.get_columns(TABLE)
+             if item["name"] == "dispatch_generation"),
+            None,
+        )
+        default = str((generation or {}).get("default") or "").strip().lower()
+        if (not generation
+                or not isinstance(generation["type"], sa.Integer)
+                or bool(generation.get("nullable"))
+                or default not in {
+                    "0", "'0'", '"0"', "(0)", "0::integer",
+                    "'0'::integer",
+                }):
+            violations.append("dispatch generation")
     indexes = {
         index["name"]: tuple(index.get("column_names") or [])
         for index in inspector.get_indexes(TABLE)
