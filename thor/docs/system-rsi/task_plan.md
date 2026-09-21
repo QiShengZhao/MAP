@@ -82,6 +82,8 @@
 ## 2026-09-21：M2 Agent→Agent 独立委派（设计中）
 
 - [x] 核对 `ask_agent_*`、`transfer_to_*`、Run checkpoint、Invocation、wait 与 outbox 的当前边界。
-- [ ] 确认本切片只持久化 delegation，handoff 保持同一 Run 的产品语义。
-- [ ] 冻结 Agent child Run 的输入/输出、父 checkpoint、状态/代数和投递恢复契约。
-- [ ] 编写并审阅实现级设计与 TDD 计划后再修改运行时代码。
+- [x] 确认本切片只持久化 delegation，handoff 保持同一 Run 的产品语义；用户于 2026-09-22 选择方案 A。
+- [x] 冻结 Agent child Run 的输入/输出、父 checkpoint、状态/代数和投递恢复契约。
+- [x] 编写实现级设计并完成占位符、矛盾、范围和歧义自审。
+- [ ] 用户审阅书面规格 `plans/2026-09-22-m2-a2a-durable-delegation-design.md`。
+- [ ] 规格确认后编写 TDD 实施计划，再修改运行时代码。

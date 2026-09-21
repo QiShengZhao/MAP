@@ -110,6 +110,11 @@
 
 ## 2026-09-21：M2 Agent→Agent 设计探索（进行中）
 
+- 2026-09-22 用户确认方案 A：只把 agent-as-tool delegation 升级为独立 child Run，handoff 保持同一 Run。已形成书面规格 `plans/2026-09-22-m2-a2a-durable-delegation-design.md`；规格待用户审阅，本轮没有运行时代码或测试通过声明。
 - 已按路线开始核对下一条 A2A 调用边；本轮只读检查确认 `ask_agent_*` 仍是父 Runner 内联循环，而 `transfer_to_*` 是同一 Run 内主导权切换，两者语义不能混合。
 - 初步建议把 agent-as-tool delegation 升级为独立 Agent Run + child Invocation + durable wait/result/resume；handoff 保持同一 Run。父 checkpoint 必须保存原 tool_call，子 Run 使用隔离的委派输入/输出模式，不向主会话提前写普通 assistant 消息。
 - 仍需冻结 A2A 切片是否仅覆盖 delegation，随后形成实现级设计和 TDD 计划；本节没有实现代码、迁移或通过声明。
+- W2W 切片已以 `946dd8d`、`6f9c404` 和格式修正 `25bbca3` 推送到 `origin/main`；合并后 163 项相关回归、compileall、单 head 0213/205 迁移检查通过。A2A 设计从该主干创建隔离分支 `codex/thor-m2-a2a-design`。
+- 补充恢复约束：一次模型响应的串行 tool-call 批次可能在委派前后仍有普通调用，父 checkpoint 必须保存整批调用和游标；恢复只回填原调用结果并继续，不能重新推理一次。A2A 正代数恢复还必须与现有 generation-0 暂停恢复兼容。
+- 当前仅补充设计依据，没有修改 Runner、Run schema、迁移或测试；等待确认“只持久化 delegation、handoff 保持同一 Run”后再形成正式设计文档。
+- 书面规格自审通过：1–17 节连续，5 份变更 Markdown 的本地链接与代码围栏有效，无 TBD/TODO/FIXME/“待定”占位符；批准边界、多工具断点、代数栅栏、HTTP/WS 根 Invocation、超时非伪终态和不修改 Commerce 等必备不变量均存在。`git diff --check` 与新增文件独立 whitespace 检查无诊断。本轮为文档设计，未运行后端测试，不能据此宣称 A2A 已实现。

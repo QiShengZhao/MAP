@@ -12,6 +12,7 @@ Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数�
 - [前端标准化 V1 规格](docs/system-rsi/frontend-standardization-v1.md)：统一 Thor 工作上下文，不按用户等级分层；细化主对话页、记忆页、跨视图关联及分阶段接线，详细设计待审阅。
 - [分阶段开发与验收路线](docs/system-rsi/delivery-roadmap.md)：M0–M7 依赖、前后端交付、故障恢复及验收矩阵。
 - [W2W 持久等待实现设计](docs/system-rsi/plans/2026-09-21-m2-w2w-durable-wait-design.md)：ExecutionWait、恢复代数、挂起/唤醒与故障语义。
+- [A2A 持久委派设计](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation-design.md)：已确认 `ask_agent_*` 独立 child Run、handoff 保持同一 Run；书面规格待审阅，尚未实现。
 
 上述文档仍以设计和后续验收为主。当前已落地 M0 调用身份基础，以及 M2 的 W2W 谱系、durable dispatch intent 和持久等待/结果恢复切片：新建本地 Agent Run 和 WorkflowRun 会写入不可变 Invocation 根记录；同步子 Workflow 节点以 ExecutionWait 保存等待与结果，父流程进入 `waiting_children` 后释放 Worker，子终态或恢复扫描按代数唤醒原节点。其余三种调用方向、根预算、跨类型取消/等待环、稳定公共输出 Schema、经历记忆、动态团队、前端拓扑和 RSI 发布均尚未完成，也没有生产上线声明。
 

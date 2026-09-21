@@ -82,6 +82,7 @@
 
 ## M2 Agent→Agent 设计审计（2026-09-21）
 
+- 用户于 2026-09-22 选择方案 A：`ask_agent_*` 创建独立、可恢复 child Run；`transfer_to_*` 保持同一 Run handoff。正式规格位于 `plans/2026-09-22-m2-a2a-durable-delegation-design.md`，尚待书面审阅，不代表运行时已实现。
 - 当前 `ask_agent_*` 并不会创建独立 Run：`Runner._run_sub_agent` 在父 Runner、父数据库 session 和父 UsageMeter 内直接执行另一段模型循环。它只有 `agent.tool.start/end` 事件，没有子 Invocation、独立状态、独立恢复、等待事实或队列投递，因此不满足总纲中“Agent→Agent = 一次委派决定 → 独立 Agent Run”。
 - 当前 `transfer_to_*` 是同一 Run 内切换 `current` Agent 的 handoff；它改变对话主导权而不返回独立子结果。总纲明确区分 handoff 与 delegation，因此不能为了补 A2A 谱系把 handoff 强制改造成子 Run。
 - Run 目前没有 `waiting_children`、恢复代数、父 Run/调用点、结构化委派输入/输出。`ExecutionWait` 的 kind 约束已经预留 `run`，但 wait service 只实现 W2W；dispatch outbox 模型也允许 `run`，但 producer 只有 workflow 路径。
@@ -89,3 +90,13 @@
 - 独立子 Run 不能直接沿用父会话的普通历史/完成消息语义：`_build_history` 会读取整个 Session，`_finish` 会写用户可见 assistant Message 并更新会话摘要。A2A 需要显式 delegated execution mode 与结构化 input/output，避免子结果提前污染主会话或长期记忆。
 - durable outbox relay 的 Run 投递还缺 workspace：队列需要 `workspace_id`，而当前 outbox 行只有 application_id。可靠 A2A 不能回退为事务提交后直接 Redis enqueue；应从 Run→Session 解析持久 workspace，或把 workspace 快照进入 outbox 契约。
 - 推荐边界：本切片只把 agent-as-tool delegation 做成独立、可等待恢复的 Agent Run；保留 handoff 现状，但继续发真实 handoff 事件。后续 W2A/A2W 复用同一 ExecutionWait/dispatch/result 协议。
+- 一次模型响应可以包含多个串行 tool call；委派可能出现在批次中间。父 Run 的持久断点不能只保存一个 child wait ID，还必须保存 assistant tool-call 消息、当前调用、已完成结果、剩余调用和游标。恢复时回填原 `tool_call_id` 并继续剩余调用，不能重新请求模型生成委派，也不能要求委派必须是该轮唯一调用。
+- 现有暂停恢复是 generation 0 的 `paused → queued → resume=True` 路径；A2A 正代数恢复必须增加独立栅栏，同时保持这条既有人工恢复语义。Worker 当前只把代数传给 WorkflowEngine，Runner 仍只收到 `resume` 布尔值。
+- 子 Run 最稳妥的隔离方式不是创建可见的隐藏 Session，而是在同一 Session/Workspace 身份下增加 `delegation` 执行模式：输入和输出走 Run 的结构化 payload，`_build_history` 不读取整段主会话，`_finish` 不写普通可见 Message，也不更新主会话摘要或候选记忆。
+- ExecutionWait 与 dispatch outbox 已预留 `run` 类型，可作为统一协议扩展；A2A 不应另建第二套 wait/outbox。Run 仍需补恢复代数、`waiting_children` 状态和持久 delegated input/output，Invocation 继续作为谱系权威而不是状态权威。
+- `RunStatus` 是 ORM Enum，PostgreSQL 初始迁移会创建 `runstatus` 类型；加入 `waiting_children` 不能只改 Python 枚举和状态机。0214 必须显式升级 PostgreSQL enum，并给出诚实的 downgrade 边界，因为 PostgreSQL 删除 enum value 不能用简单 `ALTER TYPE` 安全完成。
+- 当前 Run 状态机只允许 `running → awaiting_approval|paused|terminal`，暂停恢复为 `paused → queued`；A2A 设计需新增 `running → waiting_children → queued` 或等价的受控恢复边，同时保证 `waiting_children` 不计作普通 running worker 占用、但仍计入并发/租户预算口径。
+- 根 Run 创建由 `/v1/messages` 直接事务写 Run、根 Invocation、用户 Message，提交后再直接入 Redis；A2A 子 Run 应复用其中的 Agent 定义摘要算法，但创建时必须把 child Run、child Invocation、wait、父 checkpoint 与首次 outbox 放进同一数据库事务，不能复制根入口的 commit 后直投模式。
+- Run outbox relay 当前能把 `execution_kind=run` 映射成队列 kind，但 claim 中没有 workspace；relay 可在领取事务内按 child Run→Session 解析并快照 workspace 到 claim，避免扩大 outbox schema。若 Session 缺失或跨租户，intent 应 fail closed/重试后 dead，而不是投递空 workspace。
+- 自审发现三个 A2A 会被旧路径绕过的现存问题：WebSocket `message.send` 创建 Run 时没有根 Invocation；`_requeue_paused_run` 只传 run/tenant/resume，丢失 workspace、application 和显式 manual flag；`recover_unqueued_runs` 会扫描所有 queued Run，可能在 child outbox relay 前用空 workspace 抢先投递。正式规格要求 HTTP/WS 共用 root Run 创建事务、暂停恢复解析持久身份、legacy scanner 排除 outbox-backed Run。
+- RunState 当前 checkpoint schema 为 3。A2A 增加 `pending_tool_batch` 后应升为 schema 4；旧 schema 继续兼容普通恢复，但不能被正代数 A2A resume 当成可恢复批次。
