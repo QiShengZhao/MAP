@@ -12,12 +12,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from thor.runtime.tools import ToolDef, ToolRegistry
-from thor.domain.models import (AgentDef, Skill, TenantMember, User,
+from thor.domain.models import (AgentDef, ExecutionDispatchOutbox,
+                               ExecutionInvocation, Skill, TenantMember, User,
                                WorkflowDef, WorkflowNodeRun, WorkflowRun)
 from thor.execution.workflow import (WorkflowEngine, WorkflowGraph,
                                     WorkflowValidationError, eval_expression,
                                     render_template)
 from thor.llm_runtime.model_provider import ModelResult
+from thor.scheduling.queue import RunQueue
 
 TENANT = "wf-tenant-1"
 
@@ -117,7 +119,7 @@ async def wf_env(db_engine, redis, monkeypatch):
     monkeypatch.setattr(wf_mod, "load_mcp_tools", _no_mcp)
     async def _no_enqueue(*a, **kw):
         return True
-    monkeypatch.setattr(wf_mod.RunQueue, "enqueue", _no_enqueue)
+    monkeypatch.setattr(RunQueue, "enqueue", _no_enqueue)
     return SimpleNamespace(factory=factory, router=router, redis=redis)
 
 
@@ -132,6 +134,71 @@ async def run_workflow(env, wf, payload=None):
         rows = (await db.execute(select(WorkflowNodeRun).where(
             WorkflowNodeRun.run_id == run.id))).scalars().all()
     return outcome, run2, {r.node_id: r for r in rows}
+
+
+async def test_manual_workflow_start_persists_root_invocation(wf_env):
+    workflow = await make_workflow(
+        wf_env.factory, "invocation-root", nodes=[], edges=[])
+
+    async with wf_env.factory() as db:
+        run = await WorkflowEngine.start(
+            db, tenant_id=TENANT, workflow=workflow,
+            trigger="manual", payload={})
+        invocation = await db.get(ExecutionInvocation, run.invocation_id)
+
+    assert invocation is not None
+    assert invocation.execution_kind == "workflow_run"
+    assert invocation.execution_id == run.id
+    assert invocation.target_kind == "workflow"
+    assert invocation.target_id == workflow.id
+    assert invocation.root_invocation_id == invocation.id
+    assert invocation.parent_invocation_id is None
+    assert invocation.definition_digest
+
+
+async def test_workflow_start_keeps_committed_dispatch_intent_on_queue_failure(
+        wf_env, monkeypatch):
+    workflow = await make_workflow(
+        wf_env.factory, "dispatch-outbox", nodes=[], edges=[])
+
+    async def _queue_unavailable(*args, **kwargs):
+        raise ConnectionError("redis unavailable")
+
+    monkeypatch.setattr("thor.scheduling.queue.RunQueue.enqueue",
+                        _queue_unavailable)
+
+    async with wf_env.factory() as db:
+        run = await WorkflowEngine.start(
+            db, tenant_id=TENANT, workflow=workflow,
+            trigger="manual", payload={})
+
+    async with wf_env.factory() as db:
+        persisted = await db.get(WorkflowRun, run.id)
+        outbox = await db.scalar(select(ExecutionDispatchOutbox).where(
+            ExecutionDispatchOutbox.execution_id == run.id))
+
+    assert persisted.status == "queued"
+    assert outbox is not None
+    assert outbox.tenant_id == TENANT
+    assert outbox.invocation_id == persisted.invocation_id
+    assert outbox.execution_kind == "workflow_run"
+    assert outbox.status == "pending"
+    assert outbox.attempts == 1
+    assert outbox.last_error.startswith("queue_unavailable:")
+
+
+async def test_start_rejects_partial_parent_invocation_contract(wf_env):
+    workflow = await make_workflow(
+        wf_env.factory, "invocation-partial-parent", nodes=[], edges=[])
+
+    async with wf_env.factory() as db:
+        with pytest.raises(WorkflowValidationError, match="parent invocation"):
+            await WorkflowEngine.start(
+                db, tenant_id=TENANT, workflow=workflow,
+                parent_invocation_id="missing-parent")
+        rows = (await db.execute(select(WorkflowRun))).scalars().all()
+
+    assert rows == []
 
 
 # ---------- 纯函数：模板 / 表达式 / 图 ----------
@@ -1122,7 +1189,7 @@ async def _auto_exec_enqueue(monkeypatch, wf_mod):
     async def _auto(tenant_id, run_id, kind="agent", **kw):
         if kind == "workflow":
             await WorkflowEngine(tenant_id, run_id).execute()
-    monkeypatch.setattr(wf_mod.RunQueue, "enqueue", _auto)
+    monkeypatch.setattr(RunQueue, "enqueue", _auto)
 
 
 async def test_engine_workflow_node_sync_subflow(wf_env, monkeypatch):
@@ -1156,8 +1223,17 @@ async def test_engine_workflow_node_sync_subflow(wf_env, monkeypatch):
         assert rb.status == "completed"
         assert rb.parent_run_id == run_a.id
         assert rb.parent_node_id == "w1"
+        parent_invocation = await db.get(ExecutionInvocation, ra.invocation_id)
+        child_invocation = await db.get(ExecutionInvocation, rb.invocation_id)
         # payload 模板已用父流程 trigger 渲染
         assert rb.trigger_payload == {"from": "hello"}
+        assert child_invocation.parent_invocation_id == parent_invocation.id
+        assert child_invocation.root_invocation_id == parent_invocation.root_invocation_id
+        assert child_invocation.application_id == parent_invocation.application_id
+        assert child_invocation.environment == parent_invocation.environment
+        assert child_invocation.task_revision == parent_invocation.task_revision
+        assert child_invocation.callsite_id == f"workflow-node:{wf.id}:w1"
+        assert child_invocation.iteration_path == "w1"
         out = rows[0].output
         assert out["status"] == "completed"
         assert out["run_id"] == rb.id
@@ -1188,10 +1264,17 @@ async def test_engine_workflow_node_async_trigger(wf_env):
         async with env.factory() as db:
             rb = await db.scalar(select(WorkflowRun).where(
                 WorkflowRun.trigger == "subworkflow"))
+            parent_invocation = await db.get(
+                ExecutionInvocation, run.invocation_id)
+            child_invocation = await db.get(
+                ExecutionInvocation, rb.invocation_id)
         assert rb.status == "queued"
         assert rb.trigger_payload == {"from": "hi"}
         assert rb.parent_run_id == run.id
         assert rb.parent_node_id == "w1"
+        assert child_invocation.parent_invocation_id == parent_invocation.id
+        assert child_invocation.root_invocation_id == parent_invocation.root_invocation_id
+        assert child_invocation.callsite_id == f"workflow-node:{wf.id}:w1"
     finally:
         _unregister_tool("wf_echo")
 
@@ -1257,9 +1340,16 @@ async def test_engine_on_complete_trigger(wf_env):
         async with env.factory() as db:
             rb = await db.scalar(select(WorkflowRun).where(
                 WorkflowRun.trigger == "on_complete"))
+            parent_invocation = await db.get(
+                ExecutionInvocation, run.invocation_id)
+            child_invocation = await db.get(
+                ExecutionInvocation, rb.invocation_id)
         assert rb is not None
         assert rb.status == "queued"
         assert rb.parent_run_id == run.id
+        assert child_invocation.parent_invocation_id == parent_invocation.id
+        assert child_invocation.root_invocation_id == parent_invocation.root_invocation_id
+        assert child_invocation.callsite_id == f"workflow-on-complete:{wf.id}"
         # 联动 payload 模板用已完成节点输出渲染（json_mode 整体值语义）
         assert rb.trigger_payload == {"note": "x"}
         # 自触发防护：指向自身的 on_complete 被跳过

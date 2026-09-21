@@ -2,7 +2,9 @@
 
 日期：2026-09-20 · 关联：[开发总纲](README.md)、[已有前端承接](frontend-integration.md)、[Skill/MCP/Harness 接入](skill-mcp-harness.md)
 
-本文是开发分解和验收路线，不是已批准逐行代码补丁或可直接执行的自动实施脚本。所有阶段目前均为待开发；本轮只交付文档。每阶段进入实施时，应以冻结接口和本阶段验收细化测试优先的任务清单。
+本文是开发分解和验收路线，不是已批准逐行代码补丁或可直接执行的自动实施脚本。M0 已开始实施，但只完成了调用身份账本的最小切片；M1–M7 和 M0 的其余验收仍待开发。每阶段进入实施时，应以冻结接口和本阶段验收细化测试优先的任务清单。
+
+当前已实现：迁移 0211 的 ExecutionInvocation 账本，Run 与 WorkflowRun 的可空 invocation_id，以及新建本地 Agent Run/WorkflowRun 时写入根 Invocation。Workflow 节点和 on_complete 联动已创建并校验 Workflow→Workflow 子记录。迁移 0212 已实现 WorkflowRun 与 dispatch intent 同事务提交、幂等 Redis relay、失败重试、并发/过期租约 claim 和 scheduler 有界补投。持久等待/结果恢复、根预算、经验图、前端拓扑及其余三种调用方向仍未接入。
 
 ## 1. 排序原则
 
@@ -20,7 +22,7 @@
 
 | 子系统 | 复用/修改 | 建议新增职责 |
 | --- | --- | --- |
-| 身份与调用 | `thor/execution/run_context.py`、`runner.py`、`workflow.py`、`worker.py`、`thor/scheduling/queue.py` | `thor/execution/invocations/`：contracts、service、repository、dispatch、waits |
+| 身份与调用 | `thor/api/routes_run.py`、`thor/execution/workflow.py`、`thor/execution/invocations.py`、`thor/runtime/agents.py`、`thor/scheduling/queue.py` | M2 继续补 dispatch、outbox、waits、恢复与预算；不另建状态机 |
 | 应用接入 | `thor/control_plane/contracts.py`、`adapter.py`、`runtime_factory.py`、`runtime.py`、`transport.py` | 接入包校验、协议选择、能力/反馈编译适配 |
 | Skill / MCP | `thor/skills/`、`thor/api/routes_skill.py`、`thor/domain/version_models.py`、`thor/llm_runtime/mcp_client.py`、`thor/platform/api/routes_mcp.py` | 包与不可变发布版本、Provider/Resolver、渐进加载、受管连接/协议适配和契约快照；不另建平行授权库 |
 | 动态团队 | `thor/runtime/agents.py`、`thor/api/routes_agent.py`、`thor/domain/models.py` | `thor/collaboration/`：factory、tasks、rooms、messages、authorization |
@@ -37,6 +39,8 @@
 ### M0 — 范围、身份与验证基线
 
 **依赖**：无。原型已确认为 `thor/webfront`，源码级逐页映射见前端规格；实施时固定提交并建立浏览器截图基线。
+
+**实施状态（部分完成）**：根 Invocation 已进入新建本地 Agent Run 与 WorkflowRun 的创建事务。记录保存租户、应用、环境、目标定义、定义摘要和兼容性 task_revision=0；Run/WorkflowRun 仍保存执行状态。旧记录无补写；嵌套 Workflow 已沿父 Invocation 建立 W2W 谱系，并通过 0212 outbox 持久化投递意图。下列其余交付和完整验收尚未完成。
 
 交付：
 
@@ -73,6 +77,8 @@
 **依赖**：M0；应用工具授权依赖 M1。
 
 迁移次序：Workflow→Workflow → Agent→Agent → Workflow→Agent → Agent→Workflow。
+
+**实施状态（仅第一条边）**：Workflow 节点和 on_complete 联动已经把父 WorkflowRun 的 Invocation 传入子 WorkflowRun，形成根/父链，并保留调用点。子流程创建仍使用现有队列与轮询；没有事务 outbox、等待记录、断点恢复或派发幂等，不能视为 M2 完成。
 
 交付：
 

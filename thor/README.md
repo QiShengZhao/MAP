@@ -12,7 +12,7 @@ Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数�
 - [前端标准化 V1 规格](docs/system-rsi/frontend-standardization-v1.md)：统一 Thor 工作上下文，不按用户等级分层；细化主对话页、记忆页、跨视图关联及分阶段接线，详细设计待审阅。
 - [分阶段开发与验收路线](docs/system-rsi/delivery-roadmap.md)：M0–M7 依赖、前后端交付、故障恢复及验收矩阵。
 
-以上为设计与待开发规格，不代表相关目标能力已实现、已通过运行验证或已上线；本次仅更新文档，未安装外部 Harness 或修改运行代码。
+上述文档仍以设计和后续验收为主。当前已落地 M0 调用身份基础，以及 M2 的 W2W 谱系和 durable dispatch-intent 切片：新建本地 Agent Run 和 WorkflowRun 会写入不可变 Invocation 根记录；Workflow 节点和完成后联动创建的子 WorkflowRun 会写入同一根下的子记录；WorkflowRun 与 pending outbox 在同一事务提交，并由幂等 Redis relay 与 scheduler 补投。其余三种调用方向、持久等待/结果恢复、根预算、经历记忆、动态团队、前端拓扑和 RSI 发布均尚未完成，也没有生产上线声明。
 
 ## 架构
 
@@ -32,7 +32,7 @@ thor/
 ├── data/                  # 数据中台（lake · eventbus · analytics）
 ├── analytics/             # 三期数据面（ddl · ingest · doris）
 ├── scheduling/            # 调度注册器与定时任务
-├── alembic/               # 数据库迁移（188 文件，单线性链，head: 0198）
+├── alembic/               # 数据库迁移（204 文件，单线性链，head: 0212）
 ├── Dockerfile             # Agent 独立镜像
 ├── Dockerfile.platform    # Platform API 镜像
 └── deploy/                # K8s 部署（namespace: thor）
@@ -67,6 +67,16 @@ Thor 通过 `application_id` 实现与垂直应用（如 Commerce）的数据隔
 - API 请求携带 `application_id` → Run → Queue → Worker → Runner 全链路传递
 - 控制面根据 `application_id` 查询 bindings → connectors → 工具注册表
 - 每个 application 可独立注册 AccessPolicy（allow/deny/approval）
+
+## M0 调用身份账本（部分实现）
+
+迁移 0211 增加 ExecutionInvocation 账本，并为 Run 与 WorkflowRun 增加可空的 invocation_id。新建本地执行会原子地绑定一条根调用记录：该记录保存租户、应用、环境、目标定义、版本标识和定义摘要；Run 与 WorkflowRun 仍是唯一的状态权威。
+
+当前 InvocationService 提供受租户和父执行事实校验的 create_root 与 create_child API。Workflow 节点和 on_complete 联动已使用它创建 Workflow→Workflow 子记录，并保留节点实例或完成后来源作为调用点；旧记录保持无调用标识。Agent→Agent、Agent→Workflow、Workflow→Agent 仍未接入。W2W 已有 dispatch outbox，但仍没有持久等待/结果记录、父级恢复、根预算或跨类型取消语义，不能据此展示完整执行图或推导这些语义。
+
+迁移 0212 增加 PLATFORM-owned ExecutionDispatchOutbox。WorkflowRun、Invocation、节点记录和 pending intent 在一个事务写入，提交后才尝试 Redis relay；relay 使用 SQLite `BEGIN IMMEDIATE` 或 PostgreSQL `FOR UPDATE SKIP LOCKED` 领取短租约，支持过期租约回收、退避重试、最大尝试数、Redis marker 幂等命中和 scheduler 有界补投。0212 已进入单 head 迁移扫描与 T17 静态发布契约；本地 PostgreSQL 全量 T17 排练不在本次已验证证据中。该能力只保证 WorkflowRun 投递意图持久化，不等于 durable wait、exactly-once handler 执行或完整 M2。
+
+已验证范围包括 0211/0212 独立升级与回退、根与子账本服务契约、新建 Agent Run/WorkflowRun 身份、W2W 子流程、outbox relay/重试/并发领取/scheduler 注册、Workflow API 与 Agent→Workflow 兼容回归，以及 0212 单 head 静态门禁。完整历史迁移回放仍在 0203 的 SQLite 不支持 ALTER COLUMN DEFAULT 处失败，尚未覆盖到 0211/0212；该历史迁移兼容性问题未在本次 Thor 改动中修改。
 
 ## 版本与可追溯
 

@@ -42,6 +42,7 @@ async def make_workflow(factory, tenant_id, name="wf", enabled=True):
 async def wf_tool_env(db_engine, redis, monkeypatch):
     """最小化 workflow 触发环境：只做 start()，不真的跑 worker。"""
     from thor.execution import workflow as wf_mod
+    from thor.scheduling.queue import RunQueue
     from thor_platform import db as db_mod
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
@@ -59,7 +60,7 @@ async def wf_tool_env(db_engine, redis, monkeypatch):
 
     async def _no_enqueue(*a, **kw):
         return True
-    monkeypatch.setattr(wf_mod.RunQueue, "enqueue", _no_enqueue)
+    monkeypatch.setattr(RunQueue, "enqueue", _no_enqueue)
 
     return SimpleNamespace(factory=factory)
 

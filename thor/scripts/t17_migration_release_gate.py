@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed T17 migration gate for the current 0210 release chain.
+"""Fail-closed T17 migration gate for the current 0212 release chain.
 
 The rehearsal is local-only. It requires an explicit loopback PostgreSQL URL,
 creates random t17_* schemas, and removes only those schemas in finally.
@@ -26,19 +26,22 @@ from sqlalchemy.engine import URL, make_url
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BACKEND = ROOT / "backend"
-VERSIONS = BACKEND / "alembic" / "versions"
+THOR = ROOT / "thor"
+VERSIONS = THOR / "alembic" / "versions"
 EXPECTED_CHAIN = [
     "0198", "0199", "0200", "0201", "0202", "0203", "0203b",
     "0204s", "0204", "0205", "0206", "0207", "0208", "0209", "0210",
+    "0211", "0212",
 ]
-EXPECTED_HEAD = "0210"
-EXPECTED_HEAD_PARENT = "0209"
+EXPECTED_HEAD = "0212"
+EXPECTED_HEAD_PARENT = "0211"
 RELEASE_ROUND_TRIP_PAIRS = (
     ("0206", "0207", "quote_snapshot"),
     ("0207", "0208", "t15_signal_outbox"),
     ("0208", "0209", "t15_event_digest"),
     ("0209", "0210", "marketplace_offer_identity"),
+    ("0210", "0211", "execution_invocations"),
+    ("0211", "0212", "execution_dispatch_outbox"),
 )
 MIGRATION_FILES = {
     "0199": "20260911_0199_platform_category_mappings.py",
@@ -55,6 +58,8 @@ MIGRATION_FILES = {
     "0208": "20260912_0208_t15_signal_outbox.py",
     "0209": "20260912_0209_t15_signal_digest.py",
     "0210": "20260912_0210_marketplace_offer_identity_fields.py",
+    "0211": "20260921_0211_execution_invocations.py",
+    "0212": "20260921_0212_execution_dispatch_outbox.py",
 }
 PG_DUMP = shutil.which("pg_dump") or "/opt/homebrew/Cellar/postgresql@15/15.14/bin/pg_dump"
 PG_RESTORE = shutil.which("pg_restore") or "/opt/homebrew/Cellar/postgresql@15/15.14/bin/pg_restore"
@@ -118,15 +123,15 @@ def _alembic(url: URL, target: str) -> None:
     # failing on the machine's SQL_ASCII/libpq default.
     os.environ["PGCLIENTENCODING"] = "UTF8"
     os.environ["DATABASE_URL"] = str(url)
-    cfg = Config(str(BACKEND / "alembic.ini"))
-    cfg.set_main_option("script_location", str(BACKEND / "alembic"))
+    cfg = Config(str(THOR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(THOR / "alembic"))
     command.upgrade(cfg, target)
 
 
 def _downgrade(url: URL, target: str) -> None:
     os.environ["DATABASE_URL"] = str(url)
-    cfg = Config(str(BACKEND / "alembic.ini"))
-    cfg.set_main_option("script_location", str(BACKEND / "alembic"))
+    cfg = Config(str(THOR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(THOR / "alembic"))
     command.downgrade(cfg, target)
 
 
@@ -173,9 +178,26 @@ def _assert_head(engine, expected_version: str = EXPECTED_HEAD) -> dict:
             SELECT table_name FROM information_schema.tables
             WHERE table_schema = current_schema()
         """)).scalars())
-        if expected_version == EXPECTED_HEAD:
+        if expected_version in {"0211", EXPECTED_HEAD}:
             _assert_columns(conn, "marketplace_offers", {"match_basis", "match_evidence", "version"})
             _assert_marketplace_offer_identity_schema(conn)
+            _assert_columns(
+                conn, "execution_invocations",
+                {"id", "tenant_id", "root_invocation_id", "parent_invocation_id",
+                 "execution_kind", "execution_id", "application_id", "environment",
+                 "task_revision", "target_kind", "target_id", "target_version",
+                 "definition_digest", "callsite_id", "iteration_path", "created_at"},
+            )
+            _assert_columns(conn, "runs", {"invocation_id"})
+            _assert_columns(conn, "workflow_runs", {"invocation_id"})
+        if expected_version == EXPECTED_HEAD:
+            _assert_columns(
+                conn, "execution_dispatch_outbox",
+                {"id", "tenant_id", "invocation_id", "execution_kind",
+                 "execution_id", "application_id", "resume", "status",
+                 "attempts", "available_at", "locked_at", "lock_token",
+                 "dispatched_at", "last_error", "created_at", "updated_at"},
+            )
         _assert_columns(conn, "orders", {"marketing_content_source_id"})
         _assert_columns(conn, "shop_promo_rules", {"version"})
         _assert_columns(conn, "erp_storefront_publication_schedules", {"operation_key"})
@@ -293,6 +315,28 @@ def _assert_head(engine, expected_version: str = EXPECTED_HEAD) -> dict:
                       AND conname = 'uq_erp_t15_signal_outbox_event_digest'
                 """)).first()),
                 "0210_marketplace_offer_identity_schema": True,
+            })
+        if expected_version in {"0211", EXPECTED_HEAD}:
+            checks.update({
+                "0211_execution_invocation_ledger": (
+                    "execution_invocations" in tables
+                    and "ix_execution_invocations_execution" in indexes
+                ),
+            })
+        if expected_version == EXPECTED_HEAD:
+            checks.update({
+                "0212_execution_dispatch_outbox": (
+                    "execution_dispatch_outbox" in tables
+                    and "ix_execution_dispatch_outbox_due" in indexes
+                    and "ix_execution_dispatch_outbox_tenant" in indexes
+                ),
+                "0212_execution_dispatch_outbox_unique": bool(
+                    conn.execute(text("""
+                        SELECT 1 FROM pg_constraint
+                        WHERE connamespace = current_schema()::regnamespace
+                          AND conrelid = 'execution_dispatch_outbox'::regclass
+                          AND conname = 'uq_execution_dispatch_outbox_execution'
+                    """)).first()),
             })
         if version != expected_version or not all(value is True for key, value in checks.items() if key != "alembic_version"):
             raise AssertionError(f"head checks failed: {checks}")
@@ -505,7 +549,7 @@ def main() -> int:
         "started_at": datetime.now(timezone.utc).isoformat(),
         "expected_chain": EXPECTED_CHAIN,
         "migration_files_sha256": _migration_hashes(),
-        "scope": "local PostgreSQL base-to-0210 rehearsal only",
+        "scope": "local PostgreSQL base-to-0212 rehearsal only",
         "production_backup_completed": False,
         "deployed": False,
         "real_environment_data_deleted": False,
@@ -513,7 +557,7 @@ def main() -> int:
             "PostgreSQL owner databases ready",
             "apply 0199 -> 0200 -> 0201 -> 0202",
             "apply both 0203 and 0203b branches",
-            "apply 0203/0203b/0204s, merge-only 0204, then 0205 -> 0206 -> 0207 -> 0208 -> 0209 -> 0210",
+            "apply 0203/0203b/0204s, merge-only 0204, then 0205 -> 0206 -> 0207 -> 0208 -> 0209 -> 0210 -> 0211 -> 0212",
             "start Catalog/Order owners, then ERP/API gateway",
         ],
         "rollback_boundary": {
@@ -531,6 +575,8 @@ def main() -> int:
             "0208": "T15 signal receipt/outbox is reversible only with migration-owned markers; pre-existing target tables refuse upgrade/downgrade",
             "0209": "T15 event digest ownership is reversible only with migration-owned markers; pre-existing objects refuse downgrade",
             "0210": "marketplace offer identity fields reuse only exact type/length/nullability/default definitions; ambiguous pre-existing columns refuse downgrade",
+            "0211": "execution invocation objects are removed only when migration ownership is explicit",
+            "0212": "execution dispatch outbox objects are removed only when migration ownership is explicit",
         },
         "checks": {},
     }
@@ -542,8 +588,8 @@ def main() -> int:
         if not raw:
             raise ValueError("T17_MIGRATION_DATABASE_URL is required; DATABASE_URL fallback is forbidden")
         base_url = _safe_url(raw)
-        cfg = Config(str(BACKEND / "alembic.ini"))
-        cfg.set_main_option("script_location", str(BACKEND / "alembic"))
+        cfg = Config(str(THOR / "alembic.ini"))
+        cfg.set_main_option("script_location", str(THOR / "alembic"))
         script = ScriptDirectory.from_config(cfg)
         manifest["checks"]["unique_head"] = _release_graph(script)
         manifest["database"] = {
@@ -877,6 +923,49 @@ def main() -> int:
             **_assert_head(offer_ownership_engine), "schema": offer_ownership_schema,
         }
         _drop_schema(admin, offer_ownership_schema)
+
+        dispatch_schema = _new_schema(admin, "t17_0211_to_0212")
+        schemas.append(dispatch_schema)
+        dispatch_url = _schema_url(base_url, dispatch_schema)
+        dispatch_engine = create_engine(dispatch_url, pool_pre_ping=True)
+        engines.append(dispatch_engine)
+        _alembic(dispatch_url, "0211")
+        manifest["checks"]["0211_dispatch_precondition"] = {
+            **_assert_head(dispatch_engine, "0211"),
+            "schema": dispatch_schema,
+        }
+        _alembic(dispatch_url, "0212")
+        manifest["checks"]["0211_to_0212_upgrade"] = {
+            **_assert_head(dispatch_engine), "schema": dispatch_schema,
+        }
+        _downgrade(dispatch_url, "0211")
+        with dispatch_engine.connect() as conn:
+            version = conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar_one()
+            remaining_tables = set(conn.execute(text("""
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema = current_schema()
+            """)).scalars())
+        dispatch_downgrade = {
+            "alembic_version": version,
+            "dispatch_outbox_removed": (
+                "execution_dispatch_outbox" not in remaining_tables),
+            "ownership_marker_removed": (
+                "execution_dispatch_outbox_0212_objects"
+                not in remaining_tables),
+            "schema": dispatch_schema,
+        }
+        if (version != "0211"
+                or not dispatch_downgrade["dispatch_outbox_removed"]
+                or not dispatch_downgrade["ownership_marker_removed"]):
+            raise AssertionError(
+                f"0212 downgrade checks failed: {dispatch_downgrade}")
+        manifest["checks"]["0212_to_0211_downgrade"] = dispatch_downgrade
+        _alembic(dispatch_url, "head")
+        manifest["checks"]["0211_to_head_after_dispatch_round_trip"] = {
+            **_assert_head(dispatch_engine), "schema": dispatch_schema,
+        }
+        _drop_schema(admin, dispatch_schema)
 
         old_schema = _new_schema(admin, "t17_old")
         schemas.append(old_schema)

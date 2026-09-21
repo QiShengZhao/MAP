@@ -51,3 +51,5 @@ except ImportError:
 from thor.data.analytics import data_quality_job  # noqa: F401
 # P · 3I6-2 · 标准报表订阅 → E1 通知 outbox。
 from thor.data.analytics import report_subscription_job  # noqa: F401
+# M2 · committed WorkflowRun dispatch intent recovery.
+from thor.scheduling import dispatch_outbox_job  # noqa: F401,E402

@@ -58,28 +58,37 @@ def test_marketplace_migrations_are_in_release_chain():
     assert downs['0209'] == ['0208']
     assert revs['0210'] == ['20260912_0210_marketplace_offer_identity_fields.py']
     assert downs['0210'] == ['0209']
-    assert gate._heads(downs) == ['0210']
+    assert revs['0211'] == ['20260921_0211_execution_invocations.py']
+    assert downs['0211'] == ['0210']
+    assert revs['0212'] == ['20260921_0212_execution_dispatch_outbox.py']
+    assert downs['0212'] == ['0211']
+    assert gate._heads(downs) == ['0212']
 
 
-def test_t17_release_graph_is_dynamic_but_enforces_0210_parent_0209():
+def test_t17_release_graph_is_dynamic_but_enforces_0212_parent_0211():
     class Revision:
-        down_revision = '0209'
+        down_revision = '0211'
 
     class Graph:
         def get_heads(self):
-            return ['0210']
+            return ['0212']
 
         def get_revision(self, revision):
-            assert revision == '0210'
+            assert revision == '0212'
             return Revision()
 
         def walk_revisions(self):
-            return iter(range(200))
+            return iter(range(202))
 
     assert t17_gate._release_graph(Graph()) == {
-        'heads': ['0210'], 'head': '0210', 'parent': '0209',
-        'revision_count': 200, 'expected_head': '0210', 'expected_parent': '0209',
+        'heads': ['0212'], 'head': '0212', 'parent': '0211',
+        'revision_count': 202, 'expected_head': '0212', 'expected_parent': '0211',
     }
+
+
+def test_t17_uses_thor_migration_tree_after_repository_split():
+    assert t17_gate.THOR == T17_SCRIPT.parents[1]
+    assert t17_gate.VERSIONS == T17_SCRIPT.parents[1] / 'alembic/versions'
 
 
 def test_t17_tail_release_checks_use_fixed_version_pairs_not_head_parent():
@@ -88,11 +97,23 @@ def test_t17_tail_release_checks_use_fixed_version_pairs_not_head_parent():
         ('0207', '0208', 't15_signal_outbox'),
         ('0208', '0209', 't15_event_digest'),
         ('0209', '0210', 'marketplace_offer_identity'),
+        ('0210', '0211', 'execution_invocations'),
+        ('0211', '0212', 'execution_dispatch_outbox'),
     )
     source = T17_SCRIPT.read_text(encoding='utf-8')
     assert 'EXPECTED_PARENT' not in source
     assert 'head_downgrade_fail_closed' in source
     assert '0210 ownership is ambiguous' in source
+    migration_source = (
+        T17_SCRIPT.parents[1]
+        / 'alembic/versions/20260921_0211_execution_invocations.py'
+    ).read_text(encoding='utf-8')
+    assert '0211 ownership is ambiguous' in migration_source
+    dispatch_migration_source = (
+        T17_SCRIPT.parents[1]
+        / 'alembic/versions/20260921_0212_execution_dispatch_outbox.py'
+    ).read_text(encoding='utf-8')
+    assert '0212 ownership marker is ambiguous' in dispatch_migration_source
     for before, after, _ in t17_gate.RELEASE_ROUND_TRIP_PAIRS:
         assert f'"{before}"' in source
         assert f'"{after}"' in source

@@ -108,14 +108,15 @@ def _isolated_job_registry():
 
 def test_original_tick_jobs_registered_in_original_order():
     assert registry.tick_job_names() == (
-        # These two data-plane jobs are imported by job_modules before the
+        # These data-plane jobs are imported by job_modules before the
         # historical scheduler jobs, so their registration order is part of
         # the registry contract.
         "data_quality_tick", "report_subscription_tick",
+        "dispatch_execution_outbox",
         "recover_stuck_runs", "expire_stale_approvals",
+        "beat_scheduler", "recover_unqueued_runs",
         "cancel_unpaid_shop_orders", "scan_support_sla_breaches",
-        "run_shop_ops_automations", "beat_scheduler",
-        "recover_unqueued_runs")
+        "run_shop_ops_automations")
 
 
 def test_original_background_jobs_plus_guard_metrics_timer_registered():

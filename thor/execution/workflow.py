@@ -13,6 +13,7 @@
 """
 import asyncio
 import ast
+import hashlib
 import json
 import logging
 import re
@@ -31,6 +32,9 @@ from thor.execution.agent_loop_common import (PARALLEL_SAFE_TOOLS,
                                               extract_json_object as
                                               _shared_extract_json_object,
                                               inject_skill_instructions)
+from thor.execution.dispatch_outbox import (ExecutionDispatchOutboxRelay,
+                                            ExecutionDispatchOutboxService)
+from thor.execution.invocations import InvocationService
 from thor.execution.runner import Runner
 from thor.execution.session_discipline import SessionDiscipline
 from thor_platform.db import tenant_session
@@ -46,7 +50,6 @@ from thor.llm_runtime.model_provider import ToolCall
 from thor.llm_runtime.model_router import ModelRouter
 from thor.runtime.agents import AgentRegistry
 from thor.runtime.tools import ToolContext, ToolRegistry
-from thor.scheduling.queue import RunQueue
 
 log = logging.getLogger("workflow")
 
@@ -635,12 +638,31 @@ class WorkflowEngine:
                     trigger: str = "manual", payload: dict | None = None,
                     requested_by: str = "", parent_run_id: str | None = None,
                     parent_node_id: str | None = None,
-                    depth: int = 0) -> WorkflowRun:
+                    depth: int = 0,
+                    parent_invocation_id: str | None = None,
+                    parent_execution_kind: str | None = None,
+                    parent_execution_id: str | None = None,
+                    invocation_callsite_id: str = "",
+                    invocation_iteration_path: str = "") -> WorkflowRun:
         """创建运行实例与节点记录，入队由 worker 异步执行。
 
         parent_run_id/parent_node_id 记录子流程调用链；depth 写入
         context 用于嵌套深度限制（防运行期成环/过深）。
         """
+        parent_values = (
+            parent_invocation_id,
+            parent_execution_kind,
+            parent_execution_id,
+        )
+        has_parent_invocation = any(value is not None for value in parent_values)
+        if has_parent_invocation and not all(
+                str(value or "").strip() for value in parent_values):
+            raise WorkflowValidationError(
+                "parent invocation contract requires id, execution kind, "
+                "and execution id")
+        if workflow.tenant_id != tenant_id:
+            raise WorkflowValidationError(
+                "workflow tenant does not match invocation tenant")
         run = WorkflowRun(
             tenant_id=tenant_id, workflow_id=workflow.id, status="queued",
             trigger=trigger, trigger_payload=payload or {},
@@ -649,6 +671,52 @@ class WorkflowEngine:
             context={"__wf_depth": depth})
         db.add(run)
         await db.flush()
+        definition = {
+            "id": workflow.id,
+            "name": workflow.name,
+            "description": workflow.description,
+            "nodes": workflow.nodes or [],
+            "edges": workflow.edges or [],
+            "enabled": workflow.enabled,
+            "on_complete": workflow.on_complete or [],
+        }
+        definition_digest = hashlib.sha256(
+            json.dumps(definition, ensure_ascii=False, sort_keys=True,
+                       separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        if has_parent_invocation:
+            invocation = await InvocationService.create_child(
+                db,
+                parent_invocation_id=str(parent_invocation_id),
+                tenant_id=tenant_id,
+                parent_execution_kind=str(parent_execution_kind),
+                parent_execution_id=str(parent_execution_id),
+                execution_kind="workflow_run",
+                execution_id=run.id,
+                target_kind="workflow",
+                target_id=workflow.id,
+                target_version="legacy:unversioned",
+                definition_digest=f"sha256:{definition_digest}",
+                callsite_id=invocation_callsite_id,
+                iteration_path=invocation_iteration_path,
+            )
+        else:
+            invocation = await InvocationService.create_root(
+                db,
+                tenant_id=tenant_id,
+                execution_kind="workflow_run",
+                execution_id=run.id,
+                application_id="",
+                environment=settings.ENV,
+                task_revision=0,
+                target_kind="workflow",
+                target_id=workflow.id,
+                target_version="legacy:unversioned",
+                definition_digest=f"sha256:{definition_digest}",
+                callsite_id=invocation_callsite_id or f"workflow:{trigger}",
+                iteration_path=invocation_iteration_path,
+            )
+        run.invocation_id = invocation.id
         for node in workflow.nodes or []:
             db.add(WorkflowNodeRun(
                 tenant_id=tenant_id, run_id=run.id,
@@ -656,9 +724,18 @@ class WorkflowEngine:
                 node_id=str(node.get("id", "")),
                 node_name=str(node.get("name", "")),
                 node_type=str(node.get("type", "agent"))))
+        await ExecutionDispatchOutboxService.enqueue_workflow(
+            db, run=run, invocation=invocation)
         await db.flush()
-        await db.commit()  # 先落库再入队，worker 才能读到实例
-        await RunQueue.enqueue(tenant_id, run.id, kind="workflow")
+        await db.commit()  # execution identity and dispatch intent are atomic
+        try:
+            await ExecutionDispatchOutboxRelay.dispatch_due(
+                limit=1, execution_id=run.id)
+        except Exception:
+            # The committed pending intent is the recovery contract.  Keep
+            # startup available even when the best-effort low-latency relay
+            # cannot claim its own database session.
+            log.warning("workflow dispatch relay unavailable for %s", run.id)
         return run
 
     async def execute(self, *, resume: bool = False) -> str:
@@ -2191,6 +2268,15 @@ class WorkflowEngine:
             payload = {"value": payload}
         wait = bool(node.get("wait", True))
         timeout = max(0, int(node.get("timeout_sec") or 3600))
+        if not run.invocation_id:
+            raise WorkflowValidationError(
+                f"workflow run {run.id} has no Invocation identity")
+        # The child must use its own session to avoid interleaving its commit
+        # with parallel parent nodes.  Persist the parent node-start event and
+        # running state first; otherwise SQLite's single writer blocks the
+        # child session before it can create the child run.
+        async with self._db_lock:
+            await db.commit()
         # 子流程创建/轮询使用独立 session：避免与并行节点共享
         # session 的 flush/commit 交错（见并发落库踩坑）
         async with tenant_session(self.tenant_id) as sub_db:
@@ -2199,7 +2285,13 @@ class WorkflowEngine:
                 trigger="subworkflow", payload=payload,
                 requested_by=run.requested_by or "",
                 parent_run_id=self.run_id, parent_node_id=node_key,
-                depth=depth)
+                depth=depth,
+                parent_invocation_id=run.invocation_id,
+                parent_execution_kind="workflow_run",
+                parent_execution_id=run.id,
+                invocation_callsite_id=(
+                    f"workflow-node:{run.workflow_id}:{node_key}"),
+                invocation_iteration_path=node_key)
             sub_id = sub.id
             if not wait:
                 return {"run_id": sub_id, "status": "queued",
@@ -2232,6 +2324,10 @@ class WorkflowEngine:
 
     async def _trigger_on_complete(self, db, run, workflow, ctx) -> None:
         """完成时联动：按 on_complete 配置触发其他编排（异步入队）。"""
+        if not run.invocation_id:
+            log.warning("workflow %s has no Invocation; skipping on_complete",
+                        run.id)
+            return
         for item in (workflow.on_complete or []):
             target_id = str(item.get("workflow_id") or "")
             if not target_id:
@@ -2265,7 +2361,12 @@ class WorkflowEngine:
                     sub_db, tenant_id=self.tenant_id, workflow=target,
                     trigger="on_complete", payload=payload,
                     requested_by=run.requested_by or "",
-                    parent_run_id=self.run_id, depth=depth)
+                    parent_run_id=self.run_id, depth=depth,
+                    parent_invocation_id=run.invocation_id,
+                    parent_execution_kind="workflow_run",
+                    parent_execution_id=run.id,
+                    invocation_callsite_id=(
+                        f"workflow-on-complete:{run.workflow_id}"))
             log.info("workflow %s completed -> trigger %s",
                      workflow.id, target.name)
 

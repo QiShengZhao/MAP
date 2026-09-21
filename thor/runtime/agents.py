@@ -10,6 +10,9 @@ class ResolvedAgent:
     name: str
     instructions: str
     model: str
+    # Stable source identity is carried alongside the runtime-friendly name.
+    # The Runner keeps selecting by name; Invocation records use this field.
+    definition_id: str = "builtin:default"
     tool_names: list = field(default_factory=list)
     handoffs: list = field(default_factory=list)
 
@@ -29,6 +32,7 @@ class AgentRegistry:
         for a in rows:
             agents[a.name] = ResolvedAgent(
                 name=a.name, instructions=a.instructions, model=a.model,
+                definition_id=a.id,
                 tool_names=a.tools or [], handoffs=a.handoffs or [])
             if a.as_tool:
                 agent_tools.append(a.name)

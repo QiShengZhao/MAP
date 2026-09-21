@@ -47,3 +47,23 @@
 
 - CodeGraph 已核实仍含迁移前路径；不以旧索引支持当前实现声明，复用已打开的 Thor 源码。
 - 未发现可复用 Graphify 图谱；不为文档任务建立新的全仓索引。
+
+## 2026-09-21：M0 调用身份账本实施
+
+目标是为本地执行补齐不可变、租户隔离的 Invocation 身份，而不创建第二套执行状态机。
+
+- [x] 增加 0211 迁移、ExecutionInvocation 模型和 Run/WorkflowRun 的可空 invocation_id。
+- [x] 实现根/子 Invocation 服务；子记录必须通过父租户和父执行事实校验，并从父记录继承受保护的谱系字段。
+- [x] 在新建 Agent Run 与 WorkflowRun 的原事务中写入根记录，解析定义摘要；没有把创建挪到后台 Worker。
+- [x] 为迁移、服务、Agent Run、WorkflowRun 和迁移链增加定向测试。
+- [x] 执行编译、扩展 Workflow 回归和全量历史迁移验证；旧链在 0203 的 SQLite ALTER COLUMN 兼容性失败，已单独记录，未归因到 0211。既有 Runner 信号套件在 8 个用例点后不返回汇总，未作为通过证据。
+- [ ] 实施 M2 的真实子调用 dispatch、outbox、等待、恢复、预算和四向调用；M0 服务 API 本身不等同于运行时链路。
+
+## 2026-09-21：M2 第一条 Workflow→Workflow 谱系边
+
+- [x] 为 WorkflowEngine.start 增加全有或全无的父 Invocation 契约；部分父事实在创建 WorkflowRun 前拒绝。
+- [x] Workflow 节点和 on_complete 联动把父 WorkflowRun 的 Invocation、执行事实、调用点和节点实例路径传给子 WorkflowRun。
+- [x] 子 Invocation 从父记录继承根、应用、环境和 task_revision；同步、异步、失败传播、完成后联动与深度限制的聚焦回归通过。
+- [x] 在独立子 session 创建前提交父节点已开始事实，消除 SQLite 单写者锁等待；这显式留下 parent-commit 到 child-commit 的无 outbox 间隙。
+- [x] 增加 0212 WorkflowRun dispatch outbox：运行身份与 intent 同事务提交，relay 支持幂等 marker、失败退避、并发 claim、过期租约回收、dead 上限和 scheduler 补投。
+- [ ] 继续实现持久等待/结果恢复、取消/根预算，并依序接通 A2A、W2A 与 A2W；当前仍只是 W2W 的身份与投递切片。

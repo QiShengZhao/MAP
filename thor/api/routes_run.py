@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,8 +9,11 @@ from thor_platform.redis_client import get_redis, redis_client
 from thor.api.deps import (check_run_access, check_session_access,
                           check_workspace, get_auth)
 from thor.domain.models import Session, Message, Run, RunStatus, RunEvent
+from thor.execution.invocations import InvocationService
+from thor.runtime.agents import AgentRegistry
 from thor.scheduling.queue import RunQueue
 from thor.platform_services.policy import PolicyService
+from thor_platform.config import settings
 
 router = APIRouter(prefix="/v1", tags=["runs"])
 
@@ -38,6 +42,28 @@ class CreateMessageReq(BaseModel):
     content: str
     agent_config: dict = {}
     application_id: str = ""
+
+
+async def _agent_invocation_facts(db, tenant_id: str, agent_config: dict) -> tuple[str, str, str]:
+    """Resolve the same Agent target the Runner will select and hash its facts."""
+    agents = await AgentRegistry.load(db, tenant_id)
+    requested_name = str((agent_config or {}).get("agent") or "").strip()
+    agent = agents.get(requested_name or agents.default_name)
+    definition = {
+        "definition_id": agent.definition_id,
+        "name": agent.name,
+        "instructions": agent.instructions,
+        "model": agent.model,
+        "tool_names": agent.tool_names,
+        "handoffs": agent.handoffs,
+        "run_agent_config": agent_config or {},
+    }
+    digest = hashlib.sha256(
+        json.dumps(definition, ensure_ascii=False, sort_keys=True,
+                   separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    version = "builtin:legacy" if agent.definition_id == "builtin:default" else "legacy:unversioned"
+    return agent.definition_id, version, f"sha256:{digest}"
 
 @router.post("/messages")
 async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
@@ -69,6 +95,23 @@ async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
               application_id=req.application_id)
     db.add(run)
     await db.flush()
+    target_id, target_version, definition_digest = await _agent_invocation_facts(
+        db, auth.tenant_id, req.agent_config)
+    invocation = await InvocationService.create_root(
+        db,
+        tenant_id=auth.tenant_id,
+        execution_kind="run",
+        execution_id=run.id,
+        application_id=run.application_id,
+        environment=settings.ENV,
+        task_revision=0,
+        target_kind="agent",
+        target_id=target_id,
+        target_version=target_version,
+        definition_digest=definition_digest,
+        callsite_id="api:create_message",
+    )
+    run.invocation_id = invocation.id
     msg = Message(tenant_id=auth.tenant_id, session_id=session.id,
                   run_id=run.id, role="user", content={"text": req.content})
     db.add(msg)

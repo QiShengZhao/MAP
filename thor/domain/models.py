@@ -160,6 +160,10 @@ class Run(Base):
     session_id: Mapped[str] = mapped_column(ForeignKey("sessions.id"), index=True)
     user_id: Mapped[str] = mapped_column(String(36))
     application_id: Mapped[str] = mapped_column(String(128), default="", index=True)
+    # Invocation is an immutable call identity, not a second Run state.
+    # Historical rows intentionally remain NULL after the additive migration.
+    invocation_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True)
     status: Mapped[RunStatus] = mapped_column(Enum(RunStatus), default=RunStatus.queued)
     status_reason: Mapped[str] = mapped_column(Text, default="")
     agent_config: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -171,6 +175,85 @@ class Run(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     paused_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ExecutionInvocation(Base):
+    """Immutable identity ledger for one local Agent/Workflow execution.
+
+    Run and WorkflowRun keep their existing lifecycle/status authority. This
+    table records only root/parent lineage and creation-time definition facts.
+    """
+    __tablename__ = "execution_invocations"
+    __table_args__ = (
+        CheckConstraint(
+            "execution_kind IN ('run', 'workflow_run')",
+            name="ck_execution_invocations_execution_kind"),
+        CheckConstraint(
+            "target_kind IN ('agent', 'workflow')",
+            name="ck_execution_invocations_target_kind"),
+        Index("ix_execution_invocations_tenant_root",
+              "tenant_id", "root_invocation_id"),
+        Index("ix_execution_invocations_parent", "parent_invocation_id"),
+        Index("ix_execution_invocations_execution",
+              "tenant_id", "execution_kind", "execution_id", unique=True),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36))
+    root_invocation_id: Mapped[str] = mapped_column(String(36))
+    parent_invocation_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True)
+    execution_kind: Mapped[str] = mapped_column(String(32))
+    execution_id: Mapped[str] = mapped_column(String(36))
+    application_id: Mapped[str] = mapped_column(String(128), default="")
+    environment: Mapped[str] = mapped_column(String(64), default="")
+    task_revision: Mapped[int] = mapped_column(Integer, default=0)
+    target_kind: Mapped[str] = mapped_column(String(32))
+    target_id: Mapped[str] = mapped_column(String(128))
+    target_version: Mapped[str] = mapped_column(String(128), default="")
+    definition_digest: Mapped[str] = mapped_column(String(128), default="")
+    callsite_id: Mapped[str] = mapped_column(String(128), default="")
+    iteration_path: Mapped[str] = mapped_column(String(512), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ExecutionDispatchOutbox(Base):
+    """Durable queue-delivery intent; execution state stays on Run models."""
+
+    __tablename__ = "execution_dispatch_outbox"
+    __table_args__ = (
+        CheckConstraint(
+            "execution_kind IN ('run', 'workflow_run')",
+            name="ck_execution_dispatch_outbox_kind"),
+        CheckConstraint(
+            "status IN ('pending', 'dispatching', 'dispatched', 'dead')",
+            name="ck_execution_dispatch_outbox_status"),
+        UniqueConstraint("tenant_id", "execution_kind", "execution_id",
+                         name="uq_execution_dispatch_outbox_execution"),
+        Index("ix_execution_dispatch_outbox_due",
+              "status", "available_at", "created_at"),
+        Index("ix_execution_dispatch_outbox_tenant", "tenant_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36))
+    invocation_id: Mapped[str] = mapped_column(String(36))
+    execution_kind: Mapped[str] = mapped_column(String(32))
+    execution_id: Mapped[str] = mapped_column(String(36))
+    application_id: Mapped[str] = mapped_column(String(128), default="")
+    resume: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    lock_token: Mapped[str] = mapped_column(String(36), default="")
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                            nullable=True)
+    last_error: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
 
 class RunEvent(Base):
     __tablename__ = "run_events"
@@ -560,6 +643,9 @@ class WorkflowRun(Base):
     trigger_payload: Mapped[dict] = mapped_column(JSON, default=dict)
     context: Mapped[dict] = mapped_column(JSON, default=dict)
     requested_by: Mapped[str] = mapped_column(String(36), default="")
+    # See ExecutionInvocation: NULL preserves the truthful historical state.
+    invocation_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True)
     # 子流程调用链：父 run / 父节点（workflow 节点同步等待时用于轮询）
     parent_run_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True, index=True)

@@ -61,4 +61,30 @@
 - 编号定义完整且无重复：R01–R09、F01–F08、UI01–UI16、A01–A25、S01–S20、K01–K18；文内编号引用无越界，M0–M7 保持完整。
 - A20–A25 覆盖全部 K01–K18，未把专项要求写成已通过测试；本轮未运行这些验收、类型/构建、浏览器或真实 MCP 连接验证。
 - 人工自审确认：安装/授权/绑定/加载/执行分开；历史事实与新版本分开；撤权优先于旧依赖锁；MCP 入站不另设状态权威；合法子调用与重复根任务提交区分；未新增用户等级或扩大 V1-A 实施范围。
-- `git status --short --untracked-files=all`：仅 `thor/README.md` 与本目录八份文档，保留前序文档工作；无运行代码、测试、配置、依赖或部署变更，未提交/推送。
+
+## 2026-09-21：M0 调用身份账本实施（进行中）
+
+- 已新增迁移 0211：创建 ExecutionInvocation，向 Run 和 WorkflowRun 添加可空 invocation_id，并建立根/父/本地执行唯一性索引及种类约束。
+- 新建本地 Agent Run 和 WorkflowRun 现在在各自的创建事务中绑定根 Invocation。Agent 记录解析出的 AgentDef 身份和规范化定义摘要；Workflow 记录定义摘要与触发来源。Run 和 WorkflowRun 仍是状态权威。
+- 已实现 InvocationService 的 create_root 和 create_child。子记录只接受同一租户、且调用方执行类型与 ID 精确匹配的父记录，并继承根、应用、环境和 task_revision，不能由调用方覆盖。
+- 已完成的定向证据：核心 M0 测试 6 passed；迁移静态/链测试与 Agent→Workflow 回归 16 passed；编译修改模块无诊断；迁移 revision 扫描报告单一 head 0211、共 203 个迁移；git diff --check 无空白诊断。
+- 全量历史迁移测试尚未通过：SQLite 在既有 0203_marketplace_identity_link_governance 迁移的 ALTER COLUMN DROP DEFAULT 处失败，执行未到达 0211。该问题属于历史迁移兼容性，未在本次 Thor 身份账本范围内修改。
+- 已尝试的相邻既有 Runner 信号套件在 8 个用例点后停留在 asyncio/SQLite 清理阶段、未输出 pytest 汇总；进程随后自行退出。它不能作为通过证据，且该清理现象未归因到本次改动。当时 M2 尚未开始；后续 W2W 谱系与 dispatch outbox 进展见下文。
+
+## 2026-09-21：M2 第一条 W2W Invocation 谱系边（部分实现）
+
+- WorkflowEngine.start 现接受全有或全无的 parent_invocation_id、parent_execution_kind、parent_execution_id；部分父契约在 WorkflowRun 创建前 fail-closed。
+- Workflow 节点和 on_complete 联动会向子 WorkflowRun 传递父 Invocation 和精确父执行事实。子记录保存父 ID、共享根 ID、继承应用/环境/task_revision，并记录 workflow-node 或 workflow-on-complete 调用点；异步子流程同样有此谱系。
+- 根因排查发现：父引擎 session 在开启独立子 session 前持有未提交节点/事件写入，会触发 SQLite 单写者锁等待。现在先在 engine lock 中提交父节点已开始边界，再创建子运行；这不是原子 outbox，崩溃窗口和可靠恢复仍待实现。
+- 聚焦 W2W 验证 6 passed，覆盖部分父契约拒绝、同步/异步子流程、失败传播、on_complete 以及深度限制。pytest 结束时仍出现 aiosqlite 非 checked-in 连接的 SAWarning；断言通过但该测试环境清理告警尚未修复。
+- 本节完成时 M2 只含 W2W 谱系传播；后续已补 dispatch outbox，但等待记录/结果恢复、取消、根预算、A2A、W2A、A2W、经历记忆和前端拓扑仍未实现。
+- M0 根账本、W2W 谱系和 Agent→Workflow/迁移门禁的最终定向证据分别为 6 passed、6 passed、16 passed；修改模块编译无诊断，迁移扫描仍为单一 head 0211（203 个迁移），git diff --check 无空白诊断。将三组合并运行时输出在第 9 个用例后由执行器中断，未以该不完整流取代上述各自完整结果。
+
+## 2026-09-21：M2 W2W dispatch outbox（定向实现完成）
+
+- 已新增 0212 schema、ExecutionDispatchOutbox 模型和 WorkflowRun producer：执行、Invocation、节点记录及 pending dispatch intent 在同一事务提交；提交后 relay 才调用 Redis Queue。
+- relay 使用 SQLite `BEGIN IMMEDIATE` 或 PostgreSQL `FOR UPDATE SKIP LOCKED` 领取短租约；Redis 异常只保存 `queue_unavailable:<diagnostic_id>`，执行退避重试并在达到上限后转为 dead。过期 dispatching 租约可回收，Redis 已有 marker 视为已投递。
+- 新增独立 tick job，每轮有界 drain 32 条；job 内部吸收单轮异常，不阻断同一轮后续 scheduler job。0212 已加入 T17 的 head/parent、schema/索引/唯一约束和 0211↔0212 round-trip 契约；本次只执行了静态门禁，本机隔离 PostgreSQL `127.0.0.1:55439` 连接被拒绝，因此未执行全量 T17 排练。
+- 完整定向证据：outbox/0212/迁移扫描/scheduler 23 passed；W2W 拆分回归 4 passed + 4 passed；M0 核心 6 passed（含 ORM/Alembic 索引一致性）；Agent→Workflow 7 passed；Workflow API 2 passed。同步子流程组仍出现既有 aiosqlite 非 checked-in connection SAWarning，但有完整 pytest 汇总和通过退出码。
+- 修改模块 `compileall` 通过；revision scanner 报告单一 head 0212、共 204 个迁移；已跟踪与 13 个未跟踪文件的 whitespace 检查均无诊断。测试虚拟环境未安装 `ruff`，因此本批次没有 lint 通过声明。
+- 该切片只保证 WorkflowRun 的投递意图持久化与可补投，不保证 handler exactly-once，不包含 durable wait、父级结果恢复、根预算、跨类型取消或完整 M2。完整历史 SQLite 迁移仍在既有 0203 `ALTER COLUMN DROP DEFAULT` 处失败。

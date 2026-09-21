@@ -2,7 +2,9 @@
 
 版本：讨论整理稿 v0.2（纳入 Skill/MCP 接入）· 日期：2026-09-20
 
-状态：**产品方向与开发规格，不是功能完成报告，也不是生产上线证明。**
+状态：**产品方向与开发规格为主；M0 调用身份和 M2 的 W2W dispatch-intent 切片已实施，但不是生产上线证明。**
+
+2026-09-21 实施记录：已新增 ExecutionInvocation 及迁移 0211。新建本地 Agent Run 和 WorkflowRun 各自会写入一个根 Invocation；它们仍分别作为状态权威。Workflow 节点和 on_complete 联动创建的子 WorkflowRun 已通过严格的父/租户校验写入子 Invocation，并继承根、应用、环境和 task_revision。迁移 0212 又为 WorkflowRun 增加 durable dispatch intent、幂等 relay、失败重试/租约回收和 scheduler 补投。Agent→Agent、Agent→Workflow、Workflow→Agent 仍未接入；W2W 仍没有持久等待/结果恢复、根预算、执行经历图或前端拓扑展示。
 
 本文仅覆盖 Thor。用户已确认现有原型是 `thor/webfront`，本次不重新制作原型。前端必须承接已有原型，具体映射见[已有原型与前端开发规格](frontend-integration.md)；交付顺序和验收见[开发路线](delivery-roadmap.md)。
 
@@ -40,7 +42,7 @@ Thor 是数据中台驱动的 Agent 本体。应用通过受治理的注册契�
 - 优先复用已有数据库、对象存储、队列和血缘机制，专用图存储不是前置条件。
 - 结构级拓扑与优化器变更保持独立评测及相应审批，不借“全体系 RSI”放宽禁改区。
 - 原生增强 Thor 的 Skill/MCP 接入层；外部 Harness 作为未来可选执行后端，不形成平行的任务或授权权威。
-- 下文的新实体、状态、模块、路由均为设计提案，不代表当前已有实现。
+- 除上文明确标为已实施的 M0 调用身份账本和 M2 W2W dispatch-intent 切片外，下文的新实体、状态、模块、路由均为设计提案，不代表当前已有实现。
 
 ### 1.3 不承诺的能力
 
@@ -52,7 +54,7 @@ Thor 是数据中台驱动的 Agent 本体。应用通过受治理的注册契�
 
 ## 2. 当前源码基础与缺口
 
-参考代码提交：`21f5a18`。以下是对当前源码路径的静态核对，不是整套测试、真实配置或部署验收。
+参考基线提交：`21a2e51`，另含本开发分支未提交改动。以下是对当前源码路径的静态核对和定向测试结论，不是整套测试、真实配置或部署验收。
 
 | 能力 | 当前基础 | 本次目标尚缺的环节 | 源码 |
 | --- | --- | --- | --- |
@@ -61,8 +63,8 @@ Thor 是数据中台驱动的 Agent 本体。应用通过受治理的注册契�
 | Skill 接入 | Markdown 导入/预览、目录、正文注入、历史快照 | 完整包与来源、预览摘要锁、渐进加载、执行时依赖锁 | [importer](../../skills/importer.py)、[接口](../../api/routes_skill.py)、[版本](../../domain/version_models.py) |
 | MCP 接入 | HTTP 工具发现/调用、连接配置及部分凭据解析 | 协议兼容与生命周期、资源/结构化结果、当前任务能力绑定、受控双向接入 | [客户端](../../llm_runtime/mcp_client.py)、[配置接口](../../platform/api/routes_mcp.py) |
 | 业务学习契约 | Domain Pack 六件套 | 与动态应用注册的编译和绑定通路 | [engine contracts](../../engine/contracts.py) |
-| 多 Agent | 定义、handoff、agent-as-tool | 独立 AgentInstance/任务生命周期、群成员身份 | [agents](../../runtime/agents.py)、[runner](../../execution/runner.py) |
-| Workflow 组合 | Agent 节点、子工作流、父节点引用 | 四向统一调用、持久化等待和结果契约 | [workflow](../../execution/workflow.py) |
+| 多 Agent | 定义、handoff、agent-as-tool；根 Invocation 记录 | 独立 AgentInstance/任务生命周期、群成员身份，以及 Agent 子调用的持久父子关系 | [agents](../../runtime/agents.py)、[runner](../../execution/runner.py)、[Invocation](../../execution/invocations.py) |
+| Workflow 组合 | Agent 节点、子工作流、父节点引用；根/子 Invocation；WorkflowRun durable dispatch intent、幂等 relay 与 scheduler 补投 | 其余三向调用、持久化等待/结果恢复、预算和结果契约 | [workflow](../../execution/workflow.py)、[Invocation](../../execution/invocations.py)、[outbox](../../execution/dispatch_outbox.py) |
 | 运行恢复 | RunState、队列、Worker、暂停/恢复 | 子调用恢复、等待唤醒、跨类型取消与根预算 | [state](../../runtime/state.py)、[queue](../../scheduling/queue.py) |
 | 文本记忆 | 分作用域条目、摘要、搜索、更新 | 多级经历图、方法版本、执行绑定 | [memory](../../memory/service.py) |
 | 语义先例 | Semantica 检索并映射为上下文条目 | 从先例检索走向可实例化方法 | [strategy](../../engine/harness/semantica_strategy.py) |
