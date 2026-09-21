@@ -67,3 +67,12 @@
 - [x] 在独立子 session 创建前提交父节点已开始事实，消除 SQLite 单写者锁等待；这显式留下 parent-commit 到 child-commit 的无 outbox 间隙。
 - [x] 增加 0212 WorkflowRun dispatch outbox：运行身份与 intent 同事务提交，relay 支持幂等 marker、失败退避、并发 claim、过期租约回收、dead 上限和 scheduler 补投。
 - [ ] 继续实现持久等待/结果恢复、取消/根预算，并依序接通 A2A、W2A 与 A2W；当前仍只是 W2W 的身份与投递切片。
+
+## 2026-09-21：M2 W2W 持久等待与结果恢复（进行中）
+
+- [x] 冻结实现级设计：ExecutionWait 为等待/结果事实，WorkflowRun 保持状态权威，不建立第二套执行状态机。
+- [x] 冻结恢复代数：首次派发为 0，每次持久挂起递增；outbox 和 Redis marker 均按代数去重。
+- [ ] 以 0213 增加 wait 表、WorkflowRun/outbox 代数字段及迁移发布门禁。
+- [ ] 以红测驱动 generation-aware queue/outbox/Worker。
+- [ ] 以红测驱动 W2W 挂起、子结果结算、父恢复和重复/迟到保护。
+- [ ] 增加漏唤醒/超时恢复扫描，执行定向回归并记录证据。

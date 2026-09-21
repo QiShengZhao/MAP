@@ -88,3 +88,10 @@
 - 完整定向证据：outbox/0212/迁移扫描/scheduler 23 passed；W2W 拆分回归 4 passed + 4 passed；M0 核心 6 passed（含 ORM/Alembic 索引一致性）；Agent→Workflow 7 passed；Workflow API 2 passed。同步子流程组仍出现既有 aiosqlite 非 checked-in connection SAWarning，但有完整 pytest 汇总和通过退出码。
 - 修改模块 `compileall` 通过；revision scanner 报告单一 head 0212、共 204 个迁移；已跟踪与 13 个未跟踪文件的 whitespace 检查均无诊断。测试虚拟环境未安装 `ruff`，因此本批次没有 lint 通过声明。
 - 该切片只保证 WorkflowRun 的投递意图持久化与可补投，不保证 handler exactly-once，不包含 durable wait、父级结果恢复、根预算、跨类型取消或完整 M2。完整历史 SQLite 迁移仍在既有 0203 `ALTER COLUMN DROP DEFAULT` 处失败。
+
+## 2026-09-21：M2 W2W 持久等待设计冻结
+
+- 新隔离工作树从已推送的 `main@4e074f0` 创建；未复用或修改已有的脏工作树。
+- 实现级设计选择 ExecutionWait + 恢复代数，不延续父 Worker 内轮询，也不新建独立编排器。
+- 已明确子调用事务、父挂起、子先完成、重复完成、漏唤醒、超时和旧代数消息的处理边界；详细设计与 TDD 计划位于 `plans/2026-09-21-m2-w2w-durable-wait-*.md`。
+- 当前仅完成设计冻结，0213、运行时代码与测试尚未开始，不能作为 durable wait 已实现的证据。

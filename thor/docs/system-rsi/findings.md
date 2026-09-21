@@ -63,3 +63,11 @@
 - 官方资料（只作研究数据）：[架构](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md)、[Skill 注册](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md)、[Skill 加载](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/tool-skill/README.md)、[MCP 客户端](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)、[安全说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/SAFETY.md)。前一轮已读取这些官方资料，内容随主分支更新。
 - 可借鉴 Provider/Registry/Consumer、渐进加载、作用域和连接生命周期；Skill 正文未版本化、MCP 部分扩展未支持，以及开发预览/安全审计限制，不应当作 Thor 已具备生产能力的依据。
 - 设计方向：原生增强 Thor 的接入层，外部 Harness 仅作为未来可选的受控执行后端；Skill 不是权限凭证，MCP 不是统一任务状态机，历史证据不得由 RSI 覆盖。
+
+## M2 W2W durable wait 实现审计（2026-09-21）
+
+- 当前 `_run_workflow_node` 每两秒刷新子 WorkflowRun，父 Worker 在整个同步子流程期间不释放并发槽位。
+- 0212 outbox 对本地执行只有 `(tenant, kind, execution_id)` 唯一性，不能表达同一父 WorkflowRun 的多次恢复派发；Redis marker 也只含 run_id。
+- WorkflowNodeRun/WorkflowRun 状态字段可承载 `waiting`/`waiting_children`，但引擎当前会把等待异常当失败，Worker 也只确认 completed/failed/paused/cancelled。
+- 子 WorkflowRun、Invocation 和首次 outbox 已同事务创建；因此 wait 应进入这笔子事务，而不是在父流程轮询侧另补易丢记录。
+- 最小改造路径是数据库 wait 事实 + 控制流挂起 + generation-aware 复用现有 outbox/queue；另建编排服务会复制现有 WorkflowRun 状态权威。
