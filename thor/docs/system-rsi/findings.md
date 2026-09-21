@@ -1,5 +1,58 @@
 # 文档依据与设计决策
 
+## 2026-09-22：A2A 规划门禁
+
+- 用户已批准 `plans/2026-09-22-m2-a2a-durable-delegation-design.md`；可以编写 TDD 实施计划，但尚未授权跳过计划直接修改运行时代码。
+- 计划范围继续排除 W2A、A2W、动态 AgentInstance、Room/群聊、根预算和前端新页面，避免把独立子项目塞入同一实现批次。
+- 当前隔离工作树没有 `graphify-out/graph.json`，也没有 `.codegraph/`；沿用此前未获授权初始化 CodeGraph 的决定，以 `rg` 和定点源码读取完成实现映射。
+- 现有主落点已确认：Run/RunState/Invocation/outbox 在 `thor/domain/models.py`，wait 在 `thor/domain/execution_wait_models.py`，Runner/Worker/queue/scheduler 已存在 W2W 代数与 WAITING 语义，可扩展而不另建状态机。
+- 既有测试集中已覆盖 0213、ExecutionWait、outbox、Workflow generation/manual resume、Runner invocation identity 和 pause/resume；0214 与 A2A 应在这些测试族旁新增聚焦测试，而不是另起不共享 fixture 的孤立套件。
+- `Run` 当前没有 dispatch generation、执行模式和 payload；`RunStatus` 也没有 `waiting_children`。`RunState` 已有 JSON `state` 与单个 `pending_tool_call`，而 checkpoint envelope 仍为 schema 3，因此 schema 4 的 `pending_tool_batch` 可以先落在现有 `state`/checkpoint 数据中，无需再为批次加数据库列。
+- `ExecutionWait` 的 kind 约束已允许 `run`，但唯一调用点字段名仍是通用 `parent_node_id`；A2A 计划应明确把原始 `tool_call_id` 写入该字段，并用它作为父批次恢复键。
+- Runner 当前在模型调用前保存 checkpoint，随后把 assistant tool-call message 仅追加到内存 history；串行分支直接调用 `_run_sub_agent`。因此改造核心不是只替换子 Agent 调用，而是先持久化整个工具批次，再将 delegation 交给独立服务并返回 WAITING。
+- `StateService.checkpoint` 会重建整个 envelope，并把 `_schema` 写成模块常量 3；实施时必须显式增加 `pending_tool_batch` 参数并保留/读取 schema 1–3 的兼容语义，不能只在调用方临时修改 `RunState.state`。
+- `Runner.execute` 当前只收 `resume`，允许 queued/running/paused；所有非 PAUSED loop outcome 都会清除 RunState，finally 也会给非终态写 `finished_at`。A2A 必须同时调整入口栅栏、WAITING 的 checkpoint 保留、usage 阶段 flush、沙箱释放和 finished_at 条件，否则父级可恢复状态会被主动抹掉。
+- 工具调用串行路径在 `runner.py:601-696`：assistant message 入 history 后，handoff、sub-agent、普通工具依序处理。计划应抽出“创建/恢复 pending batch + 从 cursor 执行”的单一方法，使首次执行与正代数 resume 共用相同游标推进逻辑；并行安全批次继续排除 Agent tool。
+- `_run_sub_agent` 当前复用父 UsageMeter、父 Run event 与父 DB session；它将被 durable delegation 路径完全替代，但兼容事件 `agent.tool.start/end` 仍应由父侧 delegation 生命周期发出。
+- `_finish` 当前总会写 assistant Message、更新 SessionSummary、捕获 Memory candidate。delegation 必须走独立 `_finish_delegation`；`_fail` 与取消路径也要持久化一次性结构化 output 并结算 run→run wait，不能复用只改状态的现有失败分支。
+- `_restore_from_checkpoint` 目前只恢复 agent/turn/history/usage/pending approval/tool result；正代数恢复应返回并校验 schema 4 pending batch，而 generation-0 手工恢复仍走旧 checkpoint 兼容路径。
+- `AgentRegistry.get` 对未知名称会静默回退默认 Agent；delegation service 不能调用它完成目标授权，必须先要求 target 精确存在于 `agents` 且位于 `agent_tools`，再取 `ResolvedAgent`。`ResolvedAgent.definition_id` 已可写入 child Invocation，但 target version/digest 仍需复用根创建路径的规范化算法。
+- `_build_history` 明确读取会话摘要、40 条消息和记忆检索；delegation 初始化必须完全绕过它，只构造 target system instructions 与 `input_payload.question`，否则会违反隔离契约。
+- HTTP `/v1/messages` 已原子创建 root Run、root Invocation 和带 run_id 的用户 Message，但直接投递 Redis；WebSocket `message.create` 既不创建 Invocation，也没有给 Message 绑定 run_id/application_id，并可能以空 workspace 投递。共享 `run_creation.py` 应只收敛数据库事实创建，HTTP/WS 各自保留接入鉴权、风险门禁和提交后排队职责。
+- `routes_run._agent_invocation_facts` 同时承担 Agent 解析与 definition digest；应迁入共享创建模块供 HTTP、WebSocket 和 delegation 复用，避免 child Invocation 与 root Invocation 使用漂移的摘要算法。
+- 活动执行配额目前只计 queued/running/awaiting_approval；模型加入 `waiting_children` 后，HTTP 风险限流与并发配额查询都必须同步纳入该状态。
+- outbox service 目前只有 `enqueue_workflow`；relay claim 不解析 workspace，并调用 `RunQueue.enqueue` 时省略 workspace。Run producer 与 relay 必须在 claim 事务内通过同租户 Run→Session 得到非空 workspace，再把它带出事务投递；失败沿用受控 retry/dead 语义。
+- 丢投恢复目前只 join WorkflowRun。应保留现有 W2W 查询，另加 run 专用 live-delivery 查询（generation 0 queued；正代数 waiting_children 且匹配），避免构造跨模型的复杂多态 join。
+- wait service 完全按 WorkflowRun/WorkflowNodeRun 编写。A2A 应增加独立的 run→run create/settle/suspend/consume handler，并把 recovery 按 kind 分派；共享的只应是状态常量、PostgreSQL 锁帮助函数与固定锁序，不能用条件分支污染 W2W 输出形状。
+- W2W timeout 只持久化 wait `timed_out`，这与 A2A 设计一致；Run handler需额外发 child cancel signal，但不能改 child 状态。parent 已 cancelled 或 wait 已 cancelled 时，settlement 必须不 enqueue resume。
+- Worker 已把 WAITING/STALE 视为 handled 并原子 ACK 当前 delivery；但 Agent 分支只透传 `resume`，且 lock-release 后只为 workflow 触发低延迟 relay。计划需透传 `manual_resume`/generation，并对任何 handled kind 调 relay，才能在 parent lock 释放后立即投递 A2A resume。
+- Queue 的 `manual_resume` 目前硬编码只允许 workflow。修改应仅把 kind 约束扩为 `{run, workflow}`，同时保留 `resume=true` 与 generation 0 两个条件及所有 Redis Lua 语义。
+- `recover_unqueued_runs` 当前扫描所有 queued Run 并以空 workspace/application 直投；必须 anti-join/排除任意 outbox-backed Run，再通过同租户 Session 解析 workspace/application。`_requeue_paused_run` 也要做同样解析并显式 `manual_resume=True`。
+- dispatch tick 当前只调用 workflow rearm；计划应把 relay 的公开入口改为覆盖 workflow 与 run 的统一 `rearm_missing_deliveries`，同时为两类查询保留独立测试。
+- Agent 状态机必须新增 `running -> waiting_children` 与 `waiting_children -> queued|cancelled|failed`；`transition()` 只在 terminal 写 finished_at，因此 waiting 路径可以继续通过 CAS 状态机而不手改时间字段。
+- 0213 的 ownership marker、兼容形状校验和 downgrade 防御是 0214 的模板。0214 需新增 runs 四列、execution_mode check、RunStatus enum 升级/回退；不能改写 0213 或把新列塞进旧 migration。
+- 仓库没有可复用的 `runstatus` enum 变更 migration；0214 计划必须自行写 PostgreSQL 分支（升级 `ALTER TYPE ... ADD VALUE`，降级创建临时 enum 后重铸列）和 SQLite batch 分支，并用 migration 测试固定 SQL/实库行为。
+- Settings 已集中在 `thor_platform/config.py`，委派最大深度/超时应靠 field validator 拒绝非正数，而不是在调用点兜底。
+- Settings 当前没有通用正整数 validator；应为 `AGENT_DELEGATION_MAX_DEPTH` 与 `AGENT_DELEGATION_TIMEOUT_SECONDS` 增加专用 field validator，并在 `backend/tests/test_config.py` 直接构造 Settings 验证 0/负数拒绝和默认值。
+- Agent cancel API 目前只写 Redis key，且现有聚焦测试没有 durable parent cancel 覆盖。应把数据库锁定/Run 状态/wait 取消/直接 child signal 封装进执行服务，route 仅做访问校验和调用，测试同时固定迟到 child result 不复活 parent。
+- Runner 聚焦测试普遍用 `SimpleNamespace` tool call 和 monkeypatch emit/router，可新增独立 `test_runner_durable_delegation.py` 复用这一轻量模式；HTTP Invocation 测试已有真实 client/workspace fixture，适合扩展 WebSocket/root creation parity。
+- checkpoint pause/resume 已在 `test_pause_resume_e2e.py` 固定旧字段往返；schema 4 测试必须同时保留该旧路径，并额外断言 schema 1–3 被接受但不能用于正代数 A2A resume。
+- 当前真实 revision scanner 报单一 head 0213、共 205 个迁移；加入 0214 后应为单一 head 0214、206 个迁移。`backend/tests/test_alembic_revision_scan.py` 中的 203 是其 fake Graph 固定输入，不是当前全仓计数；更新 fake 时只增加该模拟值，同时让真实 scanner 命令作为最终证据。
+- 0214 的 migration 聚焦测试可沿用 0213 的动态 import + in-memory SQLite `Operations.context` 模式；PostgreSQL enum 行为还需在 T17 隔离数据库路径验证，SQLite 单元测试本身不能证明 enum 重铸正确。
+- outbox 测试已有独立 async session factory 与 monkeypatched queue；扩展 Run relay 时必须把 expected enqueue kwargs 加上解析后的 `workspace_id`，并保留 Workflow 既有行为回归。
+- 手工 Agent pause/resume 的真实入口位于 `thor/platform/api/routes_risk.py`，不仅是 `routes_run.py`；计划必须修改该入口，让 generation-0 resume 带完整 workspace/application 和 `manual_resume=True`。
+- T17 文档化 manifest、scope、startup order、rollback boundary 和 predecessor-normalization 都写死到 0213；0214 计划需逐项更新，且加入 PostgreSQL `runstatus` 值/列形状和“有 waiting_children 行时 downgrade 拒绝”的实库断言。
+- 仓库未发现现成 WebSocket `message.create` 测试；共享创建逻辑应先用服务级事务测试固定，再为 `/v1/ws` 补一条真实 websocket parity 用例，覆盖 Invocation、Message.run_id、application/workspace 入队参数，而不是只靠源码断言。
+- `routes_risk.resume_run` 和 tenant unpause 都复用 scheduler `_requeue_paused_run`，因此把身份解析和 `manual_resume=True` 收敛到该 helper 可同时修正两条入口，避免 route 重复逻辑。
+- 主 `client` fixture 基于 HTTPX ASGITransport，不支持 websocket；WebSocket parity 测试要么使用 FastAPI `TestClient` 配独立文件 SQLite/Redis override，要么把 message-create command 提取为可直接异步测试的 handler，再另加最小 wiring 断言。优先后者可避免跨事件循环复用 async engine。
+- W2W `WorkflowEngine.execute` 已提供可直接镜像的 generation/manual stale 判定顺序；Agent Runner 应复用同一代数真值表，但额外要求正代数 checkpoint schema 4/pending batch。
+- Model `ToolCall` 是简单 dataclass，assistant message 通过 `ModelResult.as_message()` 得到稳定 OpenAI 形状；pending batch 应保存该 message 原样，并把 calls 另存规范化 `{id,name,args,state,result}`，恢复时可无模型调用地重建处理游标。
+- queue/worker 现有测试已覆盖 generation marker、lock-fenced PEL、WAITING ACK 与 workflow manual flag，可在同一文件把 manual run resume 和 Agent Runner 参数透传改为红测，避免新建重复基础设施。
+- wait recovery 测试已经固定“parent 后 wait”锁序、终态漏结算、ready 漏唤醒、登记后崩溃和 timeout 不伪造 child 终态；Run handler 应按相同故障矩阵增加平行用例，并额外检查 child Redis cancel signal。
+- 当前根 README 与 Thor README 都必须随任何代码/迁移/测试变更同步；最终文档任务不能只更新本组计划/进度，否则违反仓库强制同步规则。
+- 已完成的实施计划把批准规格映射为 12 个有序任务；实现关键路径为 schema/state → checkpoint → root creation → outbox → wait → delegation transaction → child isolation → parent batch resume → dispatch fence → cancel/recovery → E2E → release gate。
+- 计划路径与类型复核确认 Settings 使用 `thor_platform/config.py`、RunStatus 延续小写 enum member、0214 使用日期前缀迁移名，真实 revision 目标为 206，而动态 Graph 单测的模拟计数只从 203 增至 204。
+
 ## 用户明确方向
 
 1. 仅讨论 Thor；Thor 是数据中台驱动的 Agent 本体。

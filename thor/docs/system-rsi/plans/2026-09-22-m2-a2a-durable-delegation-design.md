@@ -1,6 +1,6 @@
 # M2 Agent→Agent 持久委派设计
 
-**状态：** 方案 A 已确认；书面规格待审阅
+**状态：** 方案 A 与书面规格已批准；运行时尚未实现
 
 **确认日期：** 2026-09-22
 
@@ -263,7 +263,7 @@ agent.delegation.result
 ## 14. 安全与授权
 
 - child、parent、Invocation、wait、Session 和 target Agent 必须属于同一 tenant。
-- 所有可进入 A2A 的 root Run 必须有根 Invocation。HTTP `/v1/messages` 与 WebSocket `message.send` 共用一个 root Run 创建服务，原子写入 Run、根 Invocation 和用户 Message；修复 WebSocket 当前绕过 Invocation 的路径。历史无 Invocation Run 在尝试 delegation 时 fail closed，不临时伪造根谱系。
+- 所有可进入 A2A 的 root Run 必须有根 Invocation。HTTP `/v1/messages` 与 WebSocket `message.create` 共用一个 root Run 创建服务，原子写入 Run、根 Invocation 和用户 Message；修复 WebSocket 当前绕过 Invocation 的路径。历史无 Invocation Run 在尝试 delegation 时 fail closed，不临时伪造根谱系。
 - target 必须是本轮 AgentRegistry 暴露的 `as_tool` Agent；不能仅凭构造工具名调用隐藏或禁用 Agent。
 - child 重新解析当前 Policy、ToolRegistry、Binding 和密钥，不从父 checkpoint 复制权限对象或凭据。
 - 授权在 child 真正执行时已撤销则按当前策略失败关闭；Invocation 保存的定义事实不赋予历史授权。

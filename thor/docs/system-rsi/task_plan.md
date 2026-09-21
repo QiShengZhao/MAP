@@ -79,11 +79,12 @@
 - [x] 移除 Redis Stream 盲裁剪，以原子完成协议清理 handled delivery，并从数据库事实补偿丢失投递。
 - [x] 以显式 `manual_resume` 隔离管理员 generation-0 恢复与系统正代数恢复。
 
-## 2026-09-21：M2 Agent→Agent 独立委派（设计中）
+## 2026-09-21：M2 Agent→Agent 独立委派（规划完成）
 
 - [x] 核对 `ask_agent_*`、`transfer_to_*`、Run checkpoint、Invocation、wait 与 outbox 的当前边界。
 - [x] 确认本切片只持久化 delegation，handoff 保持同一 Run 的产品语义；用户于 2026-09-22 选择方案 A。
 - [x] 冻结 Agent child Run 的输入/输出、父 checkpoint、状态/代数和投递恢复契约。
 - [x] 编写实现级设计并完成占位符、矛盾、范围和歧义自审。
-- [ ] 用户审阅书面规格 `plans/2026-09-22-m2-a2a-durable-delegation-design.md`。
-- [ ] 规格确认后编写 TDD 实施计划，再修改运行时代码。
+- [x] 用户于 2026-09-22 明确回复“批准规格”，完成书面规格审阅。
+- [x] 按已批准规格编写 12 个任务的 TDD 实施计划，并完成路径、类型、范围、占位符和规格覆盖自审。
+- [ ] 用户选择执行方式后再开始运行时代码；当前分支仍只有设计、计划与过程文档变更。
