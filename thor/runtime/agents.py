@@ -53,6 +53,10 @@ class AgentRegistry:
     def get(self, name):
         return self.agents.get(name) or self.agents[self.default_name]
 
+    def get_exact(self, name):
+        """Return only the explicitly named Agent, never the default fallback."""
+        return self.agents.get(name)
+
     def virtual_tool_schemas(self, current):
         schemas = []
         for target in current.handoffs:

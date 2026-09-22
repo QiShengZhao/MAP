@@ -26,7 +26,7 @@ docker-compose.shop.yml
 
 ## 当前开发状态
 
-最新进度：A2A 已完成 Task 1–5。Task 5 已提供独立 run→run wait/result/timeout 协议原语；Task 6–8 尚未把该原语连接到 child Run 原子创建和 Runner 批次恢复，因此完整 A2A 仍不可用。下方 Task 4 时点的长段落保留为阶段证据，其中“尚未接入等待/唤醒”不再表示缺少 wait 原语。
+最新进度：A2A 已完成 Task 1–6。Task 5 提供独立 run→run wait/result/timeout 协议原语，Task 6 已实现 child Run、Invocation、wait、generation-0 outbox、schema-4 父 checkpoint 和父等待态的一次事务创建；Task 7–8 尚未把该服务连接到 Runner 的 child 隔离执行与批次恢复，因此完整 A2A 仍不可用。下方 Task 4 时点的长段落保留为阶段证据，其中“尚未接入等待/唤醒”不再表示缺少 wait 原语。
 
 Thor 已完成 M0 调用身份账本、M2 的 Workflow→Workflow 持久派发与等待/结果恢复切片，以及 A2A 持久委派计划的 Task 1 状态契约、Task 2 checkpoint 批次原语、Task 3 根交互 Run 创建收敛和 Task 4 Run 派发 outbox/恢复基础。0214 为 `Run` 增加委派模式、输入/输出载荷与派发代数，`waiting_children` 进入 Run 状态机和并发配额统计，并增加受正整数校验的深度/超时配置。新 checkpoint 统一写 schema 4，可校验、规范化并防御性复制 schema-1 `pending_tool_batch`，完整保存 assistant 消息、原始有序 tool call ID、调用状态/结果、cursor 与真实 call ID 对应的 evidence；schema 1–3 继续兼容恢复，但无条件视为没有 A2A 批次，`RunState.pending_tool_call` 仍只承载旧审批状态。最终调用会在同一次 checkpoint 写入中清空 pending、把精确 tool result 仅一次写入 history，并保留 versioned `completed_tool_batch_receipt` 及完整结果/evidence；后续 Task 8 负责消费并清除该 receipt，本任务不实现消费逻辑。Runner 的 `commit=False` 路径只返回防御性复制的候选，外部事务提交后才显式发布；默认独占路径通过 `SessionDiscipline` 的 lock/commit 后发布，共享或延迟提交路径不得自动发布。checkpoint 使用 tenant/run/version 乐观 CAS，S3 溢出对象带版本和唯一 writer 后缀，避免 stale writer 覆盖胜者。上述行为已通过本地真实数据库与模拟对象存储定向测试，但 `ask_agent_*` 仍按既有路径内联执行，尚未接入 child Run、等待/唤醒或完整 A2A 运行时，也没有部署。0214 的 PostgreSQL T17 实库排练此前因本机 `127.0.0.1:55439` 拒绝连接而 fail closed。Agent→Agent、Workflow→Agent、Agent→Workflow、根预算、跨类型取消/等待环和稳定公共输出契约仍待后续任务完成。详细边界与验证证据见 [Thor README](thor/README.md) 和 [System RSI 路线](thor/docs/system-rsi/delivery-roadmap.md)。
 
@@ -39,6 +39,8 @@ Task 4 已把 Agent Run 的持久派发生产与恢复基础接入 `ExecutionDis
 Task 4 可靠性补充：新建 HTTP/WebSocket root Run 现在将 Run、Invocation、Message 和 generation-0 outbox 在同一事务提交，提交后的 relay 失败保留可重试 intent 并正常返回创建结果。Run 投递重试耗尽时，匹配租户、调用身份、应用、当前代数与等待状态的执行以 `dispatch_dead` 失败结束，并在同一事务写入脱敏的唯一 `run.failed` 事件；scheduler 也处理历史 dead intent，且先在 SQL 排除 outbox-backed Run 再限制 legacy 扫描批次。WebSocket 与 SSE 在 Pub/Sub 空窗时会按租户补查数据库终态事件，避免订阅建立竞态或 Redis 故障令客户端永久等待。Worker 续租失败或异常会取消当前执行并保留未确认消息；Run 的每次提交和 ACK 前都以当前锁 token 续租校验，失去所有权后回滚未提交状态。Runner 事件先作为 RunEvent 随业务事务提交，只有带锁提交成功后才 best-effort 发布 Redis/Kafka，避免回滚事务产生“幽灵完成”通知。队列完成操作仅删除属于当前 entry 的 marker，保留新补投消息的 marker。上述保障仍是可恢复的至少一次投递，不承诺外部工具副作用恰好执行一次。
 
 Task 5 已在既有 `ExecutionWait` 协议上增加独立的 run→run 等待代数。创建 wait 会按 tenant+ID 从数据库重新解析父子 Run 与双方 Invocation，拒绝不存在的对象、非 Agent 目标、跨 Session/User/Application、非 delegation 模式、错误 root/parent/callsite 和非正恢复代数；幂等重试保持首次 deadline。子 Run 的 completed/failed/cancelled 结果被规范为稳定 schema-1 公共载荷，额外 trace/stack 字段不会进入父结果，首次结算不可覆盖；精确处于 `waiting_children` 且代数相同的父 Run 只获得一个 durable resume outbox。超时记录为 wait `ready` + `timed_out`，返回提交后取消信号但不伪造 child Run 终态或输出。该服务不提交调用者事务，PostgreSQL 路径统一先锁父 Run、再按 ID 锁 wait。当前只完成协议原语，尚未由 Agent delegation 创建事务和 Runner 批次恢复路径调用，因此完整 A2A 仍不可用。
+
+Task 6 新增 `AgentDelegationService`，把一次 `ask_agent_*` 的 child Run、不可变 child Invocation、run→run wait、generation-0 dispatch outbox、父 schema-4 pending batch、父正恢复代数和 `waiting_children` 状态放入同一提交。服务锁定 tenant-scoped parent Run，校验 Session/workspace/user/application、父 Invocation 完整谱系、当前 caller 和精确 target 授权；target 必须启用、`as_tool` 且确实在本轮 Agent Registry 暴露集合，未知名称不会 fallback 到默认 Agent。Invocation 深度迭代校验唯一根、缺失父项、跨租户链和环，并在写 child 前执行上限。相同 callsite/target/规范化 question 的重试复用既有 child/wait/outbox，参数漂移 fail closed；任一创建边界失败整体回滚。handoff 后的当前 caller 可继续在同一根 Run 内委派，不会被错误要求等于根 Invocation 的初始 Agent。该服务目前尚未接入 Runner，不能据此声明 `ask_agent_*` 已改走 durable child。
 
 ## 快速启动
 

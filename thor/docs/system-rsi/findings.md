@@ -195,3 +195,14 @@
 - `ExecutionWait.status` 的既有数据库约束没有 `timed_out`。超时事实应表达为 wait `ready` + `result_status=timed_out`，并保持 child Run 未被伪装为 cancelled；提交后取消属于 Task 10 的独立控制信号。
 - resume intent 的充分条件是父 Run 正处于 `waiting_children`、wait 的正 `resume_generation` 与父当前代数精确相等。状态或代数不匹配时仍可保存 child 结果，但绝不能唤醒父执行。
 - 与 W2W 相同，PostgreSQL 路径必须遵守 parent Run 后 active waits(id) 的稳定锁序；失败和取消也需要与 completed 相同的 exactly-one durable resume 证据。
+
+## M2 A2A 原子 delegation start 实施审计（2026-09-22）
+
+- `AgentRegistry.get` 的默认 fallback 适合交互兼容，但不能用于 Agent-as-tool 授权；委派路径必须调用永不 fallback 的 exact lookup，并同时检查 target 是否进入 Registry 的 `agent_tools` 暴露集合。
+- 同一 Run handoff 后当前 caller Agent 可以不同于根 Invocation 初始 target。把 caller 强制绑定到根 target 会错误禁止 handoff 后委派；正确边界是 caller 必须是当前 tenant/application Registry 的显式 Agent，而 Invocation 继续标识 Run 的不可变根谱系。
+- 仅检查 `root_invocation_id` 字段不够。深度校验必须实际遍历 tenant-scoped parent links，确认最终只到达声明的根，并拒绝缺失父项、跨租户断链、root 漂移、环和无界链。
+- 原子边界必须同时覆盖 child Run、child Invocation、wait、initial outbox、父 checkpoint 和父 generation/status。任一服务 flush 失败都由 delegation service 统一 rollback；Redis relay 不参与提交事务。
+- 幂等身份是 parent Invocation + `agent-tool:<tool_call_id>`，但复用还要核对 child、wait、outbox、parent generation/status、target、caller/turn 和规范化 question；存在不完整图时不能“补一半”，而应 fail closed 交给恢复/诊断路径。
+- assistant message 与结构化 ordered calls 是两份输入，不能只比较 tool call ID；必须解析并逐项比较 ID、名称和参数，否则可把模型实际生成的普通工具伪装成 `ask_agent_*`。
+- `asyncio.CancelledError` 不属于 `Exception`。在 child 事实已 flush 后取消时必须显式执行 shielded rollback；commit 结果不确定时，下一次相同 callsite 依靠完整持久图幂等核验收敛。
+- PostgreSQL 以 parent Run、Session、parent Invocation 的顺序加行锁；SQLite 在 service 自己尚未持有事务时先取 `BEGIN IMMEDIATE`，使同进程/同数据库并发 start 在读取 callsite 前串行化。已有外层 SQLite 事务仍由事务所有者负责串行调用该 Runner-internal service。

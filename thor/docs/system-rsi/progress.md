@@ -180,3 +180,12 @@
 - 超时把 wait 结算为 `ready/timed_out`，保留 child Run 的真实状态和输出，并把 child ID 作为外层事务提交后的取消信号；迟到终态不会覆盖超时结果。PostgreSQL mutation 统一先锁父 Run、再按 ID 锁 active waits。
 - TDD 明确记录初始 11 failures、身份边界追加 3 failures、deadline/结果净化追加 2 failures，以及持久对象解析/非 Agent 追加 3 failures。最终 `backend/tests/test_execution_waits.py` 为 30 passed、2 warnings；与 Workflow/W2W 相邻套件合并运行 95 passed、5 warnings。修改模块 py_compile（隔离 pycache）与 `git diff --check` 通过。
 - 本任务只提供 wait/result/timeout 原语；Task 6 的 child Run 原子创建、Task 7 的 Runner 委派隔离和 Task 8 的批次恢复尚未接线，不宣称完整 A2A 可用或已部署。
+
+## 2026-09-22：M2 A2A Task 6 原子 delegation start（定向切片完成）
+
+- Agent Registry 增加精确查询，未知名称不再经默认 Agent fallback；委派 target 必须存在于 tenant/application Registry、启用、`as_tool` 且出现在当前暴露集合。
+- Invocation 深度函数逐级按 tenant+ID 读取父链，根为 depth 0，检测缺失父项、跨租户断链、root 不一致、环和遍历上限。父深度达到配置上限时，在创建任何 child 事实前拒绝。
+- `AgentDelegationService.start` 锁定 parent Run，验证 Session/workspace/user/application 与父 Invocation，然后在同一事务创建 schema-1 delegation child Run、child Invocation、run wait、generation-0 outbox 和 schema-4 父 pending batch，并推进父 generation 与 `waiting_children`。
+- 重试按 `agent-tool:<tool_call_id>` 查找持久 child Invocation；相同 target 与规范化 question 复用 child/wait/outbox，target/question/turn/caller 或持久图漂移 fail closed。handoff 后当前 caller 可在同一 Run 委派，不要求等于根 Invocation 的初始 Agent。
+- 事务注入覆盖 child Run、Invocation、wait、outbox、checkpoint 和 parent transition，取消路径执行 shielded rollback；另以独立事务证明 commit 前看不到 child outbox，并验证 SQLite 并发相同 callsite 收敛为一个 child。assistant 批次逐项核对 ID/name/args，幂等重试完整校验 parent lineage、child、Invocation、wait、outbox 与 schema-4 checkpoint 持久图。专项最终为 33 passed、2 warnings；专项与 Invocation 最终组合为 35 passed、4 warnings；更广的 root Run/Invocation/wait 相邻套件在最后一项 lineage 用例加入前合并运行 88 passed、4 warnings。修改模块 py_compile 与 `git diff --check` 通过，最终独立复审 Ready: Yes。
+- 当前只完成可调用服务；Task 7–8 尚未让 Runner 使用它、执行隔离 child 或消费恢复批次，不宣称 `ask_agent_*` 的线上行为已经改变。
