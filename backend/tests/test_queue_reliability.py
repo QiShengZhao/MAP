@@ -765,6 +765,65 @@ async def test_run_worker_reclaims_current_delivery_for_running_run(
     assert executed == [{"resume": False}]
 
 
+async def test_run_worker_acks_old_generation_for_running_run_without_execution(
+        scheduler_db_factory, monkeypatch):
+    from thor.execution import dispatch_outbox as outbox_mod
+
+    async with scheduler_db_factory() as db:
+        session = Session(
+            id="old-generation-session", tenant_id="t1", workspace_id="w1",
+            user_id="u1", application_id="app1")
+        run = Run(
+            id="old-generation-run", tenant_id="t1",
+            session_id=session.id, user_id="u1", application_id="app1",
+            status=RunStatus.running, dispatch_generation=2,
+            invocation_id="old-generation-invocation")
+        invocation = ExecutionInvocation(
+            id="old-generation-invocation", tenant_id="t1",
+            root_invocation_id="old-generation-invocation",
+            execution_kind="run", execution_id=run.id,
+            application_id="app1", target_kind="agent",
+            target_id="agent-1")
+        old_intent = ExecutionDispatchOutbox(
+            id="old-generation-intent", tenant_id="t1",
+            invocation_id=invocation.id, execution_kind="run",
+            execution_id=run.id, application_id="app1", resume=True,
+            dispatch_generation=1, status="dispatched",
+            dispatched_at=datetime.utcnow())
+        db.add_all([session, run, invocation, old_intent])
+        await db.commit()
+
+    class _MustNotExecute:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("old generation delivery executed")
+
+    completions = []
+
+    async def _complete(entry_id, run_id, dispatch_generation=0, **kwargs):
+        completions.append((entry_id, run_id, dispatch_generation, kwargs))
+
+    async def _relay(**kwargs):
+        return 0
+
+    monkeypatch.setattr(worker, "Runner", _MustNotExecute)
+    monkeypatch.setattr(worker, "DistributedLock",
+                        lambda *args, **kwargs: _FakeLock())
+    monkeypatch.setattr(worker.RunQueue, "complete", _complete)
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxRelay, "dispatch_due", _relay)
+
+    await worker.handle("old-generation-entry", {
+        "tenant_id": "t1", "run_id": run.id, "workspace_id": "w1",
+        "application_id": "app1", "kind": "run", "resume": True,
+        "manual_resume": False, "dispatch_generation": 1,
+    }, __import__("asyncio").Semaphore(1))
+
+    assert completions == [(
+        "old-generation-entry", run.id, 1,
+        {"kind": "run", "resume": True, "manual_resume": False},
+    )]
+
+
 async def test_workflow_worker_propagates_explicit_manual_resume(monkeypatch):
     from thor.execution import dispatch_outbox as outbox_mod
     from thor.execution import workflow as workflow_mod

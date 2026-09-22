@@ -279,7 +279,7 @@ class ExecutionDispatchOutboxService:
                 # A worker may die after Runner transitioned the Run but
                 # before ACK.  The PEL claimant is still the current delivery
                 # when its durable generation/mode matches.
-                return True
+                return int(run.dispatch_generation or 0) == generation
             try:
                 _validate_run_dispatch(
                     run,
