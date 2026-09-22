@@ -1,8 +1,10 @@
 import json
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from thor.domain.models import (ExecutionDispatchOutbox, ExecutionInvocation,
@@ -250,9 +252,8 @@ async def test_recover_unqueued_runs_fails_closed_on_incomplete_identity(
     assert await redis.xlen(queue_mod.STREAM) == 0
 
 
-async def test_requeue_paused_run_uses_exact_manual_resume_identity(
-        scheduler_db_factory, monkeypatch):
-    sent = []
+async def test_requeue_paused_run_converts_dispatched_initial_outbox(
+        scheduler_db_factory, redis, monkeypatch):
     async with scheduler_db_factory() as db:
         session = Session(
             id="paused-session", tenant_id="t1", workspace_id="w1",
@@ -260,26 +261,226 @@ async def test_requeue_paused_run_uses_exact_manual_resume_identity(
         run = Run(
             id="paused-run", tenant_id="t1", session_id=session.id,
             user_id="u1", application_id="app1", status=RunStatus.paused,
-            dispatch_generation=0)
-        db.add_all([session, run])
+            dispatch_generation=0, invocation_id="paused-invocation")
+        invocation = ExecutionInvocation(
+            id="paused-invocation", tenant_id="t1",
+            root_invocation_id="paused-invocation", execution_kind="run",
+            execution_id=run.id, application_id="app1",
+            target_kind="agent", target_id="agent-1")
+        outbox = ExecutionDispatchOutbox(
+            id="paused-initial-outbox", tenant_id="t1",
+            invocation_id=invocation.id, execution_kind="run",
+            execution_id=run.id, application_id="app1", resume=False,
+            dispatch_generation=0, status="dispatched", attempts=1,
+            dispatched_at=datetime.utcnow(),
+            locked_at=datetime.utcnow(), lock_token="old-lease",
+            last_error="old-error")
+        db.add_all([session, run, invocation, outbox])
         await db.commit()
 
-    async def _enqueue(*args, **kwargs):
-        sent.append((args, kwargs))
-        return True
-
-    monkeypatch.setattr(queue_mod.RunQueue, "enqueue", _enqueue)
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+    initial_marker = queue_mod.RunQueue.dispatch_key(
+        "paused-run", 0, kind="run", resume=False,
+        manual_resume=False)
+    manual_marker = queue_mod.RunQueue.dispatch_key(
+        "paused-run", 0, kind="run", resume=True,
+        manual_resume=True)
+    await redis.set(initial_marker, "stale-initial")
+    await redis.delete(initial_marker)
 
     await scheduler._requeue_paused_run(run)
 
-    assert sent == [(('t1', 'paused-run'), {
-        "workspace_id": "w1", "application_id": "app1",
-        "kind": "run", "resume": True, "manual_resume": True,
-        "dispatch_generation": 0,
-    })]
+    assert not await redis.exists(initial_marker)
+    assert await redis.exists(manual_marker)
+    entries = await redis.xrange(queue_mod.STREAM)
+    assert len(entries) == 1
+    payload = json.loads(entries[0][1]["data"])
+    assert payload["resume"] is True
+    assert payload["manual_resume"] is True
+    assert payload["dispatch_generation"] == 0
+
     async with scheduler_db_factory() as db:
         stored = await db.get(Run, "paused-run")
         assert stored.status == RunStatus.queued
+        intents = list((await db.scalars(select(
+            ExecutionDispatchOutbox).where(
+                ExecutionDispatchOutbox.execution_id == "paused-run"
+            ))).all())
+        assert len(intents) == 1
+        intent = intents[0]
+        assert intent.id == "paused-initial-outbox"
+        assert intent.resume is True
+        assert intent.status == "dispatched"
+        assert intent.dispatched_at is not None
+        assert intent.locked_at is None
+        assert intent.lock_token == ""
+        assert intent.last_error == ""
+
+
+async def test_requeue_paused_run_keeps_manual_intent_after_relay_failure(
+        scheduler_db_factory, redis, monkeypatch):
+    async with scheduler_db_factory() as db:
+        session = Session(
+            id="retry-session", tenant_id="t1", workspace_id="w1",
+            user_id="u1", application_id="app1")
+        run = Run(
+            id="retry-paused-run", tenant_id="t1", session_id=session.id,
+            user_id="u1", application_id="app1", status=RunStatus.paused,
+            dispatch_generation=0, invocation_id="retry-invocation")
+        invocation = ExecutionInvocation(
+            id="retry-invocation", tenant_id="t1",
+            root_invocation_id="retry-invocation", execution_kind="run",
+            execution_id=run.id, application_id="app1",
+            target_kind="agent", target_id="agent-1")
+        outbox = ExecutionDispatchOutbox(
+            id="retry-initial-outbox", tenant_id="t1",
+            invocation_id=invocation.id, execution_kind="run",
+            execution_id=run.id, application_id="app1", resume=False,
+            dispatch_generation=0, status="dispatched", attempts=1,
+            dispatched_at=datetime.utcnow())
+        db.add_all([session, run, invocation, outbox])
+        await db.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+    initial_marker = queue_mod.RunQueue.dispatch_key(
+        run.id, 0, kind="run", resume=False, manual_resume=False)
+    manual_marker = queue_mod.RunQueue.dispatch_key(
+        run.id, 0, kind="run", resume=True, manual_resume=True)
+    async def _redis_unavailable(*args, **kwargs):
+        raise ConnectionError("redis unavailable")
+
+    with monkeypatch.context() as relay_failure:
+        relay_failure.setattr(
+            queue_mod.RunQueue, "enqueue", _redis_unavailable)
+        await scheduler._requeue_paused_run(run)
+
+    async with scheduler_db_factory() as db:
+        stored = await db.get(Run, run.id)
+        intent = await db.get(ExecutionDispatchOutbox, outbox.id)
+        assert stored.status == RunStatus.queued
+        assert intent.resume is True
+        assert intent.status == "pending"
+        assert intent.dispatched_at is None
+        assert intent.locked_at is None
+        assert intent.lock_token == ""
+        assert intent.last_error.startswith("queue_unavailable:")
+        intent.status = "dispatched"
+        intent.dispatched_at = datetime.utcnow()
+        await db.commit()
+
+    assert not await redis.exists(initial_marker)
+    assert not await redis.exists(manual_marker)
+    assert await scheduler.ExecutionDispatchOutboxRelay.rearm_missing_deliveries(
+        limit=1) == 1
+
+    assert await scheduler.ExecutionDispatchOutboxRelay.dispatch_due(
+        limit=1, execution_id=run.id) == 1
+    assert not await redis.exists(initial_marker)
+    assert await redis.exists(manual_marker)
+
+
+async def test_requeue_paused_run_rolls_back_on_contradictory_outbox_identity(
+        scheduler_db_factory, redis, monkeypatch):
+    from thor.execution.dispatch_outbox import DispatchOutboxError
+
+    async with scheduler_db_factory() as db:
+        session = Session(
+            id="conflict-session", tenant_id="t1", workspace_id="w1",
+            user_id="u1", application_id="app1")
+        run = Run(
+            id="conflict-paused-run", tenant_id="t1",
+            session_id=session.id, user_id="u1", application_id="app1",
+            status=RunStatus.paused, dispatch_generation=0,
+            invocation_id="conflict-invocation")
+        invocation = ExecutionInvocation(
+            id="conflict-invocation", tenant_id="t1",
+            root_invocation_id="conflict-invocation",
+            execution_kind="run", execution_id=run.id,
+            application_id="app1", target_kind="agent",
+            target_id="agent-1")
+        outbox = ExecutionDispatchOutbox(
+            id="conflict-initial-outbox", tenant_id="t1",
+            invocation_id=invocation.id, execution_kind="run",
+            execution_id=run.id, application_id="different-app",
+            resume=False, dispatch_generation=0, status="dispatched",
+            dispatched_at=datetime.utcnow())
+        db.add_all([session, run, invocation, outbox])
+        await db.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+    with pytest.raises(DispatchOutboxError):
+        await scheduler._requeue_paused_run(run)
+
+    async with scheduler_db_factory() as db:
+        stored = await db.get(Run, run.id)
+        intent = await db.get(ExecutionDispatchOutbox, outbox.id)
+        assert stored.status == RunStatus.paused
+        assert intent.resume is False
+        assert intent.status == "dispatched"
+    assert await redis.xlen(queue_mod.STREAM) == 0
+
+
+async def test_requeue_paused_legacy_run_creates_manual_outbox(
+        scheduler_db_factory, redis, monkeypatch):
+    async with scheduler_db_factory() as db:
+        session = Session(
+            id="legacy-paused-session", tenant_id="t1", workspace_id="w1",
+            user_id="u1", application_id="app1")
+        run = Run(
+            id="legacy-paused-run", tenant_id="t1",
+            session_id=session.id, user_id="u1", application_id="app1",
+            status=RunStatus.paused, dispatch_generation=0,
+            invocation_id="legacy-paused-invocation")
+        invocation = ExecutionInvocation(
+            id="legacy-paused-invocation", tenant_id="t1",
+            root_invocation_id="legacy-paused-invocation",
+            execution_kind="run", execution_id=run.id,
+            application_id="app1", target_kind="agent",
+            target_id="agent-1")
+        db.add_all([session, run, invocation])
+        await db.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+    await scheduler._requeue_paused_run(run)
+
+    async with scheduler_db_factory() as db:
+        stored = await db.get(Run, run.id)
+        intent = await db.scalar(select(ExecutionDispatchOutbox).where(
+            ExecutionDispatchOutbox.execution_id == run.id))
+        assert stored.status == RunStatus.queued
+        assert intent is not None
+        assert intent.invocation_id == invocation.id
+        assert intent.application_id == "app1"
+        assert intent.resume is True
+        assert intent.dispatch_generation == 0
+        assert intent.status == "dispatched"
+    assert await redis.exists(queue_mod.RunQueue.dispatch_key(
+        run.id, 0, kind="run", resume=True, manual_resume=True))
+
+
+async def test_requeue_paused_legacy_run_without_invocation_fails_closed(
+        scheduler_db_factory, redis, monkeypatch):
+    async with scheduler_db_factory() as db:
+        session = Session(
+            id="incomplete-paused-session", tenant_id="t1",
+            workspace_id="w1", user_id="u1", application_id="app1")
+        run = Run(
+            id="incomplete-paused-run", tenant_id="t1",
+            session_id=session.id, user_id="u1", application_id="app1",
+            status=RunStatus.paused, dispatch_generation=0)
+        db.add_all([session, run])
+        await db.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+    with pytest.raises(ValueError, match="invocation"):
+        await scheduler._requeue_paused_run(run)
+
+    async with scheduler_db_factory() as db:
+        stored = await db.get(Run, run.id)
+        assert stored.status == RunStatus.paused
+        assert await db.scalar(select(ExecutionDispatchOutbox.id).where(
+            ExecutionDispatchOutbox.execution_id == run.id)) is None
+    assert await redis.xlen(queue_mod.STREAM) == 0
 
 
 class _FakeLock:

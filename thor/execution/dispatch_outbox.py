@@ -165,8 +165,27 @@ class ExecutionDispatchOutboxService:
             if (
                 existing.invocation_id != invocation.id
                 or existing.application_id != application_id
-                or bool(existing.resume) != bool(resume)
             ):
+                raise DispatchOutboxError(
+                    "existing run dispatch intent contradicts requested facts")
+            if resume and manual_resume and generation == 0:
+                if not existing.resume:
+                    if existing.status != "dispatched":
+                        raise DispatchOutboxError(
+                            "initial run dispatch is not settled")
+                elif existing.status in {"pending", "dispatching"}:
+                    return existing
+                existing.resume = True
+                existing.status = "pending"
+                existing.attempts = 0
+                existing.available_at = datetime.utcnow()
+                existing.dispatched_at = None
+                existing.locked_at = None
+                existing.lock_token = ""
+                existing.last_error = ""
+                await db.flush()
+                return existing
+            if bool(existing.resume) != bool(resume):
                 raise DispatchOutboxError(
                     "existing run dispatch intent contradicts requested facts")
             return existing

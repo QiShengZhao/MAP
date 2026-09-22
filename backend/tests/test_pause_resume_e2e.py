@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from thor.domain.models import Run, RunState, RunStatus, Session
+from thor.domain.models import (ExecutionInvocation, Run, RunState, RunStatus,
+                                Session)
 from thor.execution.runner import Runner
 from thor.runtime import state as state_mod
 from thor.runtime.state import Checkpoint, StateService, load_checkpoint, save_checkpoint
@@ -182,8 +183,15 @@ async def test_resume_api_requeues_paused_run(client, pause_resume_ctx, monkeypa
         run = Run(
             id="run-pause-2", tenant_id=reg["tenant_id"], session_id="s2",
             user_id=reg["user_id"], application_id="pause-app",
-            status=RunStatus.paused, paused_at=datetime.utcnow())
-        db.add_all([session, run])
+            status=RunStatus.paused, paused_at=datetime.utcnow(),
+            invocation_id="run-pause-2-invocation")
+        invocation = ExecutionInvocation(
+            id="run-pause-2-invocation", tenant_id=reg["tenant_id"],
+            root_invocation_id="run-pause-2-invocation",
+            execution_kind="run", execution_id=run.id,
+            application_id="pause-app", target_kind="agent",
+            target_id="agent-1")
+        db.add_all([session, run, invocation])
         await db.commit()
 
     monkeypatch.setattr(queue_mod, "redis_client", redis)

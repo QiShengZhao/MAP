@@ -6,8 +6,12 @@ from sqlalchemy import select, update
 
 from thor_platform.config import settings
 from thor.domain.models import (ApprovalRequest, ApprovalStatus,
-                                ExecutionDispatchOutbox, Run, RunStatus,
-                                Session)
+                                ExecutionDispatchOutbox, ExecutionInvocation,
+                                Run, RunStatus, Session)
+from thor.execution.dispatch_outbox import (
+    ExecutionDispatchOutboxRelay,
+    ExecutionDispatchOutboxService,
+)
 from thor.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from thor_platform import db as db_mod
 from thor_platform.redis_client import get_redis, redis_client
@@ -122,19 +126,43 @@ async def _requeue_paused_run(run: Run) -> None:
             or int(stored.dispatch_generation or 0) != 0
         ):
             raise ValueError("paused run session identity is invalid")
+        if not str(stored.invocation_id or "").strip():
+            raise ValueError("paused run invocation identity is invalid")
+        invocation = await db.scalar(select(ExecutionInvocation).where(
+            ExecutionInvocation.id == stored.invocation_id,
+            ExecutionInvocation.tenant_id == tenant_id,
+            ExecutionInvocation.execution_kind == "run",
+            ExecutionInvocation.execution_id == run_id,
+        ))
+        if invocation is None:
+            raise ValueError("paused run invocation identity is invalid")
         try:
             await transition(
                 db, run_id, "paused", "queued", reason="auto-resume",
                 commit=False)
         except (StaleTransition, InvalidTransition):
             return
+        await db.refresh(stored)
         workspace_id = str(session.workspace_id)
         application_id = str(stored.application_id)
+        await ExecutionDispatchOutboxService.enqueue_run(
+            db,
+            run=stored,
+            invocation=invocation,
+            tenant_id=tenant_id,
+            application_id=application_id,
+            workspace_id=workspace_id,
+            resume=True,
+            manual_resume=True,
+            dispatch_generation=0,
+        )
         await db.commit()
-    await RunQueue.enqueue(
-        tenant_id, run_id, workspace_id=workspace_id,
-        application_id=application_id, kind="run", resume=True,
-        manual_resume=True, dispatch_generation=0)
+    try:
+        await ExecutionDispatchOutboxRelay.dispatch_due(
+            limit=1, execution_id=run_id)
+    except Exception:
+        log.warning(
+            "manual resume relay unavailable; run_id=%s", run_id)
     log.info("run %s requeued for resume", run_id)
 
 
