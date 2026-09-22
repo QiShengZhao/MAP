@@ -90,4 +90,5 @@
 - [x] 用户的持续目标为“按文档开发”，采用 subagent-driven-development 与 TDD 开始按 12 个任务连续实施。
 - [x] Task 1：完成 0214 Run schema/state/settings/quota、PostgreSQL enum fail-closed 迁移、T17 扩展和 README 同步；规格与质量双审通过。
 - [x] Task 2：升级 checkpoint envelope 至 schema 4，实现版本化 `pending_tool_batch`、最终批次回执、提交后发布、CAS 与 schema 1–3 兼容；规格和质量复审通过，主代理最终验收为聚焦 101 passed、邻接 32 passed。
-- [ ] Task 3–12：按批准实施计划继续完成 root creation、Run outbox/wait、A2A transaction、child isolation、batch resume、generation fence、cancel/recovery、E2E 和 release gates。
+- [x] Task 3：HTTP 与 WebSocket 共用根 Run 创建服务，原子写 Run/Invocation/Message；应用注册、Agent 定义和 Session 身份按租户/环境/应用/用户 fail closed，规格与质量复审通过。
+- [ ] Task 4–12：按批准实施计划继续完成 Run outbox/wait、A2A transaction、child isolation、batch resume、generation fence、cancel/recovery、E2E 和 release gates。

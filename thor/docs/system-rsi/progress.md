@@ -153,3 +153,12 @@
 - `commit=False` 返回 detached candidate，不提前改变调用者 checkpoint 或 Runner；默认路径在 SessionDiscipline lock 内完成持久提交和内存发布，外部事务必须显式在提交后发布。Runner 单调跟踪 checkpoint version，拒绝过期及同版本冲突发布。
 - 独立规格复审和最终质量复审均通过。主代理在最终 HEAD 独立运行：`test_runner_tool_cache.py` + `test_pause_resume_e2e.py` 为 101 passed、4 warnings；Runner/session/roadmap 邻接组为 32 passed、4 warnings；`git diff --check` 与修改模块 compileall 通过。
 - 并发数据库证据基于测试 SQLite，对象存储证据使用本地模拟；生产 PostgreSQL/S3、Task 8 回执消费及完整 A2A 生命周期仍未验证或实现，不能据此宣称 A2A 已完成。
+
+## 2026-09-22：M2 A2A Task 3 根 Run 创建收敛（定向切片完成）
+
+- 提交 `fd630c2` 新增共享 root creation 服务；HTTP `/v1/messages` 和 WebSocket `message.create` 都在同一平台事务中创建 interactive Run、根 ExecutionInvocation 和输入 Message，Message 绑定精确 run_id，提交成功后才按精确 workspace/application 入队。
+- 应用注册在任何平台 Session 变更前通过 AGENT_CONTROL 租户会话按 application/tenant/environment 查询，只接受 active；未注册、跨租户、错环境、inactive/retired 均返回不泄露存在性的错误，且不创建记录、不入队。
+- AgentDef 根身份哈希与 Runner 实际执行都按 tenant/application 加载，避免不同应用的同名 Agent 串用；旧调用者未传 application_id 时仍保留租户级兼容路径。
+- 已有 Session 复用额外要求 user、tenant、workspace 和 application 全部匹配；其他工作区成员的 Session 在 HTTP/WS 均以不透明 `session not found` 拒绝，不再产生 500 或断开命令循环。
+- 规格与最终质量复审均通过。主代理验证：Task 3/Invocation 21 passed、4 warnings；Task 2 Runner/checkpoint 101 passed、4 warnings；Runner/session/roadmap 邻接 32 passed、4 warnings；修改模块 compileall 和 `git diff --check` 通过。
+- 分库证据来自独立 PLATFORM/AGENT_CONTROL SQLite 文件；生产 PostgreSQL、Redis 入队、应用状态跨库竞态和完整 A2A 委派仍未做生产验证。scheduler 恢复时的精确 workspace/application 重建属于 Task 4。

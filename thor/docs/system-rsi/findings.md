@@ -170,3 +170,11 @@
 - turn 一致性不能只放在 `StateService.checkpoint`，因为暂停路径直接调用 save/load。schema-4 envelope 现在在保存与恢复两侧统一比较外层 turn 和 pending/receipt batch turn，避免错误轮次在恢复后重放。
 - JSON 往返不能静默把非字符串 mapping key 转成字符串；checkpoint 先递归拒绝非字符串 key，再执行 JSON 安全副本，避免证据身份在持久化时被隐式改写。
 - 质量审查先后发现最终结果保留、事务后发布、CAS/S3 竞争、非字符串 key、真实持久化测试、caller checkpoint 回滚、turn 绕过和乱序发布问题；修复后最终规格与质量复审均 PASS。生产 PostgreSQL/S3 仍是后续集成门禁，不由本地 SQLite/模拟对象存储替代。
+
+## M2 A2A 根 Run 创建实施审计（2026-09-22）
+
+- “application_id 非空”不等于已授权应用。根入口必须在 Session 创建前按 application/tenant/environment 查询 AGENT_CONTROL 权威库并要求 active；在平台数据库上查询控制面表会在单库测试中通过、分库部署中失效。
+- 应用身份还必须贯穿 Agent 选择。只在入口校验应用、却让 AgentRegistry 按租户加载，会使不同应用的同名 Agent 覆盖并造成 Invocation definition digest 与 Runner 实际执行定义分叉；入口和 Runner 现共用 tenant/application 作用域。
+- Workspace 成员资格不等于可以续写其他成员的 Session。`check_session_access` 后仍需比较 session.user_id；入口提前返回不透明 404/错误，避免底层一致性校验升级成 HTTP 500 或 WebSocket 断线。
+- 跨 AGENT_CONTROL 与 PLATFORM 的应用校验和运行创建无法组成单数据库事务；当前顺序是先只读验证控制面、立即关闭控制面会话，再进行平台原子写。应用状态在两步间改变的竞态仍需后续版本/策略快照或执行时复核治理，不在 Task 3 伪装为跨库原子性。
+- 规格列出的六文件范围因 fail-closed 行为使既有 Invocation 邻接测试前置条件过期而扩展；该测试只补注册 active application，保留原 Invocation 断言。后续质量修复又最小扩展 AgentRegistry 与 Runner，使身份哈希和实际执行一致；未接入 outbox、wait、child Run 或 Task 4 行为。
