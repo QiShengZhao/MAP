@@ -71,18 +71,26 @@ require_value COMMERCE_DELIVERY_E2E_EVIDENCE
 
 docker compose config --quiet
 "$PYTHON_BIN" thor/scripts/check_alembic_revisions.py
-"$PYTHON_BIN" -m pytest -q --no-cov \
+"$PYTHON_BIN" -m pytest -c thor/pytest.ini -o addopts='' -q \
   backend/tests/test_mapstore_boundary.py \
+  backend/tests/test_shop_deployment_contract.py \
   backend/tests/test_platform_commerce_contract.py \
   backend/tests/test_payment_channels.py \
   backend/tests/test_payment_routing.py \
   backend/tests/test_shop_discovery_contract.py \
+  backend/tests/test_t12_strict_quote_gate.py \
+  backend/tests/test_t12_quote_snapshot_contract.py \
+  backend/tests/test_shop_checkout_snapshot_contract.py \
+  backend/tests/test_refund_money_safety.py \
+  backend/tests/test_storefront_publishing.py \
   backend/tests/test_shop_release_gate.py
 
 if [[ "${SKIP_WEBFRONT_BUILD:-0}" != "1" ]]; then
   npm --prefix thor/webfront install --ignore-scripts
-  npm --prefix MAPstore/webfront install --ignore-scripts
+  npm --prefix MAPstore/webfront ci --ignore-scripts
   npm --prefix thor/webfront run typecheck
+  npm --prefix MAPstore/webfront run verify:development -- --scope unit
+  npm --prefix MAPstore/webfront run typecheck
   npm --prefix MAPstore/webfront run build
 fi
 

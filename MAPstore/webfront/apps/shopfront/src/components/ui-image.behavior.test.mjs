@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import { fileURLToPath } from "node:url";
 import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 
-const domRequire = createRequire(`${process.env.MAP_DOM_TOOLS || "/private/tmp/map-support-dom"}/package.json`);
-const { JSDOM } = domRequire("jsdom");
 
 test("Img mounts without React DOM warnings and preserves native image priority semantics", async () => {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/store/" });

@@ -282,9 +282,17 @@ def test_erp_navigation_separates_traditional_commerce_from_extensions() -> None
     entries = dict(re.findall(
         r'\{ route: "([^"]+)"[^}]*?permission: "([^"]+)"', source))
     assert entries["/logistics"] == "erp.fulfillment"
-    assert entries["/order-operations"] == "erp.fulfillment"
-    assert entries["/warehouse-routing"] == "erp.fulfillment"
-    assert entries["/inventory-integrity"] == "erp.inventory"
+    assert entries["/orders"] == "erp.fulfillment"
+    assert entries["/stock"] == "erp.inventory"
+    for legacy, target in {
+        "/order-operations": "/orders?tab=operations",
+        "/warehouse-routing": "/logistics?tab=routing",
+        "/inventory-integrity": "/stock?tab=integrity",
+        "/fulfillment": "/logistics?tab=fulfillment",
+        "/carriers": "/logistics?tab=carriers",
+    }.items():
+        assert f'"{legacy}": "{target}"' in source
+        assert legacy not in entries
     # The ecommerce X application must remain independently operable.  Agent
     # automation lives behind its own application boundary and is not a route,
     # permission, or runtime dependency of the production ERP shell.
@@ -298,23 +306,29 @@ def test_erp_navigation_separates_traditional_commerce_from_extensions() -> None
     fulfillment_guard = app.split(
         '<Route element={<RoleRoute permission="erp.fulfillment" />}>', 1)[1].split(
             "</Route>", 1)[0]
-    inventory_guard = app.split(
-        '<Route element={<RoleRoute permission="erp.inventory" />}>', 1)[1].split(
+    workspace_guard = app.split(
+        '<Route element={<WorkspaceRoute />}>', 1)[1].split(
             "</Route>", 1)[0]
-    for route in ("/logistics", "/fulfillment-pda", "/carriers",
-                  "/fulfillment", "/fulfillment-rules",
-                  "/order-operations", "/warehouse-routing"):
-        assert f'path="{route}"' in fulfillment_guard
-    assert 'path="/inventory-integrity"' in inventory_guard
-    assert 'path="/fulfillment" element={<Navigate to="/logistics?tab=fulfillment" replace />}' in app
-    assert 'path="/carriers" element={<Navigate to="/logistics?tab=carriers" replace />}' in app
+    assert 'path="/fulfillment-pda"' in fulfillment_guard
+    for route in ("/logistics", "/orders", "/stock"):
+        assert f'path="{route}"' in workspace_guard
+    assert "canAccessErpRoute(pathname, session.role, session.isPlatformAdmin)" in app
+    assert "Object.keys(ERP_LEGACY_ROUTE_COMPAT).map" in app
+    assert "element={<LegacyWorkspaceRedirect />}" in app
+    orders = (MAPSTORE / "webfront/apps/erp/src/pages/OrderCenterPage.tsx").read_text()
+    assert 'key: "operations"' in orders and 'content: <OrderOperationsPage />' in orders
+    tabs = (MAPSTORE / "webfront/apps/erp/src/components/WorkspaceTabs.tsx").read_text()
+    assert "canAccessWorkspaceTab(" in tabs
+    assert "if (selected && !permitted)" in tabs
 
 
 def test_erp_user_facing_name_is_commerce_workspace() -> None:
     layout = (MAPSTORE / "webfront/apps/erp/src/components/Layout.tsx").read_text(encoding="utf-8")
     login = (MAPSTORE / "webfront/apps/erp/src/pages/LoginPage.tsx").read_text(encoding="utf-8")
     html = (MAPSTORE / "webfront/apps/erp/index.html").read_text(encoding="utf-8")
-    assert "MAP · 电商工作台" in layout
+    # The compact sidebar renders the brand and descriptor in separate nodes.
+    assert 'aria-label="MAP ERP 工作台"' in layout
+    assert '"MAP"' in layout and "电商工作台</span>" in layout
     assert "MAP · 电商工作台" in login
     assert "MAP · 电商工作台" in html
     assert "MAP · ERP 工作台" not in layout + login + html
@@ -322,7 +336,7 @@ def test_erp_user_facing_name_is_commerce_workspace() -> None:
 
 def test_split_erp_does_not_depend_on_agent_service() -> None:
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    k8s = (REPO_ROOT / "thor/deploy/k8s-shop.yaml").read_text(
+    k8s = (MAPSTORE / "deploy/k8s-shop.yaml").read_text(
         encoding="utf-8")
     assert "AGENT_SERVICE_URL:" not in compose
     assert "AGENT_SERVICE_URL" not in k8s

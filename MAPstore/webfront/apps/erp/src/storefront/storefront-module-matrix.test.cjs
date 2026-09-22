@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const root = path.resolve(__dirname, "../../../../../../");
-const matrix = JSON.parse(fs.readFileSync(path.join(root, "docs/storefront-module-support-matrix.json"), "utf8"));
+const matrix = JSON.parse(fs.readFileSync(path.join(root, "thor/webfront/docs/storefront-module-support-matrix.json"), "utf8"));
 const backend = fs.readFileSync(path.join(root, "MAPstore/services/shop_erp/storefront_publishing.py"), "utf8");
 const editor = fs.readFileSync(path.join(__dirname, "editor-state.ts"), "utf8");
 const renderer = fs.readFileSync(path.join(root, "MAPstore/webfront/apps/shopfront/src/storefront/content.tsx"), "utf8");

@@ -36,10 +36,16 @@ MAPstore/
 cp .env.example .env
 docker-compose up -d
 
-# 仅 Commerce
+# Commerce 进程（不启动 Agent worker）
 cp MAPstore/.env.example .env
-docker-compose -f docker-compose.shop.yml up -d
+# 必须先填写模板中必需的身份库、分析仓库、对象存储和认证配置。
+npm --prefix MAPstore/webfront ci
+npm --prefix MAPstore/webfront run build
+docker compose -f docker-compose.shop.yml config --quiet
+docker compose -f docker-compose.shop.yml up -d --build
 ```
+
+该组合不是无外部依赖的一键演示：Platform 身份 schema 必须通过独立的平台发布流程预先初始化，Doris 必须已配置 ERP 数据集。所有 API 共享同一 JWT 签名配置、内部令牌和 Redis 撤销存储，Commerce 服务不能获得身份库或其他业务库的访问权。Compose 在 `127.0.0.1:8000` 提供统一入口，并等待各 Commerce 数据所有者的 schema 门禁成功；不会自动执行 Platform/Agent 的全局迁移。生产须额外配置 TLS、可信主机、邮件和真实提供商凭据。
 
 ## 数据库
 
@@ -68,11 +74,14 @@ docker-compose -f docker-compose.shop.yml up -d
 
 ```bash
 cd MAPstore/webfront
-npm install
+npm ci                  # Node.js 22.12+，使用仓库锁文件及测试依赖
 npm run dev:erp          # ERP 开发服务器
 npm run dev:shopfront    # Shopfront 开发服务器
 npm run build            # 构建全部
+npm run verify:development # 组件/契约、类型检查、构建与生产 mock 禁用检查
 ```
+
+买家结算必须提交服务端 `quote_id` 和原样 `quote_snapshot`；报价缺失、过期、金额篡改或费用不完整时拒绝支付创建。平台管理保留 `/v1/platform/*` 鉴权代理，业务数据仍归独立服务所有。[2026-09-22 验证记录](../docs/verification/commerce-20260922/README.md) 区分本地回归、配置契约和未执行的生产验证。
 
 ## 产品边界
 
@@ -84,4 +93,5 @@ npm run build            # 构建全部
 
 - Docker: `MAPstore/services/Dockerfile.microservice`（4 stage: catalog/order/support/erp）
 - K8s: `MAPstore/deploy/k8s-shop.yaml`（namespace: `shop`）
+- K8s 身份依赖：`shop/api:80` 代理到已部署的 `thor/api:80`，必须统一 JWT/Redis/内部令牌，并启用清单要求的 Ingress 内部路径拒绝策略。代理不部署 Agent worker。
 - 镜像名: `shop-catalog:local`, `shop-order:local`, `shop-support:local`, `shop-erp:local`

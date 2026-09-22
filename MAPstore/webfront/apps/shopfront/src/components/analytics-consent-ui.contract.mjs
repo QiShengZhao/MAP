@@ -8,7 +8,7 @@ assert.match(component, /role="dialog"/);
 assert.match(component, /aria-modal="false"/);
 assert.match(component, /aria-labelledby="analytics-consent-title"/);
 assert.match(component, /aria-describedby="analytics-consent-purpose"/);
-assert.match(component, /className="analytics-consent-panel"/);
+assert.match(component, /className=\{`analytics-consent-panel\$\{/);
 assert.match(component, /key === "Escape"/);
 assert.match(component, /titleRef\.current\?\.focus\(\)/);
 assert.doesNotMatch(component, /fixed inset-x-3 bottom-16/);

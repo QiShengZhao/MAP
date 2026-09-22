@@ -53,7 +53,7 @@ import { variantForOptions, variantGallery } from "@/lib/variant-selection";
 import { ProductOffers } from "@/components/offers";
 import { CartDeliveryEstimate, DeliveryEstimate, DestinationPicker } from "@/components/shopping";
 import { useShippingQuote } from "@/api/shipping-quote";
-import { hasKnownShippingFee, hasServerQuoteId, isShippingQuoteReady, isShippingUnavailableError, shippingQuoteItems } from "@/lib/shipping-quote";
+import { hasKnownShippingFee, hasServerQuoteId, hasServerQuoteSnapshot, isShippingQuoteReady, isShippingUnavailableError, shippingQuoteItems } from "@/lib/shipping-quote";
 import { shoppingStore, useShopping, normalizeSavedSearch } from "@/state/shopping";
 import { useAnalyticsConsent } from "@/state/analytics-consent";
 import { StickyBar } from "@/components/experience";
@@ -956,7 +956,9 @@ export function CheckoutPage() {
     currency,
     enabled: items.length > 0,
   });
-  const quoteReady = hasServerQuoteId(quote.data?.quote_id) && isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency, quote.data?.shipping_fee_cents, quote.data?.tax, quote.data?.charges);
+  const quoteReady = hasServerQuoteId(quote.data?.quote_id)
+    && hasServerQuoteSnapshot(quote.data?.quote_snapshot, quote.data?.quote_id)
+    && isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency, quote.data?.shipping_fee_cents, quote.data?.tax, quote.data?.charges);
   const quoteDisplay = quote.isCurrent && quote.data?.currency === currency && hasKnownShippingFee(quote.data.shipping_fee_cents) ? quote.data : undefined;
   const paymentMethods = useQuery({
     // The Order service owns payment routing. Do not infer a payment option
@@ -1170,6 +1172,7 @@ export function CheckoutPage() {
       currency,
       shop: shop || undefined,
       quote_id: quote.data.quote_id,
+      quote_snapshot: quote.data.quote_snapshot,
     };
     const meta = { item_count: items.length, subtotal_cents: subtotalCents, currency };
     try {

@@ -635,7 +635,9 @@ async def gateway_status(auth: AuthContext = padm, db=Depends(get_db)):
     return info
 
 
-# ==================== Commerce routes removed ====================
-# Thor and Commerce are now separate applications. Commerce API requests
-# are routed directly to Commerce services via Ingress, not proxied
-# through the Thor Platform API.
+# Authentication and public administration URLs remain Platform-owned.
+# This transport-only router delegates business operations to Commerce owners
+# over authenticated HTTP; it never imports their ORM or shares their DB.
+from thor.platform.api.routes_platform_commerce import router as commerce_router
+
+router.include_router(commerce_router)

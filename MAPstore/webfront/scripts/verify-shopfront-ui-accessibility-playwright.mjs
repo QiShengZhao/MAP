@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.MAP_PLAYWRIGHT_MODULE || "/Users/feifei/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright");
+const { chromium } = require(process.env.MAP_PLAYWRIGHT_MODULE || "playwright");
 const base = process.env.SHOPFRONT_A11Y_BASE || "http://127.0.0.1:5798/store/";
 const output = process.env.SHOPFRONT_A11Y_EVIDENCE || `/tmp/map-shopfront-a11y-${Date.now()}`;
 assert(["127.0.0.1", "localhost"].includes(new URL(base).hostname), "Acceptance only targets a local Shopfront");

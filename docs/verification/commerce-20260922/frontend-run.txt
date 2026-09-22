@@ -1,0 +1,711 @@
+
+> @shop/webfront@1.0.0 verify:development
+> node scripts/verify-shop-development.mjs --keep-going --build-dir /tmp/commerce-frontend-build.jVKZIb --output /Users/feifei/MAP/docs/verification/commerce-20260922/frontend.json
+
+
+[unit] home-component-behavior
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+▶ HomePage mounted component behavior with explicit local test fixtures
+  ✔ loading settles into the real HomeSections markup with live-hook-shaped data (85.063208ms)
+  ✔ empty fixture data renders explicit category and product empty states (24.756167ms)
+  ✔ latest shelf error is visible, retry calls the real hook again, and renders recovery (35.984084ms)
+  ✔ basename-aware search preserves and encodes q through Router navigation (19.29425ms)
+✔ HomePage mounted component behavior with explicit local test fixtures (937.543083ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1868.25775
+
+[unit] sparse-discovery-behavior
+✔ sparse discovery states stay truthful and actionable (4.53025ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 64.701292
+
+[unit] discovery-contract
+phase4B discovery contract: ok
+
+[unit] storefront-presets
+✔ three controlled presets use only supported modules and existing assets (1.623834ms)
+✔ preset application returns isolated module objects for subsequent edits (0.202083ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 321.194792
+
+[unit] storefront-module-matrix
+T05 storefront module matrix: 4/4 passed
+✔ src/storefront/storefront-module-matrix.test.cjs (56.055209ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 64.360583
+
+[unit] storefront-sort-behavior
+✔ module sorting exposes keyboard alternative, boundary disabling, and live feedback (1.104542ms)
+✔ sorting still uses the existing immutable move path and draft update path (0.198084ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 88.847916
+
+[unit] erp-unknown-module-behavior
+✔ unregistered editor modules remain explicitly unavailable without losing config ownership (1.256042ms)
+✔ registered editor modules remain editable (1.011625ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 343.377125
+
+[unit] shopfront-unknown-module-behavior
+✔ buyer renderer fail-closes unknown module types without suppressing known modules (1.19825ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 102.453625
+
+[unit] shop-page-t07-behavior
+✔ merchant storefront keeps category lookup and product lookup tenant-scoped (1.59825ms)
+✔ published storefront owns the merchant page and prevents a contradictory default catalog (0.2825ms)
+✔ merchant category controls are real-data-only and preserve the shop route (0.310917ms)
+✔ empty and unavailable merchant states do not invent catalog content (0.1615ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 111.137
+
+[unit] catalog-brand-filter-contract
+T09 catalog brand filter contract: ok
+✔ src/lib/catalog-brand-filter.contract.mjs (85.7385ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 97.904792
+
+[unit] catalog-attribute-filter-contract
+T09 catalog attribute filter contract: ok
+✔ src/lib/catalog-attribute-filter.contract.mjs (93.977417ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 106.377792
+
+[unit] catalog-controls-accessibility-contract
+Catalog controls accessibility contract: 13 assertions passed
+
+[unit] ui-image-behavior
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+✔ Img mounts without React DOM warnings and preserves native image priority semantics (1153.348334ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1660.964292
+
+[unit] product-image-fallback-contract
+product image fallback contract: ok
+
+[unit] ui-product-card-layout
+✔ product cards protect long titles and mixed-direction content (0.941125ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 91.33725
+
+[unit] ui-accessibility-behavior
+✔ shared discovery controls expose keyboard, touch, direction, and motion safeguards (1.783542ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 85.606292
+
+[unit] cart-drawer-behavior
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+✔ CartDrawer keeps one provider and restores focus through every close path (1262.432917ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1664.714458
+
+[unit] cart-drawer-visual-contract
+cart drawer visual contract: ok
+
+[unit] support-floating-layout
+support floating layout contract: ok
+
+[unit] production-assets-contract
+shopfront production assets contract: ok (118 files scanned)
+✔ src/lib/production-assets.contract.mjs (2551.413333ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2558.918709
+
+[unit] visual-assets-behavior
+✔ marketing asset ledger and responsive image contract are machine-checkable (2.168709ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 81.34625
+
+[unit] pdp-visual-hierarchy
+PDP visual hierarchy contract: 13 assertions passed
+
+[unit] analytics-consent-ui
+analytics consent UI contract: non-blocking, non-preselected, accessible panel checks passed
+
+[unit] opening-readiness-links-contract
+opening readiness links contract: tenant-safe refund/return deep links, status context, and no zero-count actions passed
+✔ src/components/OpeningReadinessChecklist.links.contract.mjs (63.809042ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 73.583875
+
+[unit] fulfillment-readiness-contract
+ERP fulfillment provider readiness, retry, configuration route, and real empty-order distinction contract passed
+
+[unit] platform-category-mapping-contract
+✔ platform mapping UI uses the explicit authenticated API contract (1.510125ms)
+✔ mapping UI exposes load recovery and preserves failed mutations (0.148209ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 75.033833
+
+[unit] platform-category-mapping-behavior
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+✔ CatalogAdminPage performs mapping edit and failed-delete recovery in a real mounted component (763.093583ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1038.831458
+
+[unit] home-page-behavior
+✔ HomePage keeps the live discovery contract and complete UI states (3.345833ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 60.812209
+
+[unit] refund-summary-behavior
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+▶ RefundSummaryPanel keeps request intent separate from provider evidence
+  ✔ pending request and no receipt never appear successful (50.074084ms)
+  ✔ full-order request does not become a refunded amount (7.566792ms)
+  ✔ currency mismatch fails closed (1.172625ms)
+  ✔ pending, approved, and rejected request states are accessible and preserved (4.966625ms)
+✔ RefundSummaryPanel keeps request intent separate from provider evidence (434.255291ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 814.998292
+
+[unit] buyer-policy
+✔ renders the actual published body without interpreting HTML (1.217958ms)
+✔ rejects legacy CMS and non-release variants (0.173958ms)
+✔ does not show disabled, empty or non-policy modules (0.093542ms)
+✔ destination restrictions fail closed when destination is missing or different (0.0955ms)
+✔ unrestricted policy remains visible without a destination (0.085666ms)
+✔ preserves ordered distinct sections and rejects absent modules (0.1155ms)
+✔ current ERP text takes precedence over legacy body (0.08775ms)
+✔ legacy body is supported only when current text is absent (0.091292ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 130.27925
+
+[unit] merchant-journal
+✔ merchant identity is retained even for matching article slugs (0.655167ms)
+✔ route segments are encoded independently (0.092625ms)
+✔ pagination maps to actual backend offsets (0.092458ms)
+✔ malformed pagination returns the first page (0.10775ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 122.219292
+
+[unit] module-presentation
+✔ current ERP hero fields are rendered rather than legacy aliases (0.733167ms)
+✔ explicit current empty fields do not revive old content (0.119166ms)
+✔ rich text uses actual schema with backwards compatibility (0.0835ms)
+✔ links reject executable and ambiguous URL forms (0.132333ms)
+✔ grid column choices map to explicit responsive classes (0.167125ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 130.236208
+
+[unit] artwork-files
+✔ each offered image has a real editor preview and buyer delivery asset (1.121375ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 129.910584
+
+[unit] storefront-preview-contract
+ERP storefront preview preflight, iframe lifecycle, ready marker, fail-closed state, and retry contract verified
+
+[unit] storefront-api-contract
+storefront API paths, revision guards, preview, role boundary, visibility, and syntax verified
+
+[unit] storefront-create-flow
+✔ first-page flow exposes controlled template and buyer viewport preview without claiming a page exists (0.669083ms)
+✔ first-page flow keeps creation server-backed and does not auto-create on preview selection (0.135125ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 63.488542
+
+[unit] storefront-activities-contract
+storefront activities structured form contract: ok
+
+[unit] t02-erp-auth-bootstrap-contract
+t02 ERP auth/bootstrap contract: ok
+
+[unit] t02-erp-page-accessibility-contract
+t02 ERP page accessibility contract: ok
+
+[unit] analytics-minimization
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+✔ paths omit search parameters and fragments (0.610042ms)
+✔ referrers omit credentials, query and hash (0.140416ms)
+✔ legacy sender sanitizes the actual outbound envelope, including cached attribution (0.893041ms)
+✔ minimization does not grant or bypass analytics consent (0.139416ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 524.23575
+
+[unit] analytics-v1-contract
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+phase4F shopfront analytics contract: ok
+
+[unit] analytics-consent-contract
+analytics consent: cookie-authority GET/POST and GET failure fail-closed checks passed
+
+[unit] track-contract
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+track funnel: consent-gated v1 product/variant envelope, action idempotency, and current-product gating passed
+
+[unit] data-boundary-contract
+vite v8.3.0 building ssr environment for production...
+transforming...
+✓ 9 modules transformed.
+rendering chunks...
+computing gzip size...
+../../../../../../../var/folders/9z/jc4n30ss4952kxpsh03p6q700000gn/T/map-shopfront-data-boundary-JMYVnY/bundle/assets/mock-DBte61zO.js   3.75 kB │ gzip:  1.37 kB
+../../../../../../../var/folders/9z/jc4n30ss4952kxpsh03p6q700000gn/T/map-shopfront-data-boundary-JMYVnY/bundle/client.mjs               97.29 kB │ gzip: 26.24 kB
+
+✓ built in 1.72s
+vite v8.3.0 building ssr environment for production...
+transforming...
+✓ 8 modules transformed.
+rendering chunks...
+computing gzip size...
+../../../../../../../var/folders/9z/jc4n30ss4952kxpsh03p6q700000gn/T/map-shopfront-data-boundary-JMYVnY/production-bundle/client.mjs  96.70 kB │ gzip: 25.99 kB
+
+✓ built in 105ms
+PASS: demo fixtures are transport-only; production ignores VITE_USE_MOCK; HTTP, empty, cart inventory, order, and theme states stay real
+
+[unit] page-view-tracker-contract
+page view tracker: confirmed grant, current-navigation-only, dedupe, and revocation gates passed
+
+[unit] pending-checkout-contract
+phase4C pending checkout contract: ok
+
+[unit] pending-checkout-behavior
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+▶ CheckoutPage mounted five-state pending checkout behavior
+  ✔ successful submission forwards the exact opaque server quote snapshot (152.297042ms)
+  ✔ missing or mismatched server snapshot disables submit and rejects direct form submission (85.427208ms)
+  ✔ checking transitions to pending; timeout becomes unknown and retry recovers (5075.827417ms)
+  ✔ no_access is explicit and remains fail-closed (29.014416ms)
+  ✔ confirmed alone completes and consumes the matching CartProvider snapshot (34.995959ms)
+  ✔ missing quote data is not quoted and keeps submit disabled (20.103041ms)
+  ✔ missing or partial fee charges stay not_quoted without invented amounts (42.000083ms)
+✔ CheckoutPage mounted five-state pending checkout behavior (6402.605208ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6616.210458
+
+[unit] order-detail-contract
+phase4C member order detail contract: ok
+
+[unit] t12-landed-cost-contract
+T12 Shopfront quote, brokerage, and order-fee snapshot contract: ok
+
+[unit] quotation-identity
+shipping quote: identity, abort-discard, replacement response, and re-quote submission-gate contracts passed
+
+[unit] quotation-dom-lifecycle
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+shipping quote lifecycle: cancellation, stale-response hiding, currency/tax gates, and failed-refresh lock passed
+
+[unit] collection-source-contract
+storefront collection binding, tenant scope, empty state, error state, and no-mock contract verified
+
+[unit] editor-history
+✔ all editor operations undo and redo in order without transport metadata (2.178625ms)
+✔ undo merged into a draft retains newest server revision (0.137125ms)
+✔ new edits discard redo; no-op does not discard redo (0.113959ms)
+✔ reset clears history and invalidates prior page save epoch (0.110291ms)
+✔ snapshot is deep copied and bounded to 100 operations (2.324875ms)
+✔ keyboard shortcuts preserve native editable undo and IME (0.169166ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 308.144625
+
+[unit] editor-draft-reliability
+✔ local recovery round-trip preserves unknown module data and revision base (1.092792ms)
+✔ recovery rejects another page and malformed module fixtures (0.1335ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 244.44225
+
+[unit] editor-fields
+
+> @shop/erp@1.0.0 verify:storefront-editor
+> node src/lib/storefront-editor.contract.mjs
+
+storefront editor ordering, schema fields, and copying verified
+
+[unit] merchant-funnel-ui-contract
+merchant-funnel contract passed
+
+[unit] merchants-page-contract
+✔ merchant directory exposes real API failure and manual retry (0.784958ms)
+✔ merchant directory makes loading and empty states explicit (0.226917ms)
+✔ merchant search and cards remain keyboard reachable (0.213375ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7.118292
+
+[unit] merchants-page-behavior
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+▶ MerchantsPage mounted behavior with isolated API injection
+  ✔ API rejection is visible; manual retry recovers and renders a focusable real href (72.741333ms)
+  ✔ search without matches clears q and page through the router and reloads the directory (29.026ms)
+  ✔ an empty directory renders no merchant cards and offers the shop link (13.685333ms)
+✔ MerchantsPage mounted behavior with isolated API injection (977.726917ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1278.626416
+
+[unit] opening-readiness-contract
+opening readiness checklist contract: accessible retry, request de-duplication, stale-fact preservation, and no completion inference passed
+
+[unit] opening-readiness-behavior
+JSDOM + real component/React Query: initial=1, pending refresh=2, failed refresh=2, explicit retry=3, recovered=3; duplicate pending actions=0 extra requests
+✔ mounted readiness: pending refresh, retained facts on failure, accessible retry and request counts (805.544583ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1154.284208
+
+[unit] offer-price-breakdown-behavior
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+▶ OfferPriceBreakdown real React rendering
+  ✔ item price and unquoted fees stay separate, with caller-provided copy (49.266209ms)
+  ✔ unknown price basis hides the formatted price and all unconfirmed fees (12.103083ms)
+  ✔ missing or contradictory fees never become zero or a quote (13.664375ms)
+  ✔ missing item display and extra API fields cannot fabricate prices or totals (3.000625ms)
+  ✔ actual ProductOffers list renders fee metadata and fails closed for legacy responses (223.922625ms)
+✔ OfferPriceBreakdown real React rendering (594.644542ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 851.372375
+
+[unit] variant-selection-contract
+SKU selection: exact combinations, duplicate rejection, selected image priority and fallback passed.
+
+[unit] offer-selection-contract
+exact offer SKU selection: no silent substitution passed
+
+[typecheck] erp-typecheck
+
+> @shop/erp@1.0.0 typecheck
+> tsc --noEmit
+
+
+[typecheck] shopfront-typecheck
+
+> @shop/shopfront@1.0.0 typecheck
+> tsc --noEmit
+
+
+[build] erp-build
+
+> @shop/erp@1.0.0 build
+> tsc --noEmit && vite build --outDir /tmp/commerce-frontend-build.jVKZIb/erp
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:19:36). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.3.0 building client environment for production...
+transforming...
+✓ 167 modules transformed.
+rendering chunks...
+computing gzip size...
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/index.html                                        0.87 kB │ gzip:  0.45 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/global-discovery-v1-640-BFErH286.avif     15.90 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/global-marketplace-v2-640-BrrGT8Fg.avif   21.93 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/crafted-parcel-v1-640-D_4NVIae.avif       24.55 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/OperationsScreen-alNzmqeT.css             11.55 kB │ gzip:  2.90 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/CustomerPage-CsU-PJWH.css                 16.57 kB │ gzip:  4.02 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/index-CdyT5Uuk.css                        38.64 kB │ gzip:  8.61 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/rolldown-runtime-CbXtAM7H.js               0.58 kB │ gzip:  0.36 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/QueryError--n88Ypzv.js                     2.13 kB │ gzip:  0.77 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/WorkspaceTabs-CdWQe-EA.js                  3.64 kB │ gzip:  1.82 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/ExceptionCenterPage-CXe_zVOV.js            5.25 kB │ gzip:  2.50 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/LoginPage-CR9Zi3ht.js                      9.80 kB │ gzip:  3.16 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/FulfillmentPdaPage-BfeEfB1K.js            10.45 kB │ gzip:  3.82 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/InsightsPage-C71NEpJc.js                  10.67 kB │ gzip:  3.88 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/commerceAuth-B80OFB76.js                  10.81 kB │ gzip:  4.65 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/DashboardPage-BFxZ8-Mk.js                 11.69 kB │ gzip:  4.17 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/OperationsScreen-C9XxQBYH.js              15.55 kB │ gzip:  5.85 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/SettingsPage-DRcmYtSs.js                  17.48 kB │ gzip:  6.78 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/api-C1KNjv6s.js                           21.78 kB │ gzip:  4.74 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/ToolsPage-CUnDlka5.js                     23.37 kB │ gzip:  7.93 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/SourcingPage-Me08mJPc.js                  27.42 kB │ gzip:  7.46 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/OrderCenterPage-CJUPmcYI.js               27.82 kB │ gzip:  7.43 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/query-vendor-C2AhY2uu.js                  36.44 kB │ gzip: 11.38 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/index-B9EFV5jG.js                         46.53 kB │ gzip: 14.82 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/StorefrontEditorPage-CQiyv3ml.js          50.54 kB │ gzip: 14.57 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/StorePage-iP11B99P.js                     58.84 kB │ gzip: 15.46 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/LogisticsPage-DXs7eevd.js                 58.93 kB │ gzip: 16.60 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/MarketingPage-Djwv2yAh.js                 81.21 kB │ gzip: 20.51 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/CustomerPage-CB7fpgC1.js                 107.92 kB │ gzip: 26.72 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/StockPage-95OvAwnY.js                    139.76 kB │ gzip: 34.88 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/erp/assets/react-vendor-gFIQFCdA.js                 173.08 kB │ gzip: 57.31 kB
+
+✓ built in 1.06s
+
+[build] shopfront-build
+
+> @shop/shopfront@1.0.0 build
+> vite build --outDir /tmp/commerce-frontend-build.jVKZIb/store
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.3.0 building client environment for production...
+transforming...
+✓ 1737 modules transformed.
+rendering chunks...
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/index.html                               2.00 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/index-CbMyPPMB.css              104.56 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/rolldown-runtime-CbXtAM7H.js      0.58 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/catalog-query-B_pVvLn-.js         1.00 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/schema-1O7U89Wq.js                1.14 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/MerchantsPage-DqXf0Sjc.js         3.47 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ShopPolicyPage-Bj0oVV9-.js        3.62 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/blog-product-shelf-CVtq3of1.js    3.73 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ShopJournalPage-QFZfTt2C.js       4.62 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/catalog-controls-CTe4guCQ.js      7.44 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ShopPage-Cg06zPj5.js             12.83 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/CatalogAdminPage-DCLQB5ZI.js     16.73 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/sv-ufo7YL6P.js                   17.41 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/id-oS0_Z_e0.js                   17.43 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/nl-CyGIaJ2b.js                   17.93 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/pt-H__MwWaR.js                   18.04 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/pl-Bwpxk7vF.js                   18.07 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/it-Ch28BXas.js                   18.14 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/tr-4Z297sQx.js                   18.24 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/es-Dyn4jX0Q.js                   18.64 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/zh-TW-D1MRpouG.js                18.66 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/de-CK_2tdoN.js                   18.88 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ko-BpYg8bge.js                   19.27 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/fr-BJ_mjuTx.js                   19.51 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/content-DPOUVHdf.js              19.73 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ms-B7xRy3td.js                   20.12 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ja-DwaQeQYA.js                   20.42 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/vi--4uy3CNn.js                   20.71 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ar-DF1AQY8e.js                   22.83 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/he-Cw-KJzMG.js                   23.75 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ru-BcBMlsaq.js                   26.40 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/hi-DkjQLUvf.js                   31.64 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/th-BmJY0nn4.js                   32.53 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/query-vendor-B8tWBHgq.js         42.24 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/shop-BY2RePNs.js                100.57 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/ui-BZBHLssV.js                  106.69 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/index-PChqkXr1.js               108.14 kB
+../../../../../../../tmp/commerce-frontend-build.jVKZIb/store/assets/react-vendor-BpVSLF2Y.js        172.57 kB
+
+✓ built in 1.15s
+
+[build] shopfront-production-mock-gate
+
+> @shop/shopfront@1.0.0 verify:production-mock-gate
+> node src/lib/production-mock-gate.contract.mjs /tmp/commerce-frontend-build.jVKZIb/store
+
+shopfront production mock gate: PASS (118 files; real API only; no mock badge/chunk/flag/fixture markers)
+
+Local frontend regression: passed; 68/68 groups passed.
+This result is not real-service browser or production acceptance.

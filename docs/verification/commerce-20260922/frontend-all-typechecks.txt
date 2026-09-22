@@ -1,0 +1,15 @@
+
+> @shop/webfront@1.0.0 typecheck
+> npm run typecheck --workspaces --if-present
+
+
+> @shop/shared@1.0.0 typecheck
+> tsc --noEmit
+
+
+> @shop/erp@1.0.0 typecheck
+> tsc --noEmit
+
+
+> @shop/shopfront@1.0.0 typecheck
+> tsc --noEmit

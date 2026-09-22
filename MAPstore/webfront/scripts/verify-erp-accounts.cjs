@@ -2,8 +2,8 @@ const path = require('node:path'), fs = require('node:fs'), os = require('node:o
 const {createRequire} = require('node:module');
 const repo = path.resolve(__dirname, '../../..');
 const appRequire = createRequire(path.join(repo, 'MAPstore/webfront/package.json'));
-const sharedRequire = createRequire(path.join(repo, 'webfront/package.json'));
-const {JSDOM} = require(process.env.JSDOM_MODULE || 'jsdom');
+const sharedRequire = appRequire;
+const {JSDOM} = require('jsdom');
 const dom = new JSDOM('<div id="root"></div>', {url:'http://localhost/erp/'});
 Object.assign(global, {window:dom.window, document:dom.window.document, localStorage:dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT:true});
 Object.defineProperty(global, 'navigator', {value:dom.window.navigator, configurable:true});

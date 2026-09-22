@@ -8,14 +8,18 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const args = process.argv.slice(2);
 let scope = 'all';
 let output;
+let buildDir;
+let keepGoing = false;
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--scope' && args[i + 1]) scope = args[++i];
   else if (args[i] === '--output' && args[i + 1]) output = args[++i];
+  else if (args[i] === '--build-dir' && args[i + 1]) buildDir = path.resolve(args[++i]);
+  else if (args[i] === '--keep-going') keepGoing = true;
   else throw new Error(`Unknown or incomplete argument: ${args[i]}`);
 }
 if (!['all', 'unit', 'typecheck', 'build'].includes(scope)) throw new Error('scope must be all, unit, typecheck or build');
 const [major, minor] = process.versions.node.split('.').map(Number);
-if (major < 22 || (major === 22 && minor < 6)) throw new Error('This TypeScript regression runner requires Node 22.6 or newer.');
+if (major < 22 || (major === 22 && minor < 12)) throw new Error('This TypeScript regression runner requires Node 22.12 or newer.');
 
 const nodeTest = (id, app, file, useTestRunner = true) => ({
   id, group: 'unit', cwd: path.join(root, 'apps', app), command: process.execPath,
@@ -71,6 +75,7 @@ const checks = [
   nodeTest('pending-checkout-contract', 'shopfront', 'src/lib/pending-checkout.contract.mjs', false),
   nodeTest('pending-checkout-behavior', 'shopfront', 'src/lib/pending-checkout.behavior.test.mjs'),
   nodeTest('order-detail-contract', 'shopfront', 'src/lib/order-detail.contract.mjs', false),
+  nodeTest('t12-landed-cost-contract', 'shopfront', 'src/lib/t12-landed-cost.contract.mjs', false),
   nodeTest('quotation-identity', 'shopfront', 'src/lib/shipping-quote.contract.mjs', false),
   nodeTest('quotation-dom-lifecycle', 'shopfront', 'src/api/shipping-quote.lifecycle.contract.mjs', false),
   nodeTest('collection-source-contract', 'shopfront', 'src/storefront/collection-binding.contract.mjs', false),
@@ -91,6 +96,14 @@ const checks = [
   npm('shopfront-build', 'build', 'shopfront', 'build'),
   npm('shopfront-production-mock-gate', 'build', 'shopfront', 'verify:production-mock-gate'),
 ].filter(check => scope === 'all' || check.group === scope);
+
+if (buildDir) {
+  for (const check of checks) {
+    if (check.id === 'erp-build') check.args.push('--', '--outDir', path.join(buildDir, 'erp'));
+    if (check.id === 'shopfront-build') check.args.push('--', '--outDir', path.join(buildDir, 'store'));
+    if (check.id === 'shopfront-production-mock-gate') check.args.push('--', path.join(buildDir, 'store'));
+  }
+}
 
 const report = {
   schema_version: 1, scope, started_at: new Date().toISOString(), node: process.version,
@@ -123,7 +136,7 @@ for (const check of checks) {
   report.checks.push({ id: check.id, group: check.group, command: [check.command, ...check.args],
     exit_code: result.status, signal: result.signal || null, error: result.error?.message || null,
     elapsed_ms: Date.now() - started, status: passed ? 'passed' : 'failed' });
-  if (!passed) break;
+  if (!passed && !keepGoing) break;
 }
 report.status = report.checks.length === checks.length && report.checks.every(check => check.status === 'passed') ? 'passed' : 'failed';
 report.not_run = checks.slice(report.checks.length).map(check => check.id);

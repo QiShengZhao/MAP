@@ -1,0 +1,1011 @@
+{
+  "schema_version": 1,
+  "scope": "all",
+  "started_at": "2026-09-22T07:58:14.775Z",
+  "node": "v24.6.0",
+  "evidence_kind": "local_frontend_regression_only",
+  "exclusions": [
+    "real-service browser journeys",
+    "backend regressions",
+    "production rollout",
+    "live payment or refund"
+  ],
+  "checks": [
+    {
+      "id": "home-component-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/home.component.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 1908,
+      "status": "passed"
+    },
+    {
+      "id": "sparse-discovery-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/sparse-discovery.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 109,
+      "status": "passed"
+    },
+    {
+      "id": "discovery-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/discovery.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 96,
+      "status": "passed"
+    },
+    {
+      "id": "storefront-presets",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/storefront-presets.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 366,
+      "status": "passed"
+    },
+    {
+      "id": "storefront-module-matrix",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/storefront-module-matrix.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 121,
+      "status": "passed"
+    },
+    {
+      "id": "storefront-sort-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/storefront-sort.behavior.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 147,
+      "status": "passed"
+    },
+    {
+      "id": "erp-unknown-module-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/storefront-unknown-module.behavior.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 399,
+      "status": "passed"
+    },
+    {
+      "id": "shopfront-unknown-module-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/storefront-unknown-module.behavior.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 173,
+      "status": "passed"
+    },
+    {
+      "id": "shop-page-t07-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/shop-page-t07.behavior.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 185,
+      "status": "passed"
+    },
+    {
+      "id": "catalog-brand-filter-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/lib/catalog-brand-filter.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 177,
+      "status": "passed"
+    },
+    {
+      "id": "catalog-attribute-filter-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/lib/catalog-attribute-filter.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 583,
+      "status": "passed"
+    },
+    {
+      "id": "catalog-controls-accessibility-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/components/catalog-controls.accessibility.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 77,
+      "status": "passed"
+    },
+    {
+      "id": "ui-image-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/ui-image.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 1741,
+      "status": "passed"
+    },
+    {
+      "id": "product-image-fallback-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/components/product-image-fallback.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 67,
+      "status": "passed"
+    },
+    {
+      "id": "ui-product-card-layout",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/ui-product-card-layout.behavior.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 153,
+      "status": "passed"
+    },
+    {
+      "id": "ui-accessibility-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/ui-accessibility.behavior.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 146,
+      "status": "passed"
+    },
+    {
+      "id": "cart-drawer-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/cart-drawer.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 1729,
+      "status": "passed"
+    },
+    {
+      "id": "cart-drawer-visual-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/cart-drawer-visual.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 57,
+      "status": "passed"
+    },
+    {
+      "id": "support-floating-layout",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/components/support-floating-layout.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 53,
+      "status": "passed"
+    },
+    {
+      "id": "production-assets-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/lib/production-assets.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 2609,
+      "status": "passed"
+    },
+    {
+      "id": "visual-assets-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/visual-assets.behavior.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 142,
+      "status": "passed"
+    },
+    {
+      "id": "pdp-visual-hierarchy",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/components/pdp-visual-hierarchy.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 62,
+      "status": "passed"
+    },
+    {
+      "id": "analytics-consent-ui",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/components/analytics-consent-ui.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 58,
+      "status": "passed"
+    },
+    {
+      "id": "opening-readiness-links-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/OpeningReadinessChecklist.links.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 132,
+      "status": "passed"
+    },
+    {
+      "id": "fulfillment-readiness-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/fulfillment-readiness.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 67,
+      "status": "passed"
+    },
+    {
+      "id": "platform-category-mapping-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/pages/CatalogAdminPage.platform-category-mappings.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 133,
+      "status": "passed"
+    },
+    {
+      "id": "platform-category-mapping-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/pages/CatalogAdminPage.platform-category-mappings.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 1085,
+      "status": "passed"
+    },
+    {
+      "id": "home-page-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/home.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 102,
+      "status": "passed"
+    },
+    {
+      "id": "refund-summary-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/RefundSummaryPanel.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 858,
+      "status": "passed"
+    },
+    {
+      "id": "buyer-policy",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/lib/shop-policy.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 177,
+      "status": "passed"
+    },
+    {
+      "id": "merchant-journal",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/lib/shop-journal.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 173,
+      "status": "passed"
+    },
+    {
+      "id": "module-presentation",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/module-presentation.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 177,
+      "status": "passed"
+    },
+    {
+      "id": "artwork-files",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/artwork-library.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 178,
+      "status": "passed"
+    },
+    {
+      "id": "storefront-preview-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/storefront-preview.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 50,
+      "status": "passed"
+    },
+    {
+      "id": "storefront-api-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/storefront-api.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 564,
+      "status": "passed"
+    },
+    {
+      "id": "storefront-create-flow",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/storefront-create-flow.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 114,
+      "status": "passed"
+    },
+    {
+      "id": "storefront-activities-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/storefront/storefront-activities.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 54,
+      "status": "passed"
+    },
+    {
+      "id": "t02-erp-auth-bootstrap-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/t02-erp-auth-bootstrap.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 51,
+      "status": "passed"
+    },
+    {
+      "id": "t02-erp-page-accessibility-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/t02-erp-page-accessibility.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 49,
+      "status": "passed"
+    },
+    {
+      "id": "analytics-minimization",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/lib/analytics-minimization.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 571,
+      "status": "passed"
+    },
+    {
+      "id": "analytics-v1-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/analytics-v1.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 532,
+      "status": "passed"
+    },
+    {
+      "id": "analytics-consent-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/state/analytics-consent.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 126,
+      "status": "passed"
+    },
+    {
+      "id": "track-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/api/track.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 578,
+      "status": "passed"
+    },
+    {
+      "id": "data-boundary-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/api/data-boundary.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 2010,
+      "status": "passed"
+    },
+    {
+      "id": "page-view-tracker-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/page-view-tracker.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 63,
+      "status": "passed"
+    },
+    {
+      "id": "pending-checkout-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/pending-checkout.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 82,
+      "status": "passed"
+    },
+    {
+      "id": "pending-checkout-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/lib/pending-checkout.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 6651,
+      "status": "passed"
+    },
+    {
+      "id": "order-detail-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/order-detail.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 47,
+      "status": "passed"
+    },
+    {
+      "id": "t12-landed-cost-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/t12-landed-cost.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 93,
+      "status": "passed"
+    },
+    {
+      "id": "quotation-identity",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/shipping-quote.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 108,
+      "status": "passed"
+    },
+    {
+      "id": "quotation-dom-lifecycle",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/api/shipping-quote.lifecycle.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 920,
+      "status": "passed"
+    },
+    {
+      "id": "collection-source-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/storefront/collection-binding.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 73,
+      "status": "passed"
+    },
+    {
+      "id": "editor-history",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/editor-history.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 353,
+      "status": "passed"
+    },
+    {
+      "id": "editor-draft-reliability",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/storefront/editor-draft-reliability.test.cjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 289,
+      "status": "passed"
+    },
+    {
+      "id": "editor-fields",
+      "group": "unit",
+      "command": [
+        "npm",
+        "run",
+        "verify:storefront-editor"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 532,
+      "status": "passed"
+    },
+    {
+      "id": "merchant-funnel-ui-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/pages/merchant-funnel.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 60,
+      "status": "passed"
+    },
+    {
+      "id": "merchants-page-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/pages/MerchantsPage.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 62,
+      "status": "passed"
+    },
+    {
+      "id": "merchants-page-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/pages/MerchantsPage.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 1325,
+      "status": "passed"
+    },
+    {
+      "id": "opening-readiness-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/components/OpeningReadinessChecklist.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 61,
+      "status": "passed"
+    },
+    {
+      "id": "opening-readiness-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/OpeningReadinessChecklist.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 1210,
+      "status": "passed"
+    },
+    {
+      "id": "offer-price-breakdown-behavior",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "--test",
+        "src/components/OfferPriceBreakdown.behavior.test.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 886,
+      "status": "passed"
+    },
+    {
+      "id": "variant-selection-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/variant-selection.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 103,
+      "status": "passed"
+    },
+    {
+      "id": "offer-selection-contract",
+      "group": "unit",
+      "command": [
+        "/opt/homebrew/Cellar/node/24.6.0/bin/node",
+        "--experimental-strip-types",
+        "src/lib/offer-selection.contract.mjs"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 99,
+      "status": "passed"
+    },
+    {
+      "id": "erp-typecheck",
+      "group": "typecheck",
+      "command": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 6983,
+      "status": "passed"
+    },
+    {
+      "id": "shopfront-typecheck",
+      "group": "typecheck",
+      "command": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 5287,
+      "status": "passed"
+    },
+    {
+      "id": "erp-build",
+      "group": "build",
+      "command": [
+        "npm",
+        "run",
+        "build",
+        "--",
+        "--outDir",
+        "/tmp/commerce-frontend-build.jVKZIb/erp"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 8283,
+      "status": "passed"
+    },
+    {
+      "id": "shopfront-build",
+      "group": "build",
+      "command": [
+        "npm",
+        "run",
+        "build",
+        "--",
+        "--outDir",
+        "/tmp/commerce-frontend-build.jVKZIb/store"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 4377,
+      "status": "passed"
+    },
+    {
+      "id": "shopfront-production-mock-gate",
+      "group": "build",
+      "command": [
+        "npm",
+        "run",
+        "verify:production-mock-gate",
+        "--",
+        "/tmp/commerce-frontend-build.jVKZIb/store"
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "error": null,
+      "elapsed_ms": 2338,
+      "status": "passed"
+    }
+  ],
+  "status": "passed",
+  "not_run": [],
+  "finished_at": "2026-09-22T07:59:14.008Z"
+}

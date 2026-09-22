@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import { fileURLToPath } from "node:url";
 import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 
-// Reuse the existing isolated DOM tools; optionally point to another installation.
-const require = createRequire(import.meta.url);
-let JSDOM;
-try { ({ JSDOM } = require("jsdom")); }
-catch { ({ JSDOM } = createRequire(`${process.env.MAP_DOM_TOOLS || "/private/tmp/map-support-dom"}/package.json`)("jsdom")); }
 
 test("MerchantsPage mounted behavior with isolated API injection", async (t) => {
   const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { url: "http://localhost/store/merchants" });

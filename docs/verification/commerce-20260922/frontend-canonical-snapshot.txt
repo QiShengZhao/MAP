@@ -1,0 +1,2 @@
+PASS snapshot forwarding: shop-BY2RePNs.js
+PASS snapshot schema and matching quote ID guard: index-PChqkXr1.js

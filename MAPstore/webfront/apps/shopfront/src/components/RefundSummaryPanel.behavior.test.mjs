@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import { fileURLToPath } from "node:url";
 import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const require = createRequire(import.meta.url);
-let JSDOM;
-try { ({ JSDOM } = require("jsdom")); } catch { ({ JSDOM } = createRequire(`${process.env.MAP_DOM_TOOLS || "/private/tmp/map-support-dom"}/package.json`)("jsdom")); }
 
 test("RefundSummaryPanel keeps request intent separate from provider evidence", async t => {
   const vite = await createTestViteServer({ root: fileURLToPath(new URL("../..", import.meta.url)), appType: "custom" });

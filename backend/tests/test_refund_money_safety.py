@@ -112,7 +112,7 @@ async def _paid_order(client, db_session, monkeypatch, headers, product,
     Stripe Checkout adapter against the provider-shaped fixture.
     """
     _patch_stripe(monkeypatch)
-    from app.security.jwt_keys import verify
+    from thor.security.jwt_keys import verify
     from MAPstore.backend.platform_services.payment import instantiate_provider
     from MAPstore.backend.platform_services.shop_tax import compute_tax
     from MAPstore.services.shop_order.api import _quote_fee

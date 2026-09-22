@@ -17,7 +17,7 @@ from sqlalchemy import select
 from thor_platform.config import settings
 from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant
 from MAPstore.backend.domain.catalog_models import Product
-from MAPstore.backend.domain.commerce_order_models import Order, ShippingZone
+from MAPstore.backend.domain.commerce_order_models import Order, ShippingZone, TaxRule
 
 ADDR = {"name": "Release Gate", "phone": "1", "country": "US",
         "state": "CA", "city": "LA", "line1": "1 Main St",
@@ -48,7 +48,7 @@ _LAUNCH_CRITICAL_I18N_KEYS = {
 }
 
 
-async def _setup(db_session):
+async def _setup(db_session, countries=None):
     tenant = await db_session.scalar(select(Tenant).where(
         Tenant.slug == PLATFORM_TENANT_SLUG))
     if not tenant:
@@ -56,15 +56,29 @@ async def _setup(db_session):
                         plan="enterprise")
         db_session.add(tenant)
         await db_session.flush()
-    zone = ShippingZone(tenant_id=tenant.id, name="NA", countries=["US"],
-                        base_fee_cents=500)
+    countries = countries or ["US"]
+    zone = ShippingZone(tenant_id=tenant.id, name="Launch markets", countries=countries,
+                        base_fee_cents=500, brokerage_fee_cents=125)
     db_session.add(zone)
+    for country in countries:
+        db_session.add(TaxRule(tenant_id=tenant.id, country=country,
+                               rate_bps=700, duty_rate_bps=200, incoterm="DDU"))
     await db_session.flush()
     product = Product(tenant_id=tenant.id, name="Gate Mug", price_cents=1500,
                       stock=10, zone_id=zone.id, payment_provider="stripe")
     db_session.add(product)
     await db_session.commit()
     return product
+
+
+async def _server_quote(client, product, address=ADDR):
+    response = await client.get("/v1/shop/quote", params={
+        "country": address["country"], "product_id": product.id, "qty": 1})
+    assert response.status_code == 200, response.text
+    quote = response.json()
+    assert quote["fee_quote_complete"] is True
+    assert quote["quote_snapshot"]["quote_id"] == quote["quote_id"]
+    return quote
 
 
 def _patch_checkout(monkeypatch, captured=None):
@@ -76,7 +90,7 @@ def _patch_checkout(monkeypatch, captured=None):
     async def fake_checkout(self, order_no, currency, items, **kwargs):
         if captured is not None:
             captured.update(kwargs)
-        return {"id": "cs_gate", "url": "https://checkout.test/gate"}
+        return {"id": "cs_gate", "url": "https://checkout.stripe.com/c/pay/cs_gate"}
 
     monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
     monkeypatch.setattr(stripe_shop.StripeShopClient,
@@ -98,14 +112,13 @@ async def test_release_smoke_covers_zones_quote_and_checkout(
     assert zones.json()["zones"]
     assert "US" in zones.json()["zones"][0]["countries"]
 
-    quote = await client.get("/v1/shop/quote", params={
-        "country": "US", "product_id": product.id, "qty": 1})
-    assert quote.status_code == 200, quote.text
-    quoted = quote.json()
+    quoted = await _server_quote(client, product)
     assert quoted["zone"]
     assert quoted["shipping_fee_cents"] >= 0
-    assert quoted["total_cents"] >= (
-        quoted["subtotal_cents"] + quoted["shipping_fee_cents"])
+    assert quoted["tax"]["collected"] is False
+    assert quoted["tax"]["due_on_delivery_cents"] > 0
+    assert quoted["total_cents"] == (
+        quoted["subtotal_cents"] + quoted["shipping_fee_cents"] + 125)
 
     checkout_args = {}
     _patch_checkout(monkeypatch, checkout_args)
@@ -113,6 +126,7 @@ async def test_release_smoke_covers_zones_quote_and_checkout(
     order_response = await client.post(
         "/v1/shop/orders", headers={"Idempotency-Key": key},
         json={"product_id": product.id, "qty": 1, "address": ADDR,
+              "quote_id": quoted["quote_id"], "quote_snapshot": quoted["quote_snapshot"],
               "guest_email": "verify+release-gate@example.test"})
     assert order_response.status_code == 200, order_response.text
     body = order_response.json()
@@ -125,6 +139,10 @@ async def test_release_smoke_covers_zones_quote_and_checkout(
     assert order.payment_provider == "stripe"
     assert order.stripe_session_id == "cs_gate"
     assert order.is_test is True
+    assert order.quote_id == quoted["quote_id"]
+    assert order.quote_snapshot == quoted["quote_snapshot"]
+    assert order.total_cents == quoted["total_cents"]
+    assert order.brokerage_fee_cents == 125
 
 
 @pytest.mark.asyncio
@@ -132,31 +150,18 @@ async def test_checkout_limits_stripe_address_to_the_validated_destination(
         client, db_session, monkeypatch):
     monkeypatch.setattr(settings, "ENV", "development")
     monkeypatch.setattr(settings, "SHOP_PUBLIC_URL", "")
-    tenant = await db_session.scalar(select(Tenant).where(
-        Tenant.slug == PLATFORM_TENANT_SLUG))
-    if not tenant:
-        tenant = Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                        plan="enterprise")
-        db_session.add(tenant)
-        await db_session.flush()
     countries = ["CA", "GB", "DE", "JP", "SG", "AU", "BR", "ZA", "AE"]
-    zone = ShippingZone(tenant_id=tenant.id, name="Launch markets",
-                        countries=countries, base_fee_cents=500)
-    db_session.add(zone)
-    await db_session.flush()
-    product = Product(tenant_id=tenant.id, name="Global Gate Mug",
-                      price_cents=1500, stock=10, zone_id=zone.id,
-                      payment_provider="stripe")
-    db_session.add(product)
-    await db_session.commit()
+    product = await _setup(db_session, countries)
 
     checkout_args = {}
     _patch_checkout(monkeypatch, checkout_args)
     address = {**ADDR, "country": "JP", "state": "Tokyo",
                "city": "Tokyo", "zip": "100-0001"}
+    quote = await _server_quote(client, product, address)
     response = await client.post(
         "/v1/shop/orders", headers={"Idempotency-Key": "country-jp-1"},
         json={"product_id": product.id, "qty": 1, "address": address,
+              "quote_id": quote["quote_id"], "quote_snapshot": quote["quote_snapshot"],
               "guest_email": "verify+jp@example.test"})
     assert response.status_code == 200, response.text
     assert checkout_args["allowed_countries"] == ["JP"]
@@ -167,11 +172,13 @@ async def test_checkout_fails_closed_when_payment_is_unconfigured(
         client, db_session, monkeypatch):
     product = await _setup(db_session)
     monkeypatch.setattr(settings, "STRIPE_SHOP_KEY", "")
+    quote = await _server_quote(client, product)
 
     key = "release-gate-no-payment-1"
     response = await client.post(
         "/v1/shop/orders", headers={"Idempotency-Key": key},
         json={"product_id": product.id, "qty": 1, "address": ADDR,
+              "quote_id": quote["quote_id"], "quote_snapshot": quote["quote_snapshot"],
               "guest_email": "verify+release-gate-no-payment@example.test"})
     assert response.status_code == 502, response.text
     assert await db_session.scalar(select(Order).where(
@@ -179,7 +186,7 @@ async def test_checkout_fails_closed_when_payment_is_unconfigured(
 
 
 def test_gate_source_keeps_live_checks_fail_closed():
-    script = (Path(__file__).parents[1] / "scripts" / "shop_release_gate.sh").read_text()
+    script = (Path(__file__).resolve().parents[2] / "thor/scripts/shop_release_gate.sh").read_text()
     assert 'require_value SHOP_BASE_URL' in script
     assert 'require_value STRIPE_SHOP_KEY' in script
     assert 'require_value STRIPE_SHOP_WEBHOOK_SECRET' in script
@@ -209,6 +216,18 @@ def test_gate_source_keeps_live_checks_fail_closed():
     assert '"$base/v1/shop/payment-methods"' in script
     assert 'no online non-COD payment method' in script
     assert 'test_shop_release_gate.py' in script
+    for regression in (
+        "test_shop_deployment_contract.py",
+        "test_platform_commerce_contract.py", "test_t12_strict_quote_gate.py",
+        "test_t12_quote_snapshot_contract.py", "test_refund_money_safety.py",
+        "test_shop_checkout_snapshot_contract.py",
+        "test_storefront_publishing.py",
+    ):
+        assert f"backend/tests/{regression}" in script
+    assert "-c thor/pytest.ini -o addopts=''" in script
+    assert "npm --prefix MAPstore/webfront ci --ignore-scripts" in script
+    assert "npm --prefix MAPstore/webfront run verify:development -- --scope unit" in script
+    assert "npm --prefix MAPstore/webfront run typecheck" in script
     assert '.venv-test/bin/python' in script
     assert 'Python 3.10+ is required' in script
     assert 'SHOP_REQUEST_TIMEOUT_SECONDS:-30' in script
@@ -287,6 +306,55 @@ def test_gate_rejects_missing_payment_configuration():
         text=True, capture_output=True, check=False)
     assert result.returncode != 0
     assert "STRIPE_SHOP_KEY is required" in result.stderr
+
+
+def test_gate_stops_before_build_and_live_smoke_when_commerce_typecheck_fails(tmp_path):
+    """An actual shell exit must block release after the Commerce compiler fails."""
+    root = Path(__file__).resolve().parents[2]
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "calls"
+    evidence = tmp_path / "evidence.json"
+    evidence.write_text("{}")
+    # This isolated shell-ordering test replaces external prerequisite tools.
+    # No evidence validator or live HTTP target is reached after typecheck fails.
+    scripts = {
+        "docker": "#!/bin/sh\nexit 0\n",
+        "gate-python": "#!/bin/sh\nexit 0\n",
+        "npm": (
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GATE_TEST_CALLS"\n'
+            'if [ "$*" = "--prefix MAPstore/webfront run typecheck" ]; then\n'
+            '  echo "commerce typecheck failed" >&2\n  exit 23\nfi\n'),
+        "curl": '#!/bin/sh\necho live-http >> "$GATE_TEST_CALLS"\nexit 99\n',
+    }
+    for name, source in scripts.items():
+        path = fake_bin / name
+        path.write_text(source)
+        path.chmod(0o755)
+    env = {
+        **os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "PYTHON": str(fake_bin / "gate-python"), "GATE_TEST_CALLS": str(calls),
+        "SHOP_BASE_URL": "https://shop.test", "SHOP_PUBLIC_URL": "https://shop.test",
+        "STRIPE_SHOP_KEY": "sk_test_gate", "STRIPE_SHOP_WEBHOOK_SECRET": "whsec_test",
+        "SMTP_HOST": "smtp.test", "SMTP_FROM": "ops@test", "SMTP_PORT": "465",
+        "SMTP_USER": "", "SMTP_PASSWORD": "", "PLATFORM_ADMIN_EMAILS": "ops@test",
+        "YUNEXPRESS_APP_ID": "test", "YUNEXPRESS_APP_SECRET": "test",
+        "YUNEXPRESS_SOURCE_KEY": "test", "YUNEXPRESS_API_BASE": "https://carrier.test",
+        "COMMERCE_DELIVERY_E2E_MODE": "test",
+        "COMMERCE_DELIVERY_E2E_EVIDENCE": str(evidence),
+        "VITE_USE_MOCK": "0", "SKIP_WEBFRONT_BUILD": "0",
+    }
+    result = subprocess.run(
+        ["bash", "thor/scripts/shop_release_gate.sh"], cwd=root, env=env,
+        text=True, capture_output=True, check=False, timeout=10)
+    assert result.returncode == 23, result.stderr
+    assert "commerce typecheck failed" in result.stderr
+    executed = calls.read_text().splitlines()
+    assert "--prefix MAPstore/webfront ci --ignore-scripts" in executed
+    assert "--prefix MAPstore/webfront run verify:development -- --scope unit" in executed
+    assert executed[-1] == "--prefix MAPstore/webfront run typecheck"
+    assert "--prefix MAPstore/webfront run build" not in executed
+    assert "live-http" not in executed
 
 
 def test_gate_rejects_missing_transactional_mail_configuration():

@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import { fileURLToPath } from "node:url";
 import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 
-const require = createRequire(import.meta.url);
-const { JSDOM } = createRequire(`${process.env.MAP_DOM_TOOLS || "/private/tmp/map-support-dom"}/package.json`)("jsdom");
 
 test("HomePage mounted component behavior with explicit local test fixtures", async (t) => {
   const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { url: "http://localhost/store/" });

@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type ResolvedConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 import fs from "node:fs";
@@ -21,7 +21,9 @@ function assertProductionMockFree(fileName: string, source: string) {
   if (marker) throw new Error(`Shopfront production build contains reachable mock marker ${marker} in ${fileName}`);
 }
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command }) => {
+  let resolvedConfig: ResolvedConfig;
+  return {
   // 构建产物托管在后端 /store/ 下（商城前台唯一入口，旧版静态 /shopfront/ 已下线），
   // 必须设置 base 使资源路径正确解析；src/lib/base.ts 由此派生 basename 与 SEO 绝对链接
   base: "/store/",
@@ -34,6 +36,9 @@ export default defineConfig(({ command }) => ({
       name: "shopfront-production-public-assets",
       apply: "build",
       enforce: "pre",
+      configResolved(config) {
+        resolvedConfig = config;
+      },
       resolveId(source) {
         if (source === "./mock") return PRODUCTION_MOCK_MODULE;
         return undefined;
@@ -61,8 +66,8 @@ export default defineConfig(({ command }) => ({
         }
       },
       closeBundle() {
-        const from = path.resolve(import.meta.dirname, "public");
-        const to = path.resolve(import.meta.dirname, "../../../static/store");
+        const from = path.resolve(resolvedConfig.root, "public");
+        const to = path.resolve(resolvedConfig.root, resolvedConfig.build.outDir);
         fs.cpSync(from, to, { recursive: true, filter: (entry) => !entry.startsWith(path.join(from, "mock")) });
         const files: string[] = [];
         const walk = (dir: string) => {
@@ -140,4 +145,5 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
-}));
+  };
+});

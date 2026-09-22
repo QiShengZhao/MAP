@@ -1,0 +1,21 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+3:51:33 PM [vite] (client) [optimizer] scanning dependencies...
+▶ CheckoutPage mounted five-state pending checkout behavior
+  ✔ successful submission forwards the exact opaque server quote snapshot (785.187041ms)
+  ✔ missing or mismatched server snapshot disables submit and rejects direct form submission (408.060708ms)
+  ✔ checking transitions to pending; timeout becomes unknown and retry recovers (5244.404458ms)
+  ✔ no_access is explicit and remains fail-closed (104.776167ms)
+  ✔ confirmed alone completes and consumes the matching CartProvider snapshot (239.672416ms)
+  ✔ missing quote data is not quoted and keeps submit disabled (204.662083ms)
+  ✔ missing or partial fee charges stay not_quoted without invented amounts (154.324916ms)
+✔ CheckoutPage mounted five-state pending checkout behavior (15319.35175ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 17980.419292

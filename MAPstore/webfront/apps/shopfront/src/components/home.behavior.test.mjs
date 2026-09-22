@@ -13,14 +13,15 @@ test("HomePage keeps the live discovery contract and complete UI states", async 
   assert.match(source, /useNavigate\(\)/);
   assert.match(source, /new URLSearchParams\(\{ q: query \}\)/);
   assert.match(source, /navigate\(\{ pathname: "\/search", search:/);
-  assert.match(source, /global-marketplace-v2\.jpg/);
-  assert.match(source, /global-marketplace-v2-640\.avif/);
+  assert.match(source, /<section className="marketplace-intro marketplace-command" aria-labelledby="marketplace-title"/);
+  assert.match(source, /<h1 id="marketplace-title"/);
   assert.match(source, /categories\.isLoading/);
   assert.match(source, /categories\.isError/);
   assert.match(source, /latest\.isLoading/);
   assert.match(source, /latest\.isError/);
   assert.match(source, /<EmptyState/);
-  assert.match(source, /setAttribute\("fetchpriority", "high"\)/);
+  assert.match(source, /<label className="sr-only" htmlFor="home-search"/);
+  assert.match(source, /<input id="home-search" name="q" type="search"/);
   assert.doesNotMatch(source, /action="\/search"/);
   assert.doesNotMatch(source, /mock|fixture|fake|sample/i);
   assert.match(styles, /prefers-reduced-motion/);

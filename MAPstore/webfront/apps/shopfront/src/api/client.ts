@@ -1,4 +1,4 @@
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion, CheckoutResult, OrderSummary, OrderDetail, ReturnRequest, MarketplaceProductsParams, ShippingQuote } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion, CheckoutResult, CreateOrderPayload, OrderSummary, OrderDetail, ReturnRequest, MarketplaceProductsParams, ShippingQuote } from "./types";
 import { session } from "./session";
 import { analyticsSessionId } from "@/lib/analytics";
 
@@ -501,7 +501,7 @@ export const shopApi = {
     req<{ ok: boolean }>(`/v1/shop/saved-searches/${encodeURIComponent(id)}`, { method: "DELETE", auth: true }),
 
   // ---------- 下单 ----------
-  createOrder: (payload: unknown, idempotencyKey: string): Promise<CheckoutResult> =>
+  createOrder: (payload: CreateOrderPayload, idempotencyKey: string): Promise<CheckoutResult> =>
     req<CheckoutResult>("/v1/shop/orders", {
       method: "POST", body: payload, auth: true, idempotencyKey,
     }),

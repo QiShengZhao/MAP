@@ -1,0 +1,60 @@
+
+> @shop/webfront@1.0.0 build:shopfront
+> npm run build --workspace @shop/shopfront
+
+
+> @shop/shopfront@1.0.0 build
+> vite build
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:96:25). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.3.0 building client environment for production...
+transforming...
+✓ 1737 modules transformed.
+rendering chunks...
+../../../static/store/index.html                               2.00 kB
+../../../static/store/assets/index-CbMyPPMB.css              104.56 kB
+../../../static/store/assets/rolldown-runtime-CbXtAM7H.js      0.58 kB
+../../../static/store/assets/catalog-query-B_pVvLn-.js         1.00 kB
+../../../static/store/assets/schema-1O7U89Wq.js                1.14 kB
+../../../static/store/assets/MerchantsPage-DqXf0Sjc.js         3.47 kB
+../../../static/store/assets/ShopPolicyPage-Bj0oVV9-.js        3.62 kB
+../../../static/store/assets/blog-product-shelf-CVtq3of1.js    3.73 kB
+../../../static/store/assets/ShopJournalPage-QFZfTt2C.js       4.62 kB
+../../../static/store/assets/catalog-controls-CTe4guCQ.js      7.44 kB
+../../../static/store/assets/ShopPage-Cg06zPj5.js             12.83 kB
+../../../static/store/assets/CatalogAdminPage-DCLQB5ZI.js     16.73 kB
+../../../static/store/assets/sv-ufo7YL6P.js                   17.41 kB
+../../../static/store/assets/id-oS0_Z_e0.js                   17.43 kB
+../../../static/store/assets/nl-CyGIaJ2b.js                   17.93 kB
+../../../static/store/assets/pt-H__MwWaR.js                   18.04 kB
+../../../static/store/assets/pl-Bwpxk7vF.js                   18.07 kB
+../../../static/store/assets/it-Ch28BXas.js                   18.14 kB
+../../../static/store/assets/tr-4Z297sQx.js                   18.24 kB
+../../../static/store/assets/es-Dyn4jX0Q.js                   18.64 kB
+../../../static/store/assets/zh-TW-D1MRpouG.js                18.66 kB
+../../../static/store/assets/de-CK_2tdoN.js                   18.88 kB
+../../../static/store/assets/ko-BpYg8bge.js                   19.27 kB
+../../../static/store/assets/fr-BJ_mjuTx.js                   19.51 kB
+../../../static/store/assets/content-DPOUVHdf.js              19.73 kB
+../../../static/store/assets/ms-B7xRy3td.js                   20.12 kB
+../../../static/store/assets/ja-DwaQeQYA.js                   20.42 kB
+../../../static/store/assets/vi--4uy3CNn.js                   20.71 kB
+../../../static/store/assets/ar-DF1AQY8e.js                   22.83 kB
+../../../static/store/assets/he-Cw-KJzMG.js                   23.75 kB
+../../../static/store/assets/ru-BcBMlsaq.js                   26.40 kB
+../../../static/store/assets/hi-DkjQLUvf.js                   31.64 kB
+../../../static/store/assets/th-BmJY0nn4.js                   32.53 kB
+../../../static/store/assets/query-vendor-B8tWBHgq.js         42.24 kB
+../../../static/store/assets/shop-BY2RePNs.js                100.57 kB
+../../../static/store/assets/ui-BZBHLssV.js                  106.69 kB
+../../../static/store/assets/index-PChqkXr1.js               108.14 kB
+../../../static/store/assets/react-vendor-BpVSLF2Y.js        172.57 kB
+
+✓ built in 2.98s
+
+> @shop/shopfront@1.0.0 verify:production-mock-gate
+> node src/lib/production-mock-gate.contract.mjs
+
+shopfront production mock gate: PASS (118 files; real API only; no mock badge/chunk/flag/fixture markers)

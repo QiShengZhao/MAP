@@ -10,7 +10,7 @@ import re
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import and_, select, update, func
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from thor_platform.db import session_for, set_service_context
@@ -541,7 +541,7 @@ async def list_releases(db, *, tenant_id: str, page_id: str,
     await _locked_page(db, tenant_id=tenant_id, page_id=page_id)
     offset = max(offset, 0)
     limit = min(max(limit, 1), 100)
-    total = await db.scalar(select(__import__("sqlalchemy").func.count()).select_from(
+    total = await db.scalar(select(func.count()).select_from(
         ErpStorefrontPageRelease).where(ErpStorefrontPageRelease.tenant_id == tenant_id,
                                         ErpStorefrontPageRelease.page_id == page_id))
     rows = (await db.scalars(select(ErpStorefrontPageRelease).where(

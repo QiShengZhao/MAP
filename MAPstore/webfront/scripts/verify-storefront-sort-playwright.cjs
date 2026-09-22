@@ -1,6 +1,6 @@
 /* T08 real ERP desktop evidence. Uses existing isolated real API and ERP services. */
 const assert = require('node:assert/strict');
-const { chromium } = require(process.env.MAP_PLAYWRIGHT_MODULE || '/Users/feifei/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const { chromium } = require(process.env.MAP_PLAYWRIGHT_MODULE || 'playwright');
 const ERP = process.env.T08_ERP_BASE || 'http://127.0.0.1:5275';
 const credentials = { email: 'storefront-merchant@example.com', password: 'Str0ng!Passw0rd' };
 const responses = [], errors = [];

@@ -1,13 +1,13 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { chromium } = require(process.env.MAP_PLAYWRIGHT_MODULE || "/Users/feifei/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright");
+const { chromium } = require(process.env.MAP_PLAYWRIGHT_MODULE || "playwright");
 
 const erpBase = process.env.T05_ERP_BASE || "http://127.0.0.1:5475";
 const shopBase = process.env.T05_SHOP_BASE || "http://127.0.0.1:5498/store/";
 const evidenceDir = process.env.T05_EVIDENCE_DIR || "/private/tmp/map-t05-module-matrix-evidence";
 fs.mkdirSync(evidenceDir, { recursive: true });
-const matrix = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../docs/storefront-module-support-matrix.json"), "utf8"));
+const matrix = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../thor/webfront/docs/storefront-module-support-matrix.json"), "utf8"));
 
 (async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });

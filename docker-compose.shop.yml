@@ -2,8 +2,94 @@
 # 使用: docker-compose -f docker-compose.shop.yml up
 # 包含: Commerce 服务 + 共享基础设施（postgres/redis/minio/nacos/kafka）
 # 完整栈（含 Thor）请用 docker-compose.yml
+# Identity/gateway is the existing Platform API process; no Agent workers run.
+# Commerce startup waits for successful owner schema jobs. DATABASE_URL must
+# identify a preprovisioned shared Platform identity schema using a runtime
+# role reachable from containers, not localhost or a commerce database.
+# Platform identity must be provisioned by its own release workflow before up;
+# this stack never runs the global Platform/Agent Alembic chain or receives a
+# Platform migration-owner credential.
+# CATALOG/SUPPORT/ORDER/ERP_DATABASE_ADMIN_URL must address the corresponding
+# shop-*-db database. They are mounted only into the appropriate release jobs.
+# The local postgres service creates roles/database only, not an identity
+# schema; it cannot replace the required Platform release workflow.
+# Commerce runtime roles are created by
+# shop-db-runtime-roles.sql; schema jobs then create/grant/verify owned tables.
+# When sharing identity with Thor, use the SAME identity DB, REDIS_URL, JWT
+# signing configuration and INTERNAL_TOKEN. Set REDIS_URL on all services via
+# the interpolation environment; the local Redis default is for an isolated stack.
+# .env supplies the Platform API's existing auth/mail/security configuration;
+# all production validation remains enabled. TRUSTED_HOSTS must contain the
+# public ERP/Shop hosts and any external identity hostname used by clients.
+# Supply DORIS_HOST/USER/PASSWORD for a reachable, provisioned analytics warehouse
+# (including its ERP datasets). No local Doris or silent PG fallback is provided.
+# Host entrypoint: http://127.0.0.1:8000 (put a TLS reverse proxy in front for
+# production, and deny /internal and /internal/* there). Build ERP static assets
+# before starting; the read-only mount is the desktop ERP bundle.
 
 services:
+  api:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: platform
+      # Override the image's legacy /srv/thor entry, which shadows stdlib platform.
+      PYTHONPATH: /srv
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must identify a provisioned platform identity database}
+      DATABASE_ADMIN_URL: ''
+      AGENT_CONTROL_DATABASE_URL: ''
+      AGENT_CONTROL_DATABASE_ADMIN_URL: ''
+      CATALOG_DATABASE_URL: ''
+      CATALOG_DATABASE_ADMIN_URL: ''
+      ORDER_DATABASE_URL: ''
+      ORDER_DATABASE_ADMIN_URL: ''
+      SUPPORT_DATABASE_URL: ''
+      SUPPORT_DATABASE_ADMIN_URL: ''
+      ERP_DATABASE_URL: ''
+      ERP_DATABASE_ADMIN_URL: ''
+      DB_ALLOW_SHARED_FALLBACK: 'false'
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      JWT_KEYS: ${JWT_KEYS:-{}}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
+      ORDER_SERVICE_URL: http://shop-order:8000
+      SUPPORT_SERVICE_URL: http://shop-support:8000
+      ERP_SERVICE_URL: http://shop-erp:8000
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required for shared object storage}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required for shared object storage}
+      S3_BUCKET: ${S3_BUCKET:-agent-artifacts}
+      DORIS_HOST: ${DORIS_HOST:?DORIS_HOST must identify a reachable provisioned analytics warehouse}
+      DORIS_QUERY_PORT: ${DORIS_QUERY_PORT:-9030}
+      DORIS_DATABASE: ${DORIS_DATABASE:-thor_analytics}
+      DORIS_USER: ${DORIS_USER:?DORIS_USER is required for the shared analytics warehouse}
+      DORIS_PASSWORD: ${DORIS_PASSWORD:?DORIS_PASSWORD is required for the shared analytics warehouse}
+      ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
+      ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
+    ports:
+    - 127.0.0.1:8000:8000
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+    - ./MAPstore/static/erp:/srv/MAPstore/static/erp:ro
+    command: uvicorn thor.platform.main:app --host 0.0.0.0 --port 8000 --workers 2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://localhost:8000/readyz', headers={'Host': 'api'}))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
   shop-catalog:
     build:
       context: .
@@ -22,14 +108,17 @@ services:
       DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
       CATALOG_DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
       DB_ALLOW_SHARED_FALLBACK: 'false'
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      JWT_KEYS: ${JWT_KEYS:-{}}
       PLATFORM_SERVICE_URL: http://api:8000
       ORDER_SERVICE_URL: http://shop-order:8000
       ERP_SERVICE_URL: http://shop-erp:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
     depends_on:
+      catalog-support-bootstrap:
+        condition: service_completed_successfully
       shop-catalog-db:
         condition: service_healthy
       redis:
@@ -65,9 +154,10 @@ services:
       DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
       ORDER_DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
       DB_ALLOW_SHARED_FALLBACK: 'false'
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      JWT_KEYS: ${JWT_KEYS:-{}}
       PLATFORM_SERVICE_URL: http://api:8000
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ERP_SERVICE_URL: http://shop-erp:8000
@@ -92,6 +182,8 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
     depends_on:
+      commerce-schema-release:
+        condition: service_completed_successfully
       shop-order-db:
         condition: service_healthy
       redis:
@@ -126,14 +218,17 @@ services:
       DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
       SUPPORT_DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
       DB_ALLOW_SHARED_FALLBACK: 'false'
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      JWT_KEYS: ${JWT_KEYS:-{}}
       PLATFORM_SERVICE_URL: http://api:8000
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
     depends_on:
+      support-schema-release:
+        condition: service_completed_successfully
       shop-support-db:
         condition: service_healthy
       redis:
@@ -173,9 +268,10 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required for product images}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required for product images}
       S3_BUCKET: ${S3_BUCKET:-agent-artifacts}
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      JWT_KEYS: ${JWT_KEYS:-{}}
       PLATFORM_SERVICE_URL: http://api:8000
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
@@ -190,12 +286,16 @@ services:
       YUNEXPRESS_APP_SECRET: ${YUNEXPRESS_APP_SECRET:-}
       YUNEXPRESS_SOURCE_KEY: ${YUNEXPRESS_SOURCE_KEY:-}
       YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-https://openapi-sbx.yunexpress.cn}
-      DORIS_HOST: doris-fe
-      DORIS_QUERY_PORT: '9030'
-      DORIS_DATABASE: thor_analytics
+      DORIS_HOST: ${DORIS_HOST:?DORIS_HOST must identify a reachable provisioned analytics warehouse}
+      DORIS_QUERY_PORT: ${DORIS_QUERY_PORT:-9030}
+      DORIS_DATABASE: ${DORIS_DATABASE:-thor_analytics}
+      DORIS_USER: ${DORIS_USER:?DORIS_USER is required for the shared analytics warehouse}
+      DORIS_PASSWORD: ${DORIS_PASSWORD:?DORIS_PASSWORD is required for the shared analytics warehouse}
       ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
       ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
     depends_on:
+      commerce-schema-release:
+        condition: service_completed_successfully
       shop-erp-db:
         condition: service_healthy
       redis:
@@ -212,6 +312,47 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
+  # The legacy split tool is restricted to Catalog/Support only. Never inject
+  # a source/platform URL, Order URL or ERP URL, and never run copy/prune.
+  catalog-support-bootstrap:
+    build:
+      context: .
+      dockerfile: thor/Dockerfile.platform
+    restart: 'no'
+    environment:
+      PYTHONPATH: /srv
+      DATABASE_URL: ''
+      AGENT_CONTROL_DATABASE_URL: ''
+      ORDER_DATABASE_URL: ''
+      ERP_DATABASE_URL: ''
+      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_ADMIN_URL:?CATALOG_DATABASE_ADMIN_URL is required for Catalog bootstrap}
+      SUPPORT_DATABASE_URL: ${SUPPORT_DATABASE_ADMIN_URL:?SUPPORT_DATABASE_ADMIN_URL is required for Support bootstrap}
+      DB_ALLOW_SHARED_FALLBACK: 'false'
+    depends_on:
+      shop-catalog-db:
+        condition: service_healthy
+      shop-support-db:
+        condition: service_healthy
+    command:
+    - /bin/sh
+    - -ec
+    - python thor/scripts/split_databases.py migrate && python thor/scripts/split_databases.py schema-verify
+  support-schema-release:
+    build:
+      context: .
+      dockerfile: MAPstore/services/Dockerfile.microservice
+      target: shop_support
+      args:
+        SERVICE: shop_support
+    restart: 'no'
+    environment:
+      DATABASE_URL: ''
+      SUPPORT_DATABASE_ADMIN_URL: ${SUPPORT_DATABASE_ADMIN_URL:?SUPPORT_DATABASE_ADMIN_URL is required for Support schema release}
+      DB_ALLOW_SHARED_FALLBACK: 'false'
+    depends_on:
+      catalog-support-bootstrap:
+        condition: service_completed_successfully
+    command: [python, scripts/support_schema_release.py, apply-and-verify]
   commerce-schema-release:
     build:
       context: .
@@ -220,8 +361,7 @@ services:
       args:
         SERVICE: shop_order
     image: shop-schema-release:local
-    profiles:
-    - commerce-release
+    restart: 'no'
     environment:
       ENV: ${ENV:-dev}
       SERVICE_ROLE: commerce-schema-release
@@ -235,8 +375,8 @@ services:
       SUPPORT_DATABASE_ADMIN_URL: ''
       ORDER_DATABASE_URL: ''
       ERP_DATABASE_URL: ''
-      ORDER_DATABASE_ADMIN_URL: ${ORDER_DATABASE_ADMIN_URL:-}
-      ERP_DATABASE_ADMIN_URL: ${ERP_DATABASE_ADMIN_URL:-}
+      ORDER_DATABASE_ADMIN_URL: ${ORDER_DATABASE_ADMIN_URL:?ORDER_DATABASE_ADMIN_URL is required for the Order schema gate}
+      ERP_DATABASE_ADMIN_URL: ${ERP_DATABASE_ADMIN_URL:?ERP_DATABASE_ADMIN_URL is required for the ERP schema gate}
       DB_ALLOW_SHARED_FALLBACK: 'false'
     depends_on:
       shop-order-db:

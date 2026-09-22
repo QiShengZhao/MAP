@@ -1,6 +1,18 @@
 # 电商微服务编排：shop-catalog / shop-order / shop-support
 #
-# 与 k8s.yaml（api/worker/scheduler 等平台进程）配套使用，同一镜像不同启动命令。
+# Requires the independently provisioned identity API Service api in namespace
+# thor, on Service port 80 (container port 8000). Do not start Agent workers for
+# Commerce. The shop-local api Service below bridges to that shared authority.
+# Identity must have its schema provisioned and use the SAME JWT signing keys,
+# INTERNAL_TOKEN and Redis revocation store as all four shop-* Secrets.
+# When the authority rotates keys, populate JWT_KEYS and JWT_ACTIVE_KID in all
+# four Secrets as well (optional only for the legacy default single-key setup).
+# Identity TRUSTED_HOSTS must include api plus the public ERP/Shop hosts. The
+# bridge preserves Host for auth redirects/cookies; it never sends the thor DNS
+# name as Host. NetworkPolicy must permit shop -> api.thor:8000 and cluster DNS.
+# The identity deployment must serve the built desktop ERP bundle at /erp/.
+# Ingress-nginx must permit the server-snippet below; reject a release if the
+# public /internal and /internal/* denial is not installed and smoke-tested.
 #
 # ── 数据库拓扑（垂直分库 v1）───────────────────────────────────────────
 #   platform-db  DATABASE_URL             平台域（tenants/users/runs/billing…）
@@ -15,6 +27,61 @@
 #   ORDER_SERVICE_URL    → shop-order（catalog 的评价资格、support 的挂单/访客验证）
 #   CATALOG_SERVICE_URL  → shop-catalog（order 侧库存 RPC，预留）
 #   /internal/* 走集群内 Service，绝不进 Ingress；鉴权 X-Internal-Token。
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: shop-identity-proxy, namespace: shop }
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      server_name _;
+      client_max_body_size 20m;
+      location / {
+        proxy_pass http://api.thor.svc.cluster.local:80;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_redirect off;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-identity-proxy, namespace: shop }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: shop-identity-proxy } }
+  template:
+    metadata: { labels: { app: shop-identity-proxy } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: identity-proxy
+          image: nginx:1.28-alpine
+          ports: [{ containerPort: 8080 }]
+          volumeMounts:
+            - { name: config, mountPath: /etc/nginx/conf.d, readOnly: true }
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+              httpHeaders: [{ name: Host, value: api }]
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 500m, memory: 128Mi }
+      volumes:
+        - name: config
+          configMap: { name: shop-identity-proxy }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: shop }
+spec:
+  selector: { app: shop-identity-proxy }
+  ports: [{ port: 80, targetPort: 8080 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -42,10 +109,12 @@ spec:
             - { name: CATALOG_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CATALOG_DATABASE_URL } } }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CATALOG_DATABASE_URL } } }
             - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: JWT_SECRET } } }
+            - { name: JWT_ACTIVE_KID, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: JWT_ACTIVE_KID, optional: true } } }
+            - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: JWT_KEYS, optional: true } } }
             - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: REDIS_URL } } }
             - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: INTERNAL_TOKEN } } }
             - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
             - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
           ports: [{ containerPort: 8000 }]
@@ -104,10 +173,12 @@ spec:
             - { name: ORDER_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: ORDER_DATABASE_URL } } }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: ORDER_DATABASE_URL } } }
             - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_SECRET } } }
+            - { name: JWT_ACTIVE_KID, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_ACTIVE_KID, optional: true } } }
+            - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_KEYS, optional: true } } }
             - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: REDIS_URL } } }
             - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-order-env, key: INTERNAL_TOKEN } } }
             - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
             - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
             - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
             - { name: SHOP_PUBLIC_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: SHOP_PUBLIC_URL } } }
@@ -188,10 +259,12 @@ spec:
             - { name: SUPPORT_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: SUPPORT_DATABASE_URL } } }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: SUPPORT_DATABASE_URL } } }
             - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-support-env, key: JWT_SECRET } } }
+            - { name: JWT_ACTIVE_KID, valueFrom: { secretKeyRef: { name: shop-support-env, key: JWT_ACTIVE_KID, optional: true } } }
+            - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-support-env, key: JWT_KEYS, optional: true } } }
             - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: REDIS_URL } } }
             - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-support-env, key: INTERNAL_TOKEN } } }
             - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
@@ -262,7 +335,7 @@ spec:
             - { name: ERP_DATABASE_ADMIN_URL, valueFrom: { secretKeyRef: { name: commerce-schema-release-env, key: ERP_DATABASE_ADMIN_URL } } }
 ---
 # 入口路由：/v1/shop 按路径前缀切到 catalog / order，/v1/support 到 support，
-# 其余（平台 API、SEO 页、静态门面）落到 api。/internal/* 无规则 = 不可达。
+# 其余（平台 API、静态门面）落到 identity bridge；server-snippet 拒绝 /internal/*。
 # 注：Prefix 匹配按最长路径优先，与规则书写顺序无关。
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -299,6 +372,12 @@ spec:
           - { path: /store, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           # ---- catalog 域 ----
+          - { path: /v1/shop/saved-searches, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/catalog-admin, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/erp/content-governance, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/erp/catalog/model, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/erp/storefront, pathType: Prefix,
@@ -350,14 +429,14 @@ spec:
           # ---- support 域 ----
           - { path: /v1/support, pathType: Prefix,
               backend: { service: { name: shop-support, port: { number: 8000 } } } }
-          # ---- ERP 域（Catalog 的三个 /v1/erp 子前缀已在上方截获） ----
+          # ---- ERP 域（Catalog 的四个 /v1/erp 子前缀已在上方截获） ----
           - { path: /v1/erp, pathType: Prefix,
               backend: { service: { name: shop-erp, port: { number: 8000 } } } }
           - { path: /v1/merchant, pathType: Prefix,
               backend: { service: { name: shop-erp, port: { number: 8000 } } } }
           # ---- 其余：平台 API / 非商城静态门面 ----
           - { path: /, pathType: Prefix,
-              backend: { service: { name: api, port: { number: 8000 } } } }
+              backend: { service: { name: api, port: { number: 80 } } } }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -383,13 +462,15 @@ spec:
             - { name: ERP_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_DATABASE_URL } } }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_DATABASE_URL } } }
             - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_SECRET } } }
+            - { name: JWT_ACTIVE_KID, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_ACTIVE_KID, optional: true } } }
+            - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_KEYS, optional: true } } }
             - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: REDIS_URL } } }
             - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-erp-env, key: INTERNAL_TOKEN } } }
             - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
             - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
             - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
-            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
             - { name: ERP_SUPPLIER_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_SUPPLIER_WEBHOOK_SECRET } } }
             - { name: TRACK17_API_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: TRACK17_API_KEY } } }
             - { name: LOGISTICS_POLL_MINUTES, value: "30" }

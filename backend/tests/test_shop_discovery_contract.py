@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "verify_shop_discovery_contract.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "thor/scripts/verify_shop_discovery_contract.py"
 spec = importlib.util.spec_from_file_location("shop_discovery_gate", SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)

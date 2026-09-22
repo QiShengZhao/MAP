@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const dist = path.resolve(appRoot, "../../../static/store");
+const dist = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(appRoot, "../../../static/store");
 assert(fs.existsSync(dist), "Shopfront production build is missing; run npm run build first");
 
 const clientSource = fs.readFileSync(path.join(appRoot, "src/api/client.ts"), "utf8");

@@ -7,6 +7,7 @@ import {
   hasCompleteFeeQuote,
   hasConfirmedCharge,
   hasServerQuoteId,
+  hasServerQuoteSnapshot,
   isChargeFact,
   isShippingQuoteReady,
 } from "./shipping-quote.ts";
@@ -40,6 +41,12 @@ const notQuoted = { tax: charge(100), duty: charge(20), brokerage: {
 
 assert.equal(hasServerQuoteId(quoteId), true, "only a server-shaped quote id is usable");
 assert.equal(hasServerQuoteId("client-created"), false);
+const snapshot = { schema_version: 1, quote_id: quoteId, extra_server_fact: { cents: 37 } };
+assert.equal(hasServerQuoteSnapshot(snapshot, quoteId), true);
+for (const invalid of [undefined, null, [], {}, { ...snapshot, schema_version: 2 }, { ...snapshot, quote_id: "b".repeat(64) }]) {
+  assert.equal(hasServerQuoteSnapshot(invalid, quoteId), false, "missing or mismatched snapshot cannot unlock checkout");
+}
+assert.ok(checkout.includes("hasServerQuoteSnapshot(quote.data?.quote_snapshot, quote.data?.quote_id)"));
 assert.equal(hasConfirmedCharge(confirmedCharges.brokerage), true, "confirmed zero brokerage is a known charge");
 assert.equal(hasConfirmedCharge(nonZeroCharges.brokerage), true, "confirmed non-zero brokerage is a known charge");
 assert.equal(isChargeFact(notQuoted.brokerage), true, "not_quoted brokerage remains an explicit fact");
@@ -55,6 +62,7 @@ assert.equal(isShippingQuoteReady(true, "USD", "USD", 700, confirmedTax, {
 
 for (const required of [
   "quote_id: string",
+  "quote_snapshot: QuoteSnapshot",
   "brokerage: ChargeFact",
   "charges: Record<string, ChargeFact>",
   "interface OrderChargeBreakdown",
@@ -62,6 +70,7 @@ for (const required of [
 for (const required of [
   "hasServerQuoteId(quote.data?.quote_id)",
   "quote_id: quote.data.quote_id",
+  "quote_snapshot: quote.data.quote_snapshot",
   "data-charge-status={quoteDisplay.brokerage.status}",
   "data-charge-source={quoteDisplay.brokerage.source}",
   "data-charge-currency={quoteDisplay.brokerage.currency}",
@@ -75,6 +84,7 @@ for (const required of [
   "getShippingQuote:",
   "getOrder:",
   "Idempotency-Key",
+  "payload: CreateOrderPayload",
 ]) assert.ok(client.includes(required), `client lost real checkout boundary: ${required}`);
 for (const required of [
   "detail.charges?.[key]",

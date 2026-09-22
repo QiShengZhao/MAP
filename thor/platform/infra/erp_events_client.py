@@ -19,10 +19,6 @@ class ErpEventsClient(ServiceClient):
     async def dead_letters(self, *, tenant_id: str,
                            limit: int = 100) -> list[dict]:
         self._require_remote()
-        audit_metadata = dict(metadata or {})
-        request_id = get_trace_id()
-        if request_id:
-            audit_metadata.setdefault("request_id", request_id)
         data = await self._call(
             "GET", "/internal/erp/events/dead",
             params={"tenant_id": tenant_id, "limit": limit})
@@ -90,6 +86,10 @@ class ErpEventsClient(ServiceClient):
         failed (which would invite an unsafe retry).
         """
         self._require_remote()
+        audit_metadata = dict(metadata or {})
+        request_id = get_trace_id()
+        if request_id:
+            audit_metadata.setdefault("request_id", request_id)
         data = await self._call(
             "POST", "/internal/erp/events/audit",
             json={"tenant_id": tenant_id, "actor_id": actor_id,

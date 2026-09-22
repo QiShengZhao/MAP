@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import { fileURLToPath } from "node:url";
 
-const require = createRequire(import.meta.url);
-const { JSDOM } = createRequire(`${process.env.MAP_DOM_TOOLS || "/private/tmp/map-support-dom"}/package.json`)("jsdom");
 
 test("CatalogAdminPage performs mapping edit and failed-delete recovery in a real mounted component", async () => {
   const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { url: "http://localhost/catalog-admin" });

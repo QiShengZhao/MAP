@@ -247,8 +247,32 @@ export interface OrderChargeBreakdown {
   brokerage: ChargeFact;
 }
 
+/** Opaque server-issued money facts: round-trip intact, never reconstruct. */
+export interface QuoteSnapshot extends Readonly<Record<string, unknown>> {
+  schema_version: 1;
+  quote_id: string;
+}
+
+export interface CreateOrderPayload {
+  guest_email: string;
+  session_id: string;
+  address: {
+    name: string; country: string; line1: string; line2: string;
+    city: string; state: string; zip: string; phone: string;
+  };
+  items: Array<{
+    product_id: string; variant_id?: string; qty: number;
+    customization?: Record<string, string>;
+  }>;
+  currency: string;
+  shop?: string;
+  quote_id: string;
+  quote_snapshot: QuoteSnapshot;
+}
+
 export interface ShippingQuote {
   quote_id: string;
+  quote_snapshot: QuoteSnapshot;
   currency: string;
   subtotal_cents: number;
   shipping_fee_cents: number;

@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import { fileURLToPath } from "node:url";
 import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 
-const { JSDOM } = createRequire(`${process.env.MAP_DOM_TOOLS || "/private/tmp/map-support-dom"}/package.json`)("jsdom");
 
 // TEST FIXTURE ONLY: Order responses below are deterministic deferred values.
 // They are not real-service evidence and never create, pay, or charge an order.
@@ -89,7 +88,17 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
     // TEST FIXTURE ONLY: guest lookup uses the real response field order_status.
     const paidOrder = { ...pendingOrder, status: undefined, order_status: "paid" };
     const fixtureCharge = (amount_cents) => ({ status: "confirmed", source: "isolated-quote-fixture", amount_cents, currency: "USD" });
+    const fixtureQuoteId = "a".repeat(64);
+    const fixtureSnapshot = {
+      schema_version: 1, quote_id: fixtureQuoteId,
+      country: "US", currency: "USD", shop_id: "fixture-shop",
+      subtotal_cents: 4200, shipping_fee_cents: 1499, total_cents: 5801,
+      brokerage_fee_cents: 56, fee_quote_complete: true,
+      lines: [{ product_id: fixtureProduct.id, variant_id: "fixture-t13-red", qty: 1, unit_price_cents: 4200 }],
+      opaque_server_fact: { revision: "fixture-v1", nested: [12, 34, 56] },
+    };
     const fixtureQuote = {
+      quote_id: fixtureQuoteId, quote_snapshot: fixtureSnapshot,
       currency: "USD", subtotal_cents: 4200, shipping_fee_cents: 1499, total_cents: 5801,
       tax: { status: "confirmed", source: "isolated-quote-fixture", tax_cents: 12, duty_cents: 34, payable_cents: 12, due_on_delivery_cents: 34, collected: true, incoterm: "DDP" },
       brokerage: fixtureCharge(56),
@@ -103,6 +112,7 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       getShippingQuote: shopApi.getShippingQuote,
       getPaymentMethods: shopApi.getPaymentMethods,
       lookupGuestOrder: shopApi.lookupGuestOrder,
+      createOrder: shopApi.createOrder,
     };
     shopApi.getCartProduct = async () => fixtureProduct;
     shopApi.getShippingZones = async () => [];
@@ -126,12 +136,12 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       }
       assert.fail(`mounted DOM state did not settle within ${timeoutMs}ms`);
     };
-    const mount = async (orderHandler, access = true, quoteData = fixtureQuote) => {
+    const mount = async (orderHandler, access = true, quoteData = fixtureQuote, restorePending = true) => {
       activeQuote = quoteData;
       localStorage.setItem("mapshop_cart", JSON.stringify([fixtureCart]));
       localStorage.setItem("mapshop_guest_orders", access ? JSON.stringify([{ order_no: fixturePending.order_no, token: "fixture-token" }]) : "[]");
       pendingCheckoutStore.clear();
-      pendingCheckoutStore.save(fixturePending);
+      if (restorePending) pendingCheckoutStore.save(fixturePending);
       shoppingStore.setCountry("US");
       shopApi.lookupGuestOrder = orderHandler;
       const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
@@ -149,6 +159,53 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
         },
       };
     };
+
+    const fillCheckoutForm = async (container) => {
+      for (const [autocomplete, value] of Object.entries({ email: "fixture@example.com", name: "Fixture Buyer", "address-level2": "Seattle", "address-line1": "123 Fixture Street" })) {
+        const input = container.querySelector(`input[autocomplete="${autocomplete}"]`);
+        assert.ok(input, `${autocomplete} field must be mounted`);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(input, value);
+          input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+        });
+      }
+    };
+
+    await t.test("successful submission forwards the exact opaque server quote snapshot", async () => {
+      const calls = [];
+      shopApi.createOrder = async (payload, key) => {
+        calls.push({ payload, key });
+        return { ...pendingOrder, guest_token: "fixture-token" };
+      };
+      const view = await mount(() => Promise.resolve(pendingOrder), false, fixtureQuote, false);
+      try {
+        await fillCheckoutForm(view.container);
+        await settle(() => view.container.querySelector('button[type="submit"]')?.disabled === false);
+        await act(async () => view.container.querySelector('button[type="submit"]').click());
+        await settle(() => calls.length === 1);
+        assert.equal(calls[0].payload.quote_id, fixtureQuoteId);
+        assert.strictEqual(calls[0].payload.quote_snapshot, fixtureSnapshot, "forward the original server object without reconstruction or dropping opaque facts");
+        assert.ok(calls[0].key, "submission retains its idempotency key");
+        await settle(() => view.container.querySelector('[data-status="payment-pending"]'));
+        assert.equal(JSON.parse(localStorage.getItem("mapshop_cart") || "[]").length, 1, "order creation is not payment confirmation");
+      } finally { await view.close(); }
+    });
+
+    await t.test("missing or mismatched server snapshot disables submit and rejects direct form submission", async () => {
+      for (const snapshot of [undefined, { ...fixtureSnapshot, quote_id: "b".repeat(64) }]) {
+        let calls = 0;
+        shopApi.createOrder = async () => { calls += 1; return pendingOrder; };
+        const view = await mount(() => Promise.resolve(pendingOrder), false, { ...fixtureQuote, quote_snapshot: snapshot }, false);
+        try {
+          await fillCheckoutForm(view.container);
+          await settle(() => view.container.querySelector('[data-status="quote-unavailable"]'));
+          assert.equal(view.container.querySelector('button[type="submit"]')?.disabled, true);
+          await act(async () => view.container.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+          assert.equal(calls, 0, "a direct submit event must not bypass the snapshot gate");
+          assert.equal(pendingCheckoutStore.get().idempotency_key, "");
+        } finally { await view.close(); }
+      }
+    });
 
     await t.test("checking transitions to pending; timeout becomes unknown and retry recovers", async () => {
       const first = deferred();
@@ -241,6 +298,7 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       shopApi.getShippingQuote = originals.getShippingQuote;
       shopApi.getPaymentMethods = originals.getPaymentMethods;
       shopApi.lookupGuestOrder = originals.lookupGuestOrder;
+      shopApi.createOrder = originals.createOrder;
     }
     await vite?.close();
     dom.window.close();

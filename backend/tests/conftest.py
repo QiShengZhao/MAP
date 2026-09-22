@@ -24,6 +24,7 @@ except ImportError:
     fakeredis = None
 
 import httpx
+from fastapi import Request
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
@@ -204,15 +205,14 @@ async def client(redis, db_engines, monkeypatch):
     monkeypatch.setattr(db, "SessionLocal", factory)
     monkeypatch.setattr(db, "session_maker", lambda name: factories[name])
 
-    async def _get_db():
+    async def _get_db(request: Request):
         async with factory() as s:
             yield s
 
     monkeypatch.setattr(db, "get_db", _get_db)
     # ``storefront_internal_api`` captures an ERP-scoped dependency at module
-    # import time.  Binding the public factory alone leaves that cached
-    # dependency expecting a FastAPI Request, which breaks real Order -> ERP
-    # service-mesh calls before sale-readiness can execute.
+    # import time. Preserve its Request signature: the service wrapper calls
+    # _raw_get_db(request) before applying its real service/RLS context.
     from MAPstore.services.shop_erp import storefront_internal_api
     monkeypatch.setattr(storefront_internal_api, "_raw_get_db", _get_db)
 

@@ -112,7 +112,7 @@ def test_quote_fingerprint_includes_unit_price_delivery_and_bundle_identity():
 
 
 def test_0207_downgrade_fails_closed_for_preexisting_same_named_objects(tmp_path):
-    path = Path(__file__).resolve().parents[1] / "alembic/versions/20260912_0207_shop_quote_snapshot.py"
+    path = Path(__file__).resolve().parents[2] / "thor/alembic/versions/20260912_0207_shop_quote_snapshot.py"
     spec = importlib.util.spec_from_file_location("shop_quote_0207", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
@@ -146,7 +146,7 @@ def test_0207_downgrade_fails_closed_for_preexisting_same_named_objects(tmp_path
 
 
 def test_0207_adds_quote_objects_and_replays(tmp_path):
-    path = Path(__file__).resolve().parents[1] / "alembic/versions/20260912_0207_shop_quote_snapshot.py"
+    path = Path(__file__).resolve().parents[2] / "thor/alembic/versions/20260912_0207_shop_quote_snapshot.py"
     spec = importlib.util.spec_from_file_location("shop_quote_0207_fresh", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)

@@ -1,6 +1,6 @@
 /* T05/T08 real browser evidence. Existing isolated real API, ERP, and Shopfront services must be running. */
 const assert = require('node:assert/strict');
-const { chromium } = require(process.env.MAP_PLAYWRIGHT_MODULE || '/Users/feifei/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const { chromium } = require(process.env.MAP_PLAYWRIGHT_MODULE || 'playwright');
 const ERP = process.env.T05_ERP_BASE || 'http://127.0.0.1:5375';
 const SHOP = process.env.T05_SHOP_BASE || 'http://127.0.0.1:5298/store';
 const credentials = { email: 'storefront-merchant@example.com', password: 'Str0ng!Passw0rd' };

@@ -82,6 +82,13 @@ export function hasServerQuoteId(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 }
 
+/** Reject incomplete/stale API responses; only Order validates money facts. */
+export function hasServerQuoteSnapshot(value: unknown, quoteId: unknown): boolean {
+  if (!hasServerQuoteId(quoteId) || !value || typeof value !== "object" || Array.isArray(value)) return false;
+  const snapshot = value as Record<string, unknown>;
+  return snapshot.schema_version === 1 && snapshot.quote_id === quoteId;
+}
+
 export function hasKnownTaxQuote(tax: unknown): boolean {
   if (tax === null || typeof tax !== "object" || Array.isArray(tax)) return false;
   const value = tax as Record<string, unknown>;

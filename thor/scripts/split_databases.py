@@ -30,7 +30,11 @@ import sys
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(BACKEND))
+# Import packages from the repository root. Adding thor/ itself shadows
+# Python's standard-library platform module with thor/platform, breaking
+# SQLAlchemy before argument parsing. Also remove legacy PYTHONPATH entries
+# inherited from older Platform images when invoking this script directly.
+sys.path[:] = [entry for entry in sys.path if Path(entry).resolve() != BACKEND]
 sys.path.insert(0, str(BACKEND.parent))
 
 from sqlalchemy import (CheckConstraint, bindparam, inspect, select, text)  # noqa: E402

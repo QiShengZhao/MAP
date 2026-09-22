@@ -1,19 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import { fileURLToPath } from "node:url";
 import { createTestViteServer } from "../../../../test/vite-test-server.mjs";
 import react from "@vitejs/plugin-react";
 
-// Reuse the existing isolated DOM-test runtime without changing ERP dependencies.
-const require = createRequire(import.meta.url);
-let JSDOM;
-try {
-  ({ JSDOM } = require("jsdom"));
-} catch (error) {
-  if (error.code !== "MODULE_NOT_FOUND") throw error;
-  ({ JSDOM } = createRequire(process.env.MAP_DOM_TEST_PACKAGE || "/tmp/map-support-dom/package.json")("jsdom"));
-}
 
 test("mounted readiness: pending refresh, retained facts on failure, accessible retry and request counts", { timeout: 20_000 }, async () => {
   const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost/" });
