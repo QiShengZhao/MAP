@@ -169,11 +169,8 @@ class ExecutionDispatchOutboxService:
                 raise DispatchOutboxError(
                     "existing run dispatch intent contradicts requested facts")
             if resume and manual_resume and generation == 0:
-                if not existing.resume:
-                    if existing.status != "dispatched":
-                        raise DispatchOutboxError(
-                            "initial run dispatch is not settled")
-                elif existing.status in {"pending", "dispatching"}:
+                if existing.resume and existing.status in {
+                        "pending", "dispatching"}:
                     return existing
                 existing.resume = True
                 existing.status = "pending"
@@ -202,6 +199,97 @@ class ExecutionDispatchOutboxService:
         db.add(row)
         await db.flush()
         return row
+
+    @staticmethod
+    async def is_current_run_delivery(
+            *, tenant_id: str, run_id: str, workspace_id: str,
+            application_id: str, resume: bool, manual_resume: bool,
+            dispatch_generation: int) -> bool:
+        """Validate one queued Run payload against current durable facts.
+
+        A generation-zero intent may change from initial to manual resume when
+        a paused Run is resumed.  Old Redis/Pending Entry List messages remain
+        physically present until ACK, so workers must reject a superseded mode
+        before invoking Runner.
+        """
+        try:
+            generation = int(dispatch_generation)
+        except (TypeError, ValueError):
+            return False
+        if generation < 0:
+            return False
+        tenant_id = str(tenant_id or "").strip()
+        run_id = str(run_id or "").strip()
+        workspace_id = str(workspace_id or "").strip()
+        application_id = str(application_id or "").strip()
+        if not all((tenant_id, run_id, workspace_id, application_id)):
+            return False
+
+        async with db_mod.session_factory() as db:
+            result = await db.execute(
+                select(Run, Session)
+                .select_from(Run)
+                .join(Session, and_(
+                    Session.id == Run.session_id,
+                    Session.tenant_id == Run.tenant_id,
+                ))
+                .where(Run.id == run_id, Run.tenant_id == tenant_id)
+            )
+            facts = result.first()
+            if facts is None:
+                return False
+            run, session = facts
+            if (
+                run.application_id != application_id
+                or session.application_id != application_id
+                or session.workspace_id != workspace_id
+            ):
+                return False
+
+            row = await db.scalar(select(ExecutionDispatchOutbox).where(
+                ExecutionDispatchOutbox.tenant_id == tenant_id,
+                ExecutionDispatchOutbox.execution_kind == "run",
+                ExecutionDispatchOutbox.execution_id == run_id,
+                ExecutionDispatchOutbox.dispatch_generation == generation,
+            ))
+            if row is None:
+                if resume or manual_resume or generation != 0:
+                    return False
+            else:
+                invocation = await db.scalar(select(
+                    ExecutionInvocation).where(
+                        ExecutionInvocation.id == row.invocation_id,
+                        ExecutionInvocation.tenant_id == tenant_id,
+                        ExecutionInvocation.execution_kind == "run",
+                        ExecutionInvocation.execution_id == run_id,
+                ))
+                if (
+                    invocation is None
+                    or row.invocation_id != run.invocation_id
+                    or row.application_id != application_id
+                    or invocation.application_id != application_id
+                    or bool(row.resume) != bool(resume)
+                ):
+                    return False
+
+            expected_manual = bool(resume and generation == 0)
+            if bool(manual_resume) != expected_manual:
+                return False
+            if _status_value(run.status) == RunStatus.running.value:
+                # A worker may die after Runner transitioned the Run but
+                # before ACK.  The PEL claimant is still the current delivery
+                # when its durable generation/mode matches.
+                return True
+            try:
+                _validate_run_dispatch(
+                    run,
+                    resume=bool(resume),
+                    manual_resume=bool(manual_resume),
+                    dispatch_generation=generation,
+                )
+            except DispatchOutboxError:
+                return False
+            return True
 
 
 class ExecutionDispatchOutboxRelay:

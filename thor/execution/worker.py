@@ -34,18 +34,35 @@ async def handle(entry_id, task, sem):
                         dispatch_generation=int(
                             task.get("dispatch_generation") or 0))
             else:
-                context_strategy = None
-                if settings.SEMANTICA_CONTEXT_ENABLED:
-                    from thor.engine.harness.semantica_strategy import (
-                        SemanticaContextStrategy)
-                    context_strategy = SemanticaContextStrategy(
-                        task["tenant_id"])
-                outcome = await Runner(
-                    task["tenant_id"], task["run_id"],
-                    task.get("workspace_id", ""),
-                    application_id=task.get("application_id", ""),
-                    context_strategy=context_strategy).execute(
-                        resume=bool(task.get("resume")))
+                from thor.execution.dispatch_outbox import (
+                    ExecutionDispatchOutboxService)
+                current = await (
+                    ExecutionDispatchOutboxService
+                    .is_current_run_delivery(
+                        tenant_id=task.get("tenant_id", ""),
+                        run_id=task.get("run_id", ""),
+                        workspace_id=task.get("workspace_id", ""),
+                        application_id=task.get("application_id", ""),
+                        resume=bool(task.get("resume")),
+                        manual_resume=bool(task.get("manual_resume")),
+                        dispatch_generation=int(
+                            task.get("dispatch_generation") or 0),
+                    ))
+                if not current:
+                    outcome = RunOutcome.STALE
+                else:
+                    context_strategy = None
+                    if settings.SEMANTICA_CONTEXT_ENABLED:
+                        from thor.engine.harness.semantica_strategy import (
+                            SemanticaContextStrategy)
+                        context_strategy = SemanticaContextStrategy(
+                            task["tenant_id"])
+                    outcome = await Runner(
+                        task["tenant_id"], task["run_id"],
+                        task.get("workspace_id", ""),
+                        application_id=task.get("application_id", ""),
+                        context_strategy=context_strategy).execute(
+                            resume=bool(task.get("resume")))
             handled = outcome in {
                 RunOutcome.COMPLETED, RunOutcome.FAILED,
                 RunOutcome.PAUSED, RunOutcome.CANCELLED,

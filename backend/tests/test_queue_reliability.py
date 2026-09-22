@@ -252,8 +252,9 @@ async def test_recover_unqueued_runs_fails_closed_on_incomplete_identity(
     assert await redis.xlen(queue_mod.STREAM) == 0
 
 
-async def test_requeue_paused_run_converts_dispatched_initial_outbox(
-        scheduler_db_factory, redis, monkeypatch):
+@pytest.mark.parametrize("initial_status", ["dispatched", "dispatching"])
+async def test_requeue_paused_run_supersedes_initial_outbox(
+        scheduler_db_factory, redis, monkeypatch, initial_status):
     async with scheduler_db_factory() as db:
         session = Session(
             id="paused-session", tenant_id="t1", workspace_id="w1",
@@ -271,7 +272,7 @@ async def test_requeue_paused_run_converts_dispatched_initial_outbox(
             id="paused-initial-outbox", tenant_id="t1",
             invocation_id=invocation.id, execution_kind="run",
             execution_id=run.id, application_id="app1", resume=False,
-            dispatch_generation=0, status="dispatched", attempts=1,
+            dispatch_generation=0, status=initial_status, attempts=1,
             dispatched_at=datetime.utcnow(),
             locked_at=datetime.utcnow(), lock_token="old-lease",
             last_error="old-error")
@@ -530,11 +531,20 @@ class _WaitingRunner:
 ])
 async def test_worker_only_acks_handled_runs(
         runner_cls, expected_completions, monkeypatch):
+    from thor.execution import dispatch_outbox as outbox_mod
+
     completions = []
 
     monkeypatch.setattr(worker, "Runner", runner_cls)
     monkeypatch.setattr(worker, "DistributedLock",
                         lambda *args, **kwargs: _FakeLock())
+
+    async def _current_delivery(**kwargs):
+        return True
+
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxService,
+        "is_current_run_delivery", _current_delivery)
 
     async def complete(entry_id, run_id, dispatch_generation=0, *,
                        kind="run", resume=False, manual_resume=False):
@@ -619,11 +629,17 @@ async def test_run_worker_relays_only_after_releasing_execution_lock(
     async def _done(*args, **kwargs):
         return None
 
+    async def _current_delivery(**kwargs):
+        return True
+
     monkeypatch.setattr(worker, "Runner", _Runner)
     monkeypatch.setattr(worker, "DistributedLock",
                         lambda *args, **kwargs: _OrderedLock())
     monkeypatch.setattr(outbox_mod.ExecutionDispatchOutboxRelay,
                         "dispatch_due", _relay)
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxService,
+        "is_current_run_delivery", _current_delivery)
     monkeypatch.setattr(worker.RunQueue, "complete", _done)
 
     await worker.handle("2-run", {
@@ -633,6 +649,120 @@ async def test_run_worker_relays_only_after_releasing_execution_lock(
     }, __import__("asyncio").Semaphore(1))
 
     assert order == ["execute", "release", "relay"]
+
+
+async def test_run_worker_acks_superseded_initial_delivery_without_execution(
+        scheduler_db_factory, monkeypatch):
+    from thor.execution import dispatch_outbox as outbox_mod
+
+    async with scheduler_db_factory() as db:
+        session = Session(
+            id="stale-worker-session", tenant_id="t1", workspace_id="w1",
+            user_id="u1", application_id="app1")
+        run = Run(
+            id="stale-worker-run", tenant_id="t1", session_id=session.id,
+            user_id="u1", application_id="app1", status=RunStatus.queued,
+            dispatch_generation=0, invocation_id="stale-worker-invocation")
+        invocation = ExecutionInvocation(
+            id="stale-worker-invocation", tenant_id="t1",
+            root_invocation_id="stale-worker-invocation",
+            execution_kind="run", execution_id=run.id,
+            application_id="app1", target_kind="agent",
+            target_id="agent-1")
+        intent = ExecutionDispatchOutbox(
+            id="stale-worker-intent", tenant_id="t1",
+            invocation_id=invocation.id, execution_kind="run",
+            execution_id=run.id, application_id="app1", resume=True,
+            dispatch_generation=0, status="dispatched",
+            dispatched_at=datetime.utcnow())
+        db.add_all([session, run, invocation, intent])
+        await db.commit()
+
+    class _MustNotExecute:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("superseded initial delivery executed")
+
+    completions = []
+
+    async def _complete(entry_id, run_id, dispatch_generation=0, **kwargs):
+        completions.append((entry_id, run_id, dispatch_generation, kwargs))
+
+    async def _relay(**kwargs):
+        return 0
+
+    monkeypatch.setattr(worker, "Runner", _MustNotExecute)
+    monkeypatch.setattr(worker, "DistributedLock",
+                        lambda *args, **kwargs: _FakeLock())
+    monkeypatch.setattr(worker.RunQueue, "complete", _complete)
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxRelay, "dispatch_due", _relay)
+
+    await worker.handle("stale-initial-entry", {
+        "tenant_id": "t1", "run_id": run.id, "workspace_id": "w1",
+        "application_id": "app1", "kind": "run", "resume": False,
+        "manual_resume": False, "dispatch_generation": 0,
+    }, __import__("asyncio").Semaphore(1))
+
+    assert completions == [(
+        "stale-initial-entry", run.id, 0,
+        {"kind": "run", "resume": False, "manual_resume": False},
+    )]
+
+
+async def test_run_worker_reclaims_current_delivery_for_running_run(
+        scheduler_db_factory, monkeypatch):
+    from thor.execution import dispatch_outbox as outbox_mod
+
+    async with scheduler_db_factory() as db:
+        session = Session(
+            id="reclaim-session", tenant_id="t1", workspace_id="w1",
+            user_id="u1", application_id="app1")
+        run = Run(
+            id="reclaim-run", tenant_id="t1", session_id=session.id,
+            user_id="u1", application_id="app1", status=RunStatus.running,
+            dispatch_generation=0, invocation_id="reclaim-invocation")
+        invocation = ExecutionInvocation(
+            id="reclaim-invocation", tenant_id="t1",
+            root_invocation_id="reclaim-invocation",
+            execution_kind="run", execution_id=run.id,
+            application_id="app1", target_kind="agent",
+            target_id="agent-1")
+        intent = ExecutionDispatchOutbox(
+            id="reclaim-intent", tenant_id="t1",
+            invocation_id=invocation.id, execution_kind="run",
+            execution_id=run.id, application_id="app1", resume=False,
+            dispatch_generation=0, status="dispatched",
+            dispatched_at=datetime.utcnow())
+        db.add_all([session, run, invocation, intent])
+        await db.commit()
+
+    executed = []
+
+    class _RecordingRunner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def execute(self, **kwargs):
+            executed.append(kwargs)
+            return worker.RunOutcome.COMPLETED
+
+    async def _done(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(worker, "Runner", _RecordingRunner)
+    monkeypatch.setattr(worker, "DistributedLock",
+                        lambda *args, **kwargs: _FakeLock())
+    monkeypatch.setattr(worker.RunQueue, "complete", _done)
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxRelay, "dispatch_due", _done)
+
+    await worker.handle("reclaimed-entry", {
+        "tenant_id": "t1", "run_id": run.id, "workspace_id": "w1",
+        "application_id": "app1", "kind": "run", "resume": False,
+        "manual_resume": False, "dispatch_generation": 0,
+    }, __import__("asyncio").Semaphore(1))
+
+    assert executed == [{"resume": False}]
 
 
 async def test_workflow_worker_propagates_explicit_manual_resume(monkeypatch):
