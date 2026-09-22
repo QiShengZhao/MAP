@@ -161,3 +161,12 @@
 - Run outbox relay 当前能把 `execution_kind=run` 映射成队列 kind，但 claim 中没有 workspace；relay 可在领取事务内按 child Run→Session 解析并快照 workspace 到 claim，避免扩大 outbox schema。若 Session 缺失或跨租户，intent 应 fail closed/重试后 dead，而不是投递空 workspace。
 - 自审发现三个 A2A 会被旧路径绕过的现存问题：WebSocket `message.send` 创建 Run 时没有根 Invocation；`_requeue_paused_run` 只传 run/tenant/resume，丢失 workspace、application 和显式 manual flag；`recover_unqueued_runs` 会扫描所有 queued Run，可能在 child outbox relay 前用空 workspace 抢先投递。正式规格要求 HTTP/WS 共用 root Run 创建事务、暂停恢复解析持久身份、legacy scanner 排除 outbox-backed Run。
 - RunState 当前 checkpoint schema 为 3。A2A 增加 `pending_tool_batch` 后应升为 schema 4；旧 schema 继续兼容普通恢复，但不能被正代数 A2A resume 当成可恢复批次。
+
+## M2 A2A checkpoint schema 4 实施审计（2026-09-22）
+
+- 只把完成批次归一化为 `None` 会丢失最后一个调用的结果与证据；实现采用互斥的 `completed_tool_batch_receipt` 保存完整已完成批次，同时把精确最终 tool result 写入 history，供 Task 8 原位续跑而不重新推理。
+- 数据库 flush 不等同于外部事务提交。`commit=False` 若提前修改调用者 checkpoint version，回滚后的重试会错误触发 stale；因此状态服务返回 detached candidate，由事务所有者提交成功后再应用。
+- CAS 只能保护数据库，不能自动保护 Runner 内存。外部提交的 v3 若先发布、v2 后迟到，缺少单调版本栅栏仍会回退游标；Runner 现在拒绝过期及同版本冲突 publication，并允许精确幂等重放。
+- turn 一致性不能只放在 `StateService.checkpoint`，因为暂停路径直接调用 save/load。schema-4 envelope 现在在保存与恢复两侧统一比较外层 turn 和 pending/receipt batch turn，避免错误轮次在恢复后重放。
+- JSON 往返不能静默把非字符串 mapping key 转成字符串；checkpoint 先递归拒绝非字符串 key，再执行 JSON 安全副本，避免证据身份在持久化时被隐式改写。
+- 质量审查先后发现最终结果保留、事务后发布、CAS/S3 竞争、非字符串 key、真实持久化测试、caller checkpoint 回滚、turn 绕过和乱序发布问题；修复后最终规格与质量复审均 PASS。生产 PostgreSQL/S3 仍是后续集成门禁，不由本地 SQLite/模拟对象存储替代。

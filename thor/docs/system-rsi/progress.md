@@ -144,3 +144,12 @@
 - 补充恢复约束：一次模型响应的串行 tool-call 批次可能在委派前后仍有普通调用，父 checkpoint 必须保存整批调用和游标；恢复只回填原调用结果并继续，不能重新推理一次。A2A 正代数恢复还必须与现有 generation-0 暂停恢复兼容。
 - 当前仅补充设计依据，没有修改 Runner、Run schema、迁移或测试；等待确认“只持久化 delegation、handoff 保持同一 Run”后再形成正式设计文档。
 - 书面规格自审通过：1–17 节连续，5 份变更 Markdown 的本地链接与代码围栏有效，无 TBD/TODO/FIXME/“待定”占位符；批准边界、多工具断点、代数栅栏、HTTP/WS 根 Invocation、超时非伪终态和不修改 Commerce 等必备不变量均存在。`git diff --check` 与新增文件独立 whitespace 检查无诊断。本轮为文档设计，未运行后端测试，不能据此宣称 A2A 已实现。
+
+## 2026-09-22：M2 A2A Task 2 checkpoint schema 4（定向切片完成）
+
+- 提交 `d31b2cff` 将 Run checkpoint 升级为 schema 4；schema-1 `pending_tool_batch` 保存 assistant tool-call 消息、顺序调用、逐调用结果、游标和证据，schema 1–3 恢复保持兼容且不会伪造待执行批次。
+- 最后一个调用完成时，checkpoint 在同一持久边界清除 pending、把精确 tool result 只写入 history 一次，并保存版本化 `completed_tool_batch_receipt`；回执只为 Task 8 后续消费提供耐久事实，本切片没有接通 `ask_agent_*`、child Run 或等待恢复。
+- checkpoint 更新采用租户、Run 和预期版本 CAS；并发新建冲突 fail closed。对象存储 key 增加唯一 writer 后缀，避免竞争写者覆盖。直接 save/load 会统一校验批次 turn 与外层 checkpoint turn。
+- `commit=False` 返回 detached candidate，不提前改变调用者 checkpoint 或 Runner；默认路径在 SessionDiscipline lock 内完成持久提交和内存发布，外部事务必须显式在提交后发布。Runner 单调跟踪 checkpoint version，拒绝过期及同版本冲突发布。
+- 独立规格复审和最终质量复审均通过。主代理在最终 HEAD 独立运行：`test_runner_tool_cache.py` + `test_pause_resume_e2e.py` 为 101 passed、4 warnings；Runner/session/roadmap 邻接组为 32 passed、4 warnings；`git diff --check` 与修改模块 compileall 通过。
+- 并发数据库证据基于测试 SQLite，对象存储证据使用本地模拟；生产 PostgreSQL/S3、Task 8 回执消费及完整 A2A 生命周期仍未验证或实现，不能据此宣称 A2A 已完成。
