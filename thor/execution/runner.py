@@ -361,6 +361,11 @@ class Runner:
         if await redis_client.get(f"cancel:run:{self.run_id}"):
             raise RunCancelled()
 
+    async def _load_agent_registry(self, db):
+        """Resolve only Agents bound to this execution's application."""
+        return await AgentRegistry.load(
+            db, self.tenant_id, application_id=self.application_id)
+
     async def execute(self, *, resume: bool = False) -> str:
         outcome = RunOutcome.FAILED
         self.pause_ctl = PauseController(self.tenant_id, self.run_id)
@@ -409,7 +414,7 @@ class Runner:
                     # 视图（与改造前逐字节一致），MAP_TOOL_REGISTRY_UNIFIED
                     # 开启时返回统一注册表的适配视图。切换决策归审查侧。
                     tools = await resolve_tool_registry(policy, self.application_id)
-                    agents = await AgentRegistry.load(db, self.tenant_id)
+                    agents = await self._load_agent_registry(db)
 
                     if resume:
                         restored = await self._restore_from_checkpoint(db, run, agents, usage)

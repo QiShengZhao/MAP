@@ -8,8 +8,15 @@ from thor.api.deps import AuthContext, check_run_access, check_session_access
 from thor.security.access_denial import is_platform_admin_denied, is_user_denied
 from thor.security.jwt_keys import verify
 from thor.domain.models import TenantMember, Workspace, WorkspaceMember, Session, Message, Run, ApprovalRequest, ApprovalStatus
+from thor.execution.run_creation import (
+    RunCreationError,
+    create_root_run,
+    resolve_active_application,
+)
+from thor.runtime.agents import AgentRegistry
 from thor.scheduling.queue import RunQueue
 from thor.llm_runtime.approval import ApprovalService
+from thor_platform.config import settings
 
 router = APIRouter()
 
@@ -52,6 +59,87 @@ async def validate_workspace_access(workspace_id, auth, db):
         if not membership:
             raise ValueError("workspace access denied")
     return workspace
+
+
+async def handle_message_create(frame, *, auth, db, send_json):
+    """Handle one message.create command on the caller's active event loop."""
+    application_id = str(frame.get("application_id") or "").strip()
+    if not application_id:
+        await send_json({"type": "error", "error": "application_id is required"})
+        return None
+    try:
+        await resolve_active_application(
+            application_id,
+            tenant_id=auth.tenant_id,
+            env=settings.ENV,
+        )
+    except RunCreationError:
+        await send_json({"type": "error", "error": "application not found"})
+        return None
+    sid = frame.get("session_id")
+    if sid:
+        try:
+            session = await check_session_access(sid, auth, db)
+        except HTTPException:
+            await send_json({"type": "error", "error": "session not found"})
+            return None
+        requested_workspace = frame.get("workspace_id")
+        if (requested_workspace
+                and requested_workspace != session.workspace_id):
+            await send_json({"type": "error", "error": "session not found"})
+            return None
+        if session.user_id != auth.user_id:
+            await send_json({"type": "error", "error": "session not found"})
+            return None
+        try:
+            workspace = await validate_workspace_access(
+                session.workspace_id, auth, db)
+        except ValueError as exc:
+            await send_json({"type": "error", "error": str(exc)})
+            return None
+        if session.application_id != application_id:
+            await send_json({"type": "error", "error": "session not found"})
+            return None
+    else:
+        workspace_id = str(frame.get("workspace_id") or "").strip()
+        try:
+            workspace = await validate_workspace_access(workspace_id, auth, db)
+        except ValueError as exc:
+            await send_json({"type": "error", "error": str(exc)})
+            return None
+        session = Session(
+            tenant_id=auth.tenant_id,
+            workspace_id=workspace.id,
+            user_id=auth.user_id,
+            application_id=application_id,
+            title=str(frame.get("content") or "")[:60],
+        )
+        db.add(session)
+        await db.flush()
+
+    agent_config = frame.get("agent_config", {})
+    agents = await AgentRegistry.load(
+        db, auth.tenant_id, application_id=application_id)
+    requested_name = str((agent_config or {}).get("agent") or "").strip()
+    agent = agents.get(requested_name or agents.default_name)
+    result = await create_root_run(
+        db,
+        tenant_id=auth.tenant_id,
+        user_id=auth.user_id,
+        application_id=application_id,
+        workspace_id=workspace.id,
+        session=session,
+        agent=agent,
+        agent_config=agent_config,
+        input_text=frame["content"],
+    )
+    await RunQueue.enqueue(
+        result.tenant_id, result.run_id, result.workspace_id,
+        application_id=result.application_id,
+    )
+    await send_json({"type": "run.created", "run_id": result.run_id,
+                     "session_id": result.session_id})
+    return result
 
 
 @router.websocket("/v1/ws")
@@ -104,45 +192,12 @@ async def websocket_endpoint(ws: WebSocket):
             if t == "message.create":
                 async with SessionLocal() as db:
                     await set_tenant_context(db, tenant_id)
-                    sid = frame.get("session_id")
-                    if sid:
-                        try:
-                            s = await check_session_access(sid, auth, db)
-                        except HTTPException:
-                            await ws.send_json({"type": "error",
-                                                "error": "session not found"})
-                            continue
-                        requested_workspace = frame.get("workspace_id")
-                        if (requested_workspace
-                                and requested_workspace != s.workspace_id):
-                            await ws.send_json({"type": "error",
-                                                "error": "session not found"})
-                            continue
-                    else:
-                        workspace_id = frame["workspace_id"]
-                        try:
-                            await validate_workspace_access(
-                                workspace_id, auth, db)
-                        except ValueError as exc:
-                            await ws.send_json(
-                                {"type": "error", "error": str(exc)})
-                            continue
-                        s = Session(tenant_id=tenant_id,
-                                    workspace_id=workspace_id,
-                                    user_id=user_id, title=frame["content"][:60])
-                        db.add(s); await db.flush()
-                    msg = Message(tenant_id=tenant_id, session_id=s.id,
-                                  role="user", content={"text": frame["content"]})
-                    run = Run(tenant_id=tenant_id, session_id=s.id,
-                              user_id=user_id,
-                              agent_config=frame.get("agent_config", {}))
-                    db.add_all([msg, run])
-                    await db.commit()
-                await RunQueue.enqueue(tenant_id, run.id,
-                                       frame.get("workspace_id", ""))
-                await ws.send_json({"type": "run.created", "run_id": run.id,
-                                    "session_id": s.id})
-                subscriptions[run.id] = asyncio.create_task(forward_events(run.id))
+                    result = await handle_message_create(
+                        frame, auth=auth, db=db, send_json=ws.send_json)
+                if result is None:
+                    continue
+                subscriptions[result.run_id] = asyncio.create_task(
+                    forward_events(result.run_id))
             elif t == "run.subscribe":
                 rid = frame["run_id"]
                 if rid not in subscriptions:

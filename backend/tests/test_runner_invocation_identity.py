@@ -1,7 +1,11 @@
 import pytest
 from sqlalchemy import select
 
+from thor.domain.agent_control_models import Application
 from thor.domain.models import AgentDef, ExecutionInvocation, Run
+from thor.execution.runner import Runner
+from thor.runtime.agents import AgentRegistry
+from thor_platform.config import settings
 
 
 async def _auth_and_workspace(client, email: str) -> tuple[dict, dict, str]:
@@ -35,11 +39,13 @@ async def test_new_agent_run_has_one_matching_root_invocation(
         return True
 
     monkeypatch.setattr(RunQueue, "enqueue", _no_enqueue)
+    monkeypatch.setattr(settings, "ENV", "sim")
     registered, headers, workspace_id = await _auth_and_workspace(
         client, "run-invocation@example.com"
     )
     agent = AgentDef(
         tenant_id=registered["tenant_id"],
+        application_id="application-a",
         name="analyst",
         instructions="Analyze the submitted task.",
         model="gpt-4o-mini",
@@ -47,7 +53,21 @@ async def test_new_agent_run_has_one_matching_root_invocation(
         is_default=True,
         enabled=True,
     )
-    db_session.add(agent)
+    application = Application(
+        application_id="application-a",
+        tenant_id=registered["tenant_id"],
+        env=settings.ENV,
+        version="1.0.0",
+        name="Application A",
+        contract_version="1.0.0",
+        status="active",
+        manifest_json={
+            "health": {"status": "healthy"},
+            "connector_packs": [],
+        },
+        lineage={},
+    )
+    db_session.add_all([agent, application])
     await db_session.commit()
 
     response = await client.post(
@@ -86,3 +106,31 @@ async def test_new_agent_run_has_one_matching_root_invocation(
         )
         == invocation.id
     )
+
+
+@pytest.mark.asyncio
+async def test_runner_loads_agents_for_its_execution_application(
+    db_session,
+    monkeypatch,
+) -> None:
+    calls = []
+    expected = object()
+
+    async def scoped_load(cls, db, tenant_id, *, application_id):
+        calls.append((db, tenant_id, application_id))
+        return expected
+
+    monkeypatch.setattr(AgentRegistry, "load", classmethod(scoped_load))
+    runner = Runner(
+        "tenant-scoped",
+        "run-scoped",
+        "workspace-scoped",
+        application_id="application-scoped",
+    )
+
+    resolved = await runner._load_agent_registry(db_session)
+
+    assert resolved is expected
+    assert calls == [(
+        db_session, "tenant-scoped", "application-scoped",
+    )]

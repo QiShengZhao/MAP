@@ -1,4 +1,3 @@
-import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,7 +8,11 @@ from thor_platform.redis_client import get_redis, redis_client
 from thor.api.deps import (check_run_access, check_session_access,
                           check_workspace, get_auth)
 from thor.domain.models import Session, Message, Run, RunStatus, RunEvent
-from thor.execution.invocations import InvocationService
+from thor.execution.run_creation import (
+    RunCreationError,
+    create_root_run,
+    resolve_active_application,
+)
 from thor.runtime.agents import AgentRegistry
 from thor.scheduling.queue import RunQueue
 from thor.platform_services.policy import PolicyService
@@ -45,31 +48,21 @@ class CreateMessageReq(BaseModel):
     application_id: str = ""
 
 
-async def _agent_invocation_facts(db, tenant_id: str, agent_config: dict) -> tuple[str, str, str]:
-    """Resolve the same Agent target the Runner will select and hash its facts."""
-    agents = await AgentRegistry.load(db, tenant_id)
-    requested_name = str((agent_config or {}).get("agent") or "").strip()
-    agent = agents.get(requested_name or agents.default_name)
-    definition = {
-        "definition_id": agent.definition_id,
-        "name": agent.name,
-        "instructions": agent.instructions,
-        "model": agent.model,
-        "tool_names": agent.tool_names,
-        "handoffs": agent.handoffs,
-        "run_agent_config": agent_config or {},
-    }
-    digest = hashlib.sha256(
-        json.dumps(definition, ensure_ascii=False, sort_keys=True,
-                   separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-    version = "builtin:legacy" if agent.definition_id == "builtin:default" else "legacy:unversioned"
-    return agent.definition_id, version, f"sha256:{digest}"
-
 @router.post("/messages")
 async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
                          db=Depends(get_db)):
-    await check_workspace(req.workspace_id, auth, db)
+    application_id = str(req.application_id or "").strip()
+    if not application_id:
+        raise HTTPException(400, "application_id is required")
+    try:
+        await resolve_active_application(
+            application_id,
+            tenant_id=auth.tenant_id,
+            env=settings.ENV,
+        )
+    except RunCreationError as exc:
+        raise HTTPException(404, "application not found") from exc
+    workspace = await check_workspace(req.workspace_id, auth, db)
     await check_risk_gates(auth.tenant_id, db)
     # 并发配额
     policy = await PolicyService.get(db, auth.tenant_id)
@@ -83,45 +76,36 @@ async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
 
     if req.session_id:
         session = await check_session_access(req.session_id, auth, db)
-        if session.workspace_id != req.workspace_id:
+        if (session.workspace_id != workspace.id
+                or session.user_id != auth.user_id
+                or session.application_id != application_id):
             raise HTTPException(404, "session not found")
     else:
         session = Session(tenant_id=auth.tenant_id, workspace_id=req.workspace_id,
                           user_id=auth.user_id, title=req.content[:60],
-                          application_id=req.application_id)
+                          application_id=application_id)
         db.add(session)
         await db.flush()
 
-    run = Run(tenant_id=auth.tenant_id, session_id=session.id,
-              user_id=auth.user_id, agent_config=req.agent_config,
-              application_id=req.application_id)
-    db.add(run)
-    await db.flush()
-    target_id, target_version, definition_digest = await _agent_invocation_facts(
-        db, auth.tenant_id, req.agent_config)
-    invocation = await InvocationService.create_root(
+    agents = await AgentRegistry.load(
+        db, auth.tenant_id, application_id=application_id)
+    requested_name = str((req.agent_config or {}).get("agent") or "").strip()
+    agent = agents.get(requested_name or agents.default_name)
+    result = await create_root_run(
         db,
         tenant_id=auth.tenant_id,
-        execution_kind="run",
-        execution_id=run.id,
-        application_id=run.application_id,
-        environment=settings.ENV,
-        task_revision=0,
-        target_kind="agent",
-        target_id=target_id,
-        target_version=target_version,
-        definition_digest=definition_digest,
-        callsite_id="api:create_message",
+        user_id=auth.user_id,
+        application_id=application_id,
+        workspace_id=workspace.id,
+        session=session,
+        agent=agent,
+        agent_config=req.agent_config,
+        input_text=req.content,
     )
-    run.invocation_id = invocation.id
-    msg = Message(tenant_id=auth.tenant_id, session_id=session.id,
-                  run_id=run.id, role="user", content={"text": req.content})
-    db.add(msg)
-    await db.commit()
-    await RunQueue.enqueue(auth.tenant_id, run.id, req.workspace_id,
-                           application_id=req.application_id)
-    return {"session_id": session.id, "message_id": msg.id, "run_id": run.id,
-            "application_id": run.application_id}
+    await RunQueue.enqueue(result.tenant_id, result.run_id, result.workspace_id,
+                           application_id=result.application_id)
+    return {"session_id": result.session_id, "message_id": result.message_id,
+            "run_id": result.run_id, "application_id": result.application_id}
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, auth=Depends(get_auth), db=Depends(get_db)):
