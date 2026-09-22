@@ -94,4 +94,5 @@
 - [x] Task 4：完成 Run outbox、root Run 原子 intent、精确恢复、dead terminal event、lease/ACK 栅栏与提交后事件发布；规格和质量复审通过。
 - [x] Task 5：完成独立 run→run wait 创建、终态结算、超时与精确代数恢复原语；持久身份重解析、不可变公共结果、parent→wait 锁序和 exactly-one outbox 已覆盖。
 - [x] Task 6：完成精确 Agent 授权、tenant-scoped Invocation 深度校验，以及 child Run/Invocation/wait/outbox/父 checkpoint/等待态的原子创建与幂等回滚契约。
-- [ ] Task 7–12：按批准实施计划继续完成 child isolation、batch resume、generation fence、cancel/recovery、E2E 和 release gates。
+- [x] Task 7：完成 delegation child 输入/history 隔离、exact target 重解析，以及 completed/failed/cancelled 不可变输出与 wait 原子结算；主会话 Message/summary/memory 无副作用。
+- [ ] Task 8–12：按批准实施计划继续完成 batch resume、generation fence、cancel/recovery、E2E 和 release gates。

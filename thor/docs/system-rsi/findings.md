@@ -206,3 +206,11 @@
 - assistant message 与结构化 ordered calls 是两份输入，不能只比较 tool call ID；必须解析并逐项比较 ID、名称和参数，否则可把模型实际生成的普通工具伪装成 `ask_agent_*`。
 - `asyncio.CancelledError` 不属于 `Exception`。在 child 事实已 flush 后取消时必须显式执行 shielded rollback；commit 结果不确定时，下一次相同 callsite 依靠完整持久图幂等核验收敛。
 - PostgreSQL 以 parent Run、Session、parent Invocation 的顺序加行锁；SQLite 在 service 自己尚未持有事务时先取 `BEGIN IMMEDIATE`，使同进程/同数据库并发 start 在读取 callsite 前串行化。已有外层 SQLite 事务仍由事务所有者负责串行调用该 Runner-internal service。
+
+## M2 A2A delegation child 隔离实施审计（2026-09-22）
+
+- child 与父 Run 共用 Session 身份不等于可以读取 Session 上下文。隔离必须发生在 `_build_history` 最前面，早于 Skill、summary、Message、memory 和 ContextStrategy prefetch 查询。
+- 不能继续用 `AgentRegistry.get` 执行 child；目标在创建后被禁用或移除时，default fallback 会越过授权。delegation 首次执行和 checkpoint 恢复都必须 exact lookup。
+- output 与 Run 终态、wait settlement、父 resume intent 必须在同一 child 事务；只先提交终态会留下父永远等待窗口，只先结算 wait 又会交付不存在的 child 结果。
+- terminal output 是否不可变不能只靠 Python 调用约定。每次终态写入先锁 child 并检查既有 output/终态；完全相同重放为空操作，任何不同内容或状态 fail closed。
+- child failure 不应持久化原始异常；通用稳定 code/message 足够让父 Agent 决策，原始连接串、秘密、堆栈和完整 child output 不进入 wait error 或事件。

@@ -22,9 +22,15 @@ from thor.engine.loop.debate import DebateStrategy
 from thor.engine.loop.plan_execute import PlanExecuteStrategy
 from thor.engine.loop.reflexion import ReflexionStrategy
 from thor.engine.loop.strategy import LoopParadigm
-from thor.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
-                               RunEvent, RunStatus, Skill)
+from thor.domain.execution_wait_models import ExecutionWait
+from thor.domain.models import (ApprovalRequest, ApprovalStatus,
+                               ExecutionInvocation, Message, Run, RunEvent,
+                               RunExecutionMode, RunStatus, Session, Skill)
 from thor.execution.pause import PauseController
+from thor.execution.invocations import (
+    InvocationIdentityError,
+    invocation_depth,
+)
 from thor.execution.run_statemachine import (StaleTransition, TERMINAL,
                                             transition)
 from thor.execution.session_discipline import SessionDiscipline
@@ -32,6 +38,7 @@ from thor.execution.run_context import (EffectSignal, EffectSignalLedger,
                                        RunExecutionContext, RunIdentity)
 from thor.engine.failure.contracts import VersionQuadruple
 from thor.execution.tool_registry_bridge import resolve_tool_registry
+from thor.execution.waits import ExecutionWaitService
 from thor_platform.db import tenant_session
 from thor_platform.redis_client import redis_client
 from thor_platform.observability.tracing import tracer
@@ -400,6 +407,138 @@ class Runner:
         return await AgentRegistry.load(
             db, self.tenant_id, application_id=self.application_id)
 
+    @staticmethod
+    def _is_delegation(run: Run) -> bool:
+        execution_mode = getattr(
+            run, "execution_mode", RunExecutionMode.interactive)
+        mode = getattr(execution_mode, "value", execution_mode)
+        return mode == RunExecutionMode.delegation.value
+
+    @classmethod
+    def _delegation_input(cls, run: Run) -> dict:
+        payload = run.input_payload
+        required = {"schema_version", "question", "caller", "max_turns"}
+        if (not cls._is_delegation(run)
+                or not isinstance(payload, dict)
+                or set(payload) != required
+                or isinstance(payload.get("schema_version"), bool)
+                or payload.get("schema_version") != 1
+                or not isinstance(payload.get("question"), str)
+                or not payload["question"].strip()
+                or isinstance(payload.get("max_turns"), bool)
+                or payload.get("max_turns") != 8):
+            raise ValueError("delegation input payload is invalid")
+        caller = payload.get("caller")
+        if (not isinstance(caller, dict)
+                or set(caller) != {
+                    "run_id", "tool_call_id", "agent_name", "turn"}
+                or any(not isinstance(caller.get(field), str)
+                       or not caller[field].strip()
+                       for field in ("run_id", "tool_call_id", "agent_name"))
+                or isinstance(caller.get("turn"), bool)
+                or not isinstance(caller.get("turn"), int)
+                or caller["turn"] < 0):
+            raise ValueError("delegation input caller is invalid")
+        return {
+            "schema_version": 1,
+            "question": payload["question"].strip(),
+            "caller": dict(caller),
+            "max_turns": 8,
+        }
+
+    @classmethod
+    def _select_agent(cls, agents, run: Run, name: str):
+        if cls._is_delegation(run):
+            agent = agents.get_exact(name)
+            if agent is None:
+                raise GuardrailBlocked(
+                    "delegation target is no longer enabled")
+            return agent
+        return agents.get(name)
+
+    async def _validate_delegation_identity(
+            self, db, run: Run, agents) -> None:
+        payload = self._delegation_input(run)
+        target_name = str((run.agent_config or {}).get("agent") or "").strip()
+        target = agents.get_exact(target_name)
+        if target is None or target.name not in agents.agent_tools:
+            raise GuardrailBlocked(
+                "delegation target authorization was revoked")
+        child_invocation = await db.scalar(select(ExecutionInvocation).where(
+            ExecutionInvocation.id == run.invocation_id,
+            ExecutionInvocation.tenant_id == self.tenant_id,
+        ))
+        child_session = await db.scalar(select(Session).where(
+            Session.id == run.session_id,
+            Session.tenant_id == self.tenant_id,
+        ))
+        caller = payload["caller"]
+        parent = await db.scalar(select(Run).where(
+            Run.id == caller["run_id"],
+            Run.tenant_id == self.tenant_id,
+        ))
+        if child_invocation is None or child_session is None or parent is None:
+            raise GuardrailBlocked("delegation identity graph is incomplete")
+        parent_invocation = await db.scalar(select(ExecutionInvocation).where(
+            ExecutionInvocation.id == child_invocation.parent_invocation_id,
+            ExecutionInvocation.tenant_id == self.tenant_id,
+        ))
+        parent_session = await db.scalar(select(Session).where(
+            Session.id == parent.session_id,
+            Session.tenant_id == self.tenant_id,
+        ))
+        wait = await db.scalar(select(ExecutionWait).where(
+            ExecutionWait.tenant_id == self.tenant_id,
+            ExecutionWait.parent_execution_kind == "run",
+            ExecutionWait.parent_execution_id == parent.id,
+            ExecutionWait.parent_node_id == caller["tool_call_id"],
+            ExecutionWait.child_execution_kind == "run",
+            ExecutionWait.child_execution_id == run.id,
+            ExecutionWait.invocation_id == child_invocation.id,
+        ))
+        if (
+            parent_invocation is None
+            or parent_session is None
+            or wait is None
+            or run.agent_config != {"agent": target.name}
+            or self.application_id != run.application_id
+            or child_invocation.execution_kind != "run"
+            or child_invocation.execution_id != run.id
+            or child_invocation.target_kind != "agent"
+            or child_invocation.target_id != target.definition_id
+            or child_invocation.callsite_id
+            != f"agent-tool:{caller['tool_call_id']}"
+            or child_invocation.root_invocation_id
+            != parent_invocation.root_invocation_id
+            or child_invocation.application_id != run.application_id
+            or parent_invocation.id != parent.invocation_id
+            or parent_invocation.execution_kind != "run"
+            or parent_invocation.execution_id != parent.id
+            or parent_invocation.application_id != run.application_id
+            or child_session.id != parent_session.id
+            or child_session.user_id != run.user_id
+            or parent.user_id != run.user_id
+            or child_session.application_id != run.application_id
+            or parent.application_id != run.application_id
+            or child_session.workspace_id != self.workspace_id
+            or wait.status not in {"pending", "ready"}
+        ):
+            raise GuardrailBlocked("delegation identity graph is inconsistent")
+        try:
+            depth = await invocation_depth(
+                db,
+                tenant_id=self.tenant_id,
+                invocation_id=child_invocation.id,
+                max_nodes=max(
+                    int(settings.AGENT_DELEGATION_MAX_DEPTH) + 2, 2),
+            )
+        except InvocationIdentityError as exc:
+            raise GuardrailBlocked(
+                "delegation invocation lineage is invalid") from exc
+        if depth < 1 or depth > int(settings.AGENT_DELEGATION_MAX_DEPTH):
+            raise GuardrailBlocked(
+                "delegation invocation depth is invalid")
+
     async def execute(self, *, resume: bool = False) -> str:
         outcome = RunOutcome.FAILED
         self.pause_ctl = PauseController(self.tenant_id, self.run_id)
@@ -441,40 +580,53 @@ class Runner:
                                             {"run_id": self.run_id})
                             await self._commit(db)
 
-                    policy = await PolicyService.get(db, self.tenant_id)
                     usage = UsageMeter(self.tenant_id, self.workspace_id, self.run_id)
-                    # 3C6-1 转-2 接线：工具解析收敛到 tool_registry_bridge
-                    # 的双态入口——默认返回旧表 ToolRegistry.for_tenant(policy)
-                    # 视图（与改造前逐字节一致），MAP_TOOL_REGISTRY_UNIFIED
-                    # 开启时返回统一注册表的适配视图。切换决策归审查侧。
-                    tools = await resolve_tool_registry(policy, self.application_id)
-                    agents = await self._load_agent_registry(db)
-
-                    if resume:
-                        restored = await self._restore_from_checkpoint(db, run, agents, usage)
-                        if restored:
-                            current, turn, history = restored
-                        else:
-                            log.warning("resume without checkpoint run=%s, cold start", self.run_id)
-                            current = agents.get(
-                                run.agent_config.get("agent", agents.default_name))
-                            turn, history = 0, await self._build_history(
-                                db, run, current, tools=tools)
-                    else:
-                        state = await StateService.load(db, self.tenant_id, self.run_id)
-                        if state and state.history:
-                            current = agents.get(state.current_agent)
-                            turn, history = state.turn, state.history
-                            await self.emit(db, "run.resumed",
-                                            {"agent": current.name, "turn": turn})
-                        else:
-                            current = agents.get(
-                                run.agent_config.get("agent", agents.default_name))
-                            turn = 0
-                            history = await self._build_history(
-                                db, run, current, tools=tools)
-
                     try:
+                        policy = await PolicyService.get(db, self.tenant_id)
+                        # 3C6-1 转-2 接线：工具解析收敛到
+                        # tool_registry_bridge 的双态入口——默认返回旧表
+                        # ToolRegistry.for_tenant(policy) 视图（与改造前逐字节
+                        # 一致），MAP_TOOL_REGISTRY_UNIFIED 开启时返回统一注册表
+                        # 的适配视图。切换决策归审查侧。
+                        tools = await resolve_tool_registry(
+                            policy, self.application_id)
+                        agents = await self._load_agent_registry(db)
+                        if self._is_delegation(run):
+                            await self._validate_delegation_identity(
+                                db, run, agents)
+                        if resume:
+                            restored = await self._restore_from_checkpoint(
+                                db, run, agents, usage)
+                            if restored:
+                                current, turn, history = restored
+                            else:
+                                log.warning(
+                                    "resume without checkpoint run=%s, cold start",
+                                    self.run_id)
+                                current = self._select_agent(
+                                    agents, run, run.agent_config.get(
+                                        "agent", agents.default_name))
+                                turn, history = 0, await self._build_history(
+                                    db, run, current, tools=tools)
+                        else:
+                            state = await StateService.load(
+                                db, self.tenant_id, self.run_id)
+                            if state and state.history:
+                                current = self._select_agent(
+                                    agents, run, state.current_agent)
+                                turn, history = state.turn, state.history
+                                await self.emit(db, "run.resumed", {
+                                    "agent": current.name,
+                                    "turn": turn,
+                                })
+                            else:
+                                current = self._select_agent(
+                                    agents, run, run.agent_config.get(
+                                        "agent", agents.default_name))
+                                turn = 0
+                                history = await self._build_history(
+                                    db, run, current, tools=tools)
+
                         loop_outcome = await self._agent_loop(
                             db, run, agents, current, tools, policy, usage, history, turn)
                         if loop_outcome == RunOutcome.PAUSED:
@@ -483,14 +635,20 @@ class Runner:
                             await StateService.clear(db, self.tenant_id, self.run_id)
                             outcome = loop_outcome or RunOutcome.COMPLETED
                     except RunCancelled:
-                        async with self._discipline.lock():
-                            try:
-                                await transition(db, self.run_id, run.status.value,
-                                                 "cancelled", reason="user cancel", commit=False)
-                            except StaleTransition:
-                                pass
-                            await self.emit(db, "run.cancelled", {})
-                            await self._commit(db)
+                        if self._is_delegation(run):
+                            await self._finish_delegation_cancelled(
+                                db, run, usage)
+                        else:
+                            async with self._discipline.lock():
+                                try:
+                                    await transition(
+                                        db, self.run_id, run.status.value,
+                                        "cancelled", reason="user cancel",
+                                        commit=False)
+                                except StaleTransition:
+                                    pass
+                                await self.emit(db, "run.cancelled", {})
+                                await self._commit(db)
                         outcome = RunOutcome.CANCELLED
                     except GuardrailBlocked as e:
                         await self._fail(db, run, f"guardrail blocked: {e}", usage)
@@ -550,7 +708,10 @@ class Runner:
             db, self.tenant_id)
         paused_from = "running"
         self._loop_ctx = {"current": current, "turn": start_turn, "history": history, "usage": usage}
-        for turn in range(start_turn, settings.MAX_AGENT_TURNS):
+        max_turns = (self._delegation_input(run)["max_turns"]
+                     if self._is_delegation(run)
+                     else settings.MAX_AGENT_TURNS)
+        for turn in range(start_turn, max_turns):
             self._loop_ctx.update({"current": current, "turn": turn, "history": history, "usage": usage})
             await self._check_cancel()
             if reason := await self.pause_ctl.pause_requested():
@@ -1250,7 +1411,7 @@ class Runner:
         turn = d.get("iteration", d.get("turn", 0))
         self.seq = d.get("seq", 0)
         agent_name = d.get("current_agent", agents.default_name)
-        current = agents.get(agent_name)
+        current = self._select_agent(agents, run, agent_name)
         partial = d.get("usage_partial") or {}
         if partial:
             usage.restore(partial)
@@ -1701,6 +1862,11 @@ class Runner:
         return json.dumps({"error": "sub-agent max turns exceeded"})
 
     async def _finish(self, db, run, content, usage):
+        if self._is_delegation(run):
+            await self._finish_delegation(
+                db, run, status="completed", content=str(content or ""),
+                error_code="", error_message="", usage=usage)
+            return
         async with self._discipline.lock():
             msg = Message(tenant_id=self.tenant_id, session_id=run.session_id,
                           run_id=self.run_id, role="assistant",
@@ -1742,6 +1908,12 @@ class Runner:
             await self._commit(db)
 
     async def _fail(self, db, run, reason, usage):
+        if self._is_delegation(run):
+            await self._finish_delegation(
+                db, run, status="failed", content="",
+                error_code="delegation_failed",
+                error_message="delegated agent failed", usage=usage)
+            return
         async with self._discipline.lock():
             try:
                 await transition(db, self.run_id, run.status.value, "failed",
@@ -1752,7 +1924,100 @@ class Runner:
             await self.emit(db, "run.failed", {"reason": reason, "usage": usage.snapshot()})
             await self._commit(db)
 
+    async def _finish_delegation_cancelled(self, db, run, usage) -> None:
+        await self._finish_delegation(
+            db, run, status="cancelled", content="",
+            error_code="delegation_cancelled",
+            error_message="delegated agent cancelled", usage=usage)
+
+    async def _finish_delegation(
+            self, db, run, *, status: str, content: str,
+            error_code: str, error_message: str, usage) -> None:
+        try:
+            await self._finish_delegation_transaction(
+                db, run, status=status, content=content,
+                error_code=error_code, error_message=error_message,
+                usage=usage)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(db.rollback())
+            finally:
+                raise
+        except Exception:
+            await db.rollback()
+            raise
+
+    async def _finish_delegation_transaction(
+            self, db, run, *, status: str, content: str,
+            error_code: str, error_message: str, usage) -> None:
+        if status not in {"completed", "failed", "cancelled"}:
+            raise ValueError("delegation terminal status is invalid")
+        output = {
+            "schema_version": 1,
+            "status": status,
+            "content": str(content or ""),
+            "error": ({
+                "code": str(error_code or "")[:128],
+                "message": str(error_message or "")[:1000],
+            } if status != "completed" else {}),
+        }
+        async with self._discipline.lock():
+            query = select(Run).where(
+                Run.id == self.run_id,
+                Run.tenant_id == self.tenant_id,
+            )
+            if db.get_bind().dialect.name == "postgresql":
+                query = query.with_for_update()
+            locked = await db.scalar(query)
+            if locked is None or not self._is_delegation(locked):
+                raise ValueError("delegation child run is missing")
+            if locked.output_payload:
+                if (locked.output_payload == output
+                        and locked.status.value == status):
+                    return
+                raise ValueError("delegation terminal output is immutable")
+            if locked.status.value in TERMINAL:
+                raise ValueError("delegation terminal output is immutable")
+            try:
+                await transition(
+                    db, locked.id, locked.status.value, status,
+                    reason=("done" if status == "completed"
+                            else error_message),
+                    extra=({"error": error_message}
+                           if status != "completed" else None),
+                    commit=False,
+                )
+            except StaleTransition as exc:
+                raise ValueError(
+                    "delegation terminal output is immutable") from exc
+            locked.output_payload = output
+            await db.flush()
+            settled = await ExecutionWaitService.settle_run_child(
+                db, child_run=locked)
+            event_type = {
+                "completed": "run.completed",
+                "failed": "run.failed",
+                "cancelled": "run.cancelled",
+            }[status]
+            await self.emit(db, event_type, {
+                "delegation": True,
+                "status": status,
+                "usage": usage.snapshot(),
+            })
+            await self.emit(db, "agent.delegation.result", {
+                "child_run_id": locked.id,
+                "status": status,
+                "settled_waits": settled,
+            })
+            await self._commit(db)
+
     async def _build_history(self, db, run, agent, *, tools=None) -> list:
+        if self._is_delegation(run):
+            payload = self._delegation_input(run)
+            return [
+                {"role": "system", "content": agent.instructions},
+                {"role": "user", "content": payload["question"]},
+            ]
         skills = (await db.execute(select(Skill).where(
             Skill.tenant_id == self.tenant_id, Skill.enabled == True))).scalars().all()
         system = DEFAULT_SYSTEM_PROMPT + "\n" + agent.instructions

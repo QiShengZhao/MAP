@@ -189,3 +189,12 @@
 - 重试按 `agent-tool:<tool_call_id>` 查找持久 child Invocation；相同 target 与规范化 question 复用 child/wait/outbox，target/question/turn/caller 或持久图漂移 fail closed。handoff 后当前 caller 可在同一 Run 委派，不要求等于根 Invocation 的初始 Agent。
 - 事务注入覆盖 child Run、Invocation、wait、outbox、checkpoint 和 parent transition，取消路径执行 shielded rollback；另以独立事务证明 commit 前看不到 child outbox，并验证 SQLite 并发相同 callsite 收敛为一个 child。assistant 批次逐项核对 ID/name/args，幂等重试完整校验 parent lineage、child、Invocation、wait、outbox 与 schema-4 checkpoint 持久图。专项最终为 33 passed、2 warnings；专项与 Invocation 最终组合为 35 passed、4 warnings；更广的 root Run/Invocation/wait 相邻套件在最后一项 lineage 用例加入前合并运行 88 passed、4 warnings。修改模块 py_compile 与 `git diff --check` 通过，最终独立复审 Ready: Yes。
 - 当前只完成可调用服务；Task 7–8 尚未让 Runner 使用它、执行隔离 child 或消费恢复批次，不宣称 `ask_agent_*` 的线上行为已经改变。
+
+## 2026-09-22：M2 A2A Task 7 delegation child 隔离执行（定向切片完成）
+
+- Runner 对 delegation input 执行精确 schema-1 校验，固定服务端 `max_turns=8`；history 只由 target instructions 和结构化 question 构成，不查询 Session Message、summary、memory 或 Skill。
+- delegation target 每次从当前 tenant/application Agent Registry exact lookup，禁用/删除后 fail closed，不回退默认 Agent；child `agent_config` 必须仍是创建事务写入的精确单键 target，拒绝 paradigm 注入绕过固定八轮 REACT 语义。Policy、工具、审批、沙箱、配额和每 Run UsageMeter 继续走现有执行路径，运行时绑定解析失败也会进入结构化 child failure 并结算 wait。
+- completed/failed/cancelled 统一锁定 child Run，首次写不可变公共 output，再在同一事务结算 run wait、创建精确 parent resume outbox并写安全事件；重复矛盾终态拒绝。失败/取消只保存稳定 code 与通用脱敏 message。
+- child completion 不创建 Message，不更新 Session summary，不捕获 memory candidate；timed-out/cancelled wait 和非精确父状态不会被迟到 child 复活。
+- 新增专项 13 passed、2 warnings；与 Runner memory/session discipline/signal events/evidence 合并回归 43 passed、4 warnings；修改模块 `py_compile` 与 `git diff --check` 通过。最终独立复审 Critical 0、Important 0，Ready: Yes。
+- 本任务尚未替换父 Runner 的 `_run_sub_agent`；Task 8 负责 durable start、WAITING 返回和 exact batch resume，当前仍不能声明完整 A2A 已可用。
