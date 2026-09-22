@@ -5,7 +5,9 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 
 from thor_platform.config import settings
-from thor.domain.models import (ApprovalRequest, ApprovalStatus, Run, RunStatus)
+from thor.domain.models import (ApprovalRequest, ApprovalStatus,
+                                ExecutionDispatchOutbox, Run, RunStatus,
+                                Session)
 from thor.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from thor_platform import db as db_mod
 from thor_platform.redis_client import get_redis, redis_client
@@ -45,7 +47,7 @@ async def expire_stale_approvals():
 
 
 async def recover_unqueued_runs(db=None) -> int:
-    """Re-dispatch queued runs that have no atomic Redis dispatch marker."""
+    """Compatibility repair for legacy queued Runs without an outbox intent."""
     owns_session = db is None
     if owns_session:
         ctx = db_mod.session_factory()
@@ -56,9 +58,39 @@ async def recover_unqueued_runs(db=None) -> int:
             .order_by(Run.created_at).limit(100))).all()
         recovered = 0
         for run in rows:
-            if await redis_client.exists(RunQueue.dispatch_key(str(run.id))):
+            outbox_id = await db.scalar(select(
+                ExecutionDispatchOutbox.id).where(
+                    ExecutionDispatchOutbox.tenant_id == run.tenant_id,
+                    ExecutionDispatchOutbox.execution_kind == "run",
+                    ExecutionDispatchOutbox.execution_id == run.id,
+                ).limit(1))
+            if outbox_id is not None:
                 continue
-            if await RunQueue.enqueue(str(run.tenant_id), str(run.id)):
+            session = await db.scalar(select(Session).where(
+                Session.id == run.session_id,
+                Session.tenant_id == run.tenant_id,
+            ))
+            if (
+                session is None
+                or not str(session.workspace_id or "").strip()
+                or not str(run.application_id or "").strip()
+                or session.application_id != run.application_id
+                or int(run.dispatch_generation or 0) != 0
+            ):
+                log.warning(
+                    "legacy queued run identity invalid; run_id=%s",
+                    run.id)
+                continue
+            marker = RunQueue.dispatch_key(
+                str(run.id), 0, kind="run", resume=False,
+                manual_resume=False)
+            if await redis_client.exists(marker):
+                continue
+            if await RunQueue.enqueue(
+                    str(run.tenant_id), str(run.id),
+                    workspace_id=str(session.workspace_id), kind="run",
+                    application_id=str(run.application_id), resume=False,
+                    manual_resume=False, dispatch_generation=0):
                 recovered += 1
         return recovered
     finally:
@@ -67,13 +99,43 @@ async def recover_unqueued_runs(db=None) -> int:
 
 
 async def _requeue_paused_run(run: Run) -> None:
+    run_id = str(run.id or "")
+    tenant_id = str(run.tenant_id or "")
+    if not run_id or not tenant_id:
+        raise ValueError("paused run identity is incomplete")
     async with db_mod.session_factory() as db:
+        stored = await db.scalar(select(Run).where(
+            Run.id == run_id,
+            Run.tenant_id == tenant_id,
+        ))
+        if stored is None:
+            raise ValueError("paused run identity is invalid")
+        session = await db.scalar(select(Session).where(
+            Session.id == stored.session_id,
+            Session.tenant_id == tenant_id,
+        ))
+        if (
+            session is None
+            or not str(session.workspace_id or "").strip()
+            or not str(stored.application_id or "").strip()
+            or session.application_id != stored.application_id
+            or int(stored.dispatch_generation or 0) != 0
+        ):
+            raise ValueError("paused run session identity is invalid")
         try:
-            await transition(db, str(run.id), "paused", "queued", reason="auto-resume")
+            await transition(
+                db, run_id, "paused", "queued", reason="auto-resume",
+                commit=False)
         except (StaleTransition, InvalidTransition):
             return
-    await RunQueue.enqueue(str(run.tenant_id), str(run.id), resume=True)
-    log.info("run %s requeued for resume", run.id)
+        workspace_id = str(session.workspace_id)
+        application_id = str(stored.application_id)
+        await db.commit()
+    await RunQueue.enqueue(
+        tenant_id, run_id, workspace_id=workspace_id,
+        application_id=application_id, kind="run", resume=True,
+        manual_resume=True, dispatch_generation=0)
+    log.info("run %s requeued for resume", run_id)
 
 
 async def cancel_stale_paused_runs() -> int:

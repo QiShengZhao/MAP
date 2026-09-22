@@ -28,13 +28,18 @@ return acked
 
 class RunQueue:
     @staticmethod
-    def dispatch_key(run_id, dispatch_generation=0):
+    def dispatch_key(run_id, dispatch_generation=0, *, kind="run",
+                     resume=False, manual_resume=False):
         generation = int(dispatch_generation or 0)
         if generation < 0:
             raise ValueError("dispatch generation cannot be negative")
-        if generation == 0:
-            return f"run:dispatch:{run_id}"
-        return f"run:dispatch:{run_id}:generation:{generation}"
+        mode = (
+            "manual_resume" if manual_resume
+            else "system_resume" if resume
+            else "initial")
+        return (
+            f"execution:dispatch:{kind}:{run_id}:generation:{generation}:"
+            f"mode:{mode}")
 
     @staticmethod
     async def ensure_group():
@@ -51,7 +56,15 @@ class RunQueue:
         generation = int(dispatch_generation or 0)
         if generation < 0:
             raise ValueError("dispatch generation cannot be negative")
-        if manual_resume and (
+        if kind == "run":
+            valid_run_dispatch = (
+                (not resume and not manual_resume and generation == 0)
+                or (resume and manual_resume and generation == 0)
+                or (resume and not manual_resume and generation > 0)
+            )
+            if not valid_run_dispatch:
+                raise ValueError("invalid run dispatch resume mode")
+        elif manual_resume and (
                 not resume or kind != "workflow" or generation != 0):
             raise ValueError(
                 "manual resume requires a generation-zero workflow resume")
@@ -64,7 +77,9 @@ class RunQueue:
         })
         result = await redis_client.eval(
             ENQUEUE_LUA, 3, STREAM,
-            RunQueue.dispatch_key(run_id, generation),
+            RunQueue.dispatch_key(
+                run_id, generation, kind=kind, resume=resume,
+                manual_resume=manual_resume),
             f"lock:run:{run_id}", payload, DISPATCH_TTL_SECONDS,
             "1" if defer_if_locked else "0")
         if result in (-1, b"-1", "-1"):
@@ -99,20 +114,27 @@ class RunQueue:
         await redis_client.xack(STREAM, GROUP, entry_id)
 
     @staticmethod
-    async def mark_consumed(run_id, dispatch_generation=0):
+    async def mark_consumed(run_id, dispatch_generation=0, *, kind="run",
+                            resume=False, manual_resume=False):
         await redis_client.delete(RunQueue.dispatch_key(
-            run_id, dispatch_generation))
+            run_id, dispatch_generation, kind=kind, resume=resume,
+            manual_resume=manual_resume))
 
     @staticmethod
-    async def complete(entry_id, run_id, dispatch_generation=0):
+    async def complete(entry_id, run_id, dispatch_generation=0, *, kind="run",
+                       resume=False, manual_resume=False):
         """Atomically ACK and remove one handled delivery and its marker."""
         result = await redis_client.eval(
             COMPLETE_LUA, 2, STREAM,
-            RunQueue.dispatch_key(run_id, dispatch_generation),
+            RunQueue.dispatch_key(
+                run_id, dispatch_generation, kind=kind, resume=resume,
+                manual_resume=manual_resume),
             GROUP, entry_id)
         return result in (1, b"1", "1")
 
     @staticmethod
-    async def delivery_exists(run_id, dispatch_generation=0):
+    async def delivery_exists(run_id, dispatch_generation=0, *, kind="run",
+                              resume=False, manual_resume=False):
         return bool(await redis_client.exists(RunQueue.dispatch_key(
-            run_id, dispatch_generation)))
+            run_id, dispatch_generation, kind=kind, resume=resume,
+            manual_resume=manual_resume)))

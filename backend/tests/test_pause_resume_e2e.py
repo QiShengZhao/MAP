@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from thor.domain.models import Run, RunState, RunStatus
+from thor.domain.models import Run, RunState, RunStatus, Session
 from thor.execution.runner import Runner
 from thor.runtime import state as state_mod
 from thor.runtime.state import Checkpoint, StateService, load_checkpoint, save_checkpoint
@@ -176,9 +176,14 @@ async def test_resume_api_requeues_paused_run(client, pause_resume_ctx, monkeypa
 
     reg, _, h, ws, redis = pause_resume_ctx
     async with db_mod.tenant_session(reg["tenant_id"]) as db:
-        db.add(Run(id="run-pause-2", tenant_id=reg["tenant_id"], session_id="s2",
-                 user_id=reg["user_id"], status=RunStatus.paused,
-                 paused_at=datetime.utcnow()))
+        session = Session(
+            id="s2", tenant_id=reg["tenant_id"], workspace_id=ws,
+            user_id=reg["user_id"], application_id="pause-app")
+        run = Run(
+            id="run-pause-2", tenant_id=reg["tenant_id"], session_id="s2",
+            user_id=reg["user_id"], application_id="pause-app",
+            status=RunStatus.paused, paused_at=datetime.utcnow())
+        db.add_all([session, run])
         await db.commit()
 
     monkeypatch.setattr(queue_mod, "redis_client", redis)
@@ -189,6 +194,10 @@ async def test_resume_api_requeues_paused_run(client, pause_resume_ctx, monkeypa
     payload = json.loads(entries[0][1]["data"])
     assert payload["run_id"] == "run-pause-2"
     assert payload.get("resume") is True
+    assert payload["manual_resume"] is True
+    assert payload["dispatch_generation"] == 0
+    assert payload["workspace_id"] == ws
+    assert payload["application_id"] == "pause-app"
 
 
 async def test_schema4_checkpoint_roundtrips_exact_normalized_batch(db_session):

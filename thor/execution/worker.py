@@ -62,18 +62,21 @@ async def handle(entry_id, task, sem):
             except asyncio.CancelledError:
                 pass
             await lock.release()
-            if handled and task.get("kind") == "workflow":
+            if handled:
                 try:
                     from thor.execution.dispatch_outbox import (
                         ExecutionDispatchOutboxRelay)
                     await ExecutionDispatchOutboxRelay.dispatch_due(limit=32)
                 except Exception:
                     log.warning(
-                        "workflow wake relay unavailable after lock release")
+                        "execution wake relay unavailable after lock release")
             if handled:
                 await RunQueue.complete(
                     entry_id, task["run_id"],
-                    int(task.get("dispatch_generation") or 0))
+                    int(task.get("dispatch_generation") or 0),
+                    kind=task.get("kind") or "run",
+                    resume=bool(task.get("resume")),
+                    manual_resume=bool(task.get("manual_resume")))
 
 
 async def _keepalive(lock):
