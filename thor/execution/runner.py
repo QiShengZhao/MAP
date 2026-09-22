@@ -46,7 +46,10 @@ from thor.llm_runtime.guardrails import GuardrailBlocked, Guardrails
 from thor.llm_runtime.model_provider import ToolCall
 from thor.llm_runtime.model_router import ModelRouter
 from thor.llm_runtime.sandbox import SandboxManager
-from thor.runtime.state import StateService, load_checkpoint, save_checkpoint, Checkpoint
+from thor.runtime.state import (Checkpoint, StaleCheckpoint, StateService,
+                                load_checkpoint,
+                                normalize_completed_tool_batch_receipt,
+                                normalize_pending_tool_batch, save_checkpoint)
 from thor.runtime.tools import ToolContext
 from thor.memory.service import MemoryService
 
@@ -272,6 +275,9 @@ class Runner:
         self.seq = 0
         self.pause_ctl: PauseController | None = None
         self._pending_approval = None
+        self._pending_tool_batch = None
+        self._completed_tool_batch_receipt = None
+        self._checkpoint_version = 0
         self._loop_ctx: dict = {}
         self._tool_results: dict[str, str] = {}
         # session 纪律注入点（批次F wave-6 任务O，见 session_discipline.py）：
@@ -514,14 +520,21 @@ class Runner:
                 return RunOutcome.PAUSED
 
             async with self._discipline.lock():
-                await StateService.checkpoint(db, self.tenant_id, self.run_id,
-                                              current_agent=current.name, turn=turn,
-                                              history=history, seq=self.seq,
-                                              usage_partial=usage.snapshot(),
-                                              pending_tool_call=self._pending_approval,
-                                              tool_results=self._tool_results,
-                                              commit=False)
+                checkpoint = await StateService.checkpoint(
+                    db, self.tenant_id, self.run_id,
+                    current_agent=current.name, turn=turn,
+                    history=history, seq=self.seq,
+                    usage_partial=usage.snapshot(),
+                    pending_tool_call=self._pending_approval,
+                    pending_tool_batch=self._pending_tool_batch,
+                    completed_tool_batch_receipt=(
+                        self._completed_tool_batch_receipt
+                    ),
+                    tool_results=self._tool_results, commit=False,
+                )
                 await self._discipline.commit(db)
+                if checkpoint is not None:
+                    self._publish_checkpoint_version(checkpoint.version)
             paused_from = "running"
 
             est_p, est_c = router.estimate_tokens(history)
@@ -998,6 +1011,168 @@ class Runner:
         )
         await self.emit(db, "evidence.recorded", record.to_dict())
 
+    async def _save_pending_tool_batch(
+            self, db, batch, *, current_agent, turn, history,
+            usage_partial=None, completed_call_id=None, result=None,
+            evidence=None, commit=True):
+        """Persist one detached batch snapshot before publishing it in memory.
+
+        When a call completes, its result and matching evidence are added to the
+        same checkpoint snapshot that advances the cursor. The live Runner field
+        is published only after the owning transaction commits. A caller may also
+        pass a batch whose current call is ``waiting`` immediately before a future
+        state transition; this helper intentionally performs no Run state
+        transition or delegation itself.
+        """
+        if commit and self._discipline != SessionDiscipline.exclusive():
+            raise RuntimeError(
+                "shared session requires explicit external commit and publication"
+            )
+
+        candidate = normalize_pending_tool_batch(batch)
+        if (candidate is not None
+                and (isinstance(turn, bool) or not isinstance(turn, int)
+                     or candidate["turn"] != turn)):
+            raise ValueError("batch turn must match checkpoint turn")
+        completed_receipt = None
+        checkpoint_history = history
+        if completed_call_id is not None:
+            if candidate is None:
+                raise ValueError("cannot complete a call without a pending tool batch")
+            current_call = candidate["calls"][candidate["cursor"]]
+            if current_call["id"] != completed_call_id:
+                raise ValueError("completed call must match the pending batch cursor")
+            if result is None:
+                raise ValueError("completed call result must not be null")
+            additions = [] if evidence is None else evidence
+            if not isinstance(additions, list):
+                raise ValueError("completed call evidence must be an array")
+            for entry in additions:
+                if not isinstance(entry, dict) or entry.get("tool_call_id") != completed_call_id:
+                    raise ValueError("completed call evidence must match the completed call")
+
+            current_call["state"] = "completed"
+            current_call["result"] = result
+            candidate["evidence"].extend(additions)
+            next_cursor = candidate["cursor"] + 1
+            candidate["cursor"] = next_cursor
+            if next_cursor == len(candidate["calls"]):
+                completed_batch = normalize_pending_tool_batch(
+                    candidate, _allow_completed=True,
+                )
+                final_result = completed_batch["calls"][-1]["result"]
+                if final_result.get("role") != "tool":
+                    raise ValueError(
+                        "final completed call result must be a tool message"
+                    )
+                if not isinstance(history, list):
+                    raise ValueError("checkpoint history must be an array")
+                checkpoint_history = []
+                result_already_recorded = False
+                for message in history:
+                    if (isinstance(message, dict)
+                            and message.get("role") == "tool"
+                            and message.get("tool_call_id") == completed_call_id):
+                        if message != final_result:
+                            raise ValueError(
+                                "checkpoint history has a conflicting tool result"
+                            )
+                        if result_already_recorded:
+                            continue
+                        result_already_recorded = True
+                    checkpoint_history.append(message)
+                if not result_already_recorded:
+                    checkpoint_history.append(final_result)
+                completed_receipt = normalize_completed_tool_batch_receipt({
+                    "schema_version": 1,
+                    "batch": completed_batch,
+                })
+                candidate = None
+            else:
+                candidate = normalize_pending_tool_batch(candidate)
+        elif result is not None or evidence is not None:
+            raise ValueError("result/evidence require completed_call_id")
+
+        async def persist_candidate():
+            checkpoint = await StateService.checkpoint(
+                db, self.tenant_id, self.run_id,
+                current_agent=current_agent, turn=turn,
+                history=checkpoint_history,
+                pending_tool_call=self._pending_approval,
+                pending_tool_batch=candidate,
+                completed_tool_batch_receipt=completed_receipt,
+                seq=self.seq, usage_partial=usage_partial or {},
+                tool_results=self._tool_results, commit=False,
+            )
+            return {
+                "schema_version": 1,
+                "checkpoint_version": checkpoint.version,
+                "pending_tool_batch": normalize_pending_tool_batch(candidate),
+                "completed_tool_batch_receipt": (
+                    normalize_completed_tool_batch_receipt(completed_receipt)
+                ),
+            }
+
+        if not commit:
+            return await persist_candidate()
+
+        async with self._discipline.lock():
+            publication = await persist_candidate()
+            await self._discipline.commit(db)
+            self._publish_pending_tool_batch(publication)
+        return publication
+
+    def _publish_checkpoint_version(self, checkpoint_version: int) -> None:
+        if (isinstance(checkpoint_version, bool)
+                or not isinstance(checkpoint_version, int)
+                or checkpoint_version < 0):
+            raise ValueError("checkpoint publication version is invalid")
+        if checkpoint_version < self._checkpoint_version:
+            raise StaleCheckpoint(
+                f"checkpoint publication version {checkpoint_version} is stale"
+            )
+        self._checkpoint_version = checkpoint_version
+
+    def _publish_pending_tool_batch(self, publication: dict) -> None:
+        """Publish a detached checkpoint candidate only after its commit."""
+        if not isinstance(publication, dict):
+            raise ValueError("pending tool batch publication must be an object")
+        expected_fields = {
+            "schema_version", "checkpoint_version", "pending_tool_batch",
+            "completed_tool_batch_receipt",
+        }
+        if set(publication) != expected_fields:
+            raise ValueError("pending tool batch publication fields are invalid")
+        if (isinstance(publication["schema_version"], bool)
+                or not isinstance(publication["schema_version"], int)
+                or publication["schema_version"] != 1):
+            raise ValueError("pending tool batch publication schema must be integer 1")
+        checkpoint_version = publication["checkpoint_version"]
+        if (isinstance(checkpoint_version, bool)
+                or not isinstance(checkpoint_version, int)
+                or checkpoint_version < 1):
+            raise ValueError("pending tool batch publication version is invalid")
+        pending = normalize_pending_tool_batch(
+            publication["pending_tool_batch"]
+        )
+        receipt = normalize_completed_tool_batch_receipt(
+            publication["completed_tool_batch_receipt"]
+        )
+        if pending is not None and receipt is not None:
+            raise ValueError("publication cannot contain pending and completed batches")
+        if checkpoint_version < self._checkpoint_version:
+            raise StaleCheckpoint(
+                f"checkpoint publication version {checkpoint_version} is stale"
+            )
+        if checkpoint_version == self._checkpoint_version:
+            if (pending != self._pending_tool_batch
+                    or receipt != self._completed_tool_batch_receipt):
+                raise ValueError("conflicting checkpoint publication")
+            return
+        self._pending_tool_batch = pending
+        self._completed_tool_batch_receipt = receipt
+        self._checkpoint_version = checkpoint_version
+
     async def _do_pause(self, db, run, current, turn, history, *, paused_from, reason, usage):
         cp = Checkpoint(run_id=self.run_id, tenant_id=self.tenant_id, data={
             "messages": history, "history": history,
@@ -1005,12 +1180,14 @@ class Runner:
             "seq": self.seq, "usage_partial": usage.snapshot(),
             "pending_approval": self._pending_approval, "paused_from": paused_from,
             "tool_results": self._tool_results,
-        }, version=0)
+            "pending_tool_batch": self._pending_tool_batch,
+            "completed_tool_batch_receipt": self._completed_tool_batch_receipt,
+        })
         async with self._discipline.lock():
             existing = await load_checkpoint(db, self.run_id)
             if existing:
                 cp.version = existing.version
-            await save_checkpoint(db, cp, commit=False)
+            checkpoint = await save_checkpoint(db, cp, commit=False)
             try:
                 await transition(db, self.run_id, paused_from, "paused", reason=reason, commit=False)
             except StaleTransition:
@@ -1021,12 +1198,14 @@ class Runner:
             await self.emit(db, "run.paused", {"reason": reason, "paused_from": paused_from,
                                                "iteration": turn})
             await self._discipline.commit(db)
+            self._publish_checkpoint_version(checkpoint.version)
         log.info("run %s paused at iteration %d (%s)", self.run_id, turn, reason)
 
     async def _restore_from_checkpoint(self, db, run, agents, usage):
         cp = await load_checkpoint(db, self.run_id)
         if cp is None:
             return None
+        self._publish_checkpoint_version(cp.version)
         d = cp.data
         history = d.get("messages") or d.get("history") or []
         turn = d.get("iteration", d.get("turn", 0))
@@ -1037,6 +1216,14 @@ class Runner:
         if partial:
             usage.restore(partial)
         self._pending_approval = d.get("pending_approval")
+        self._pending_tool_batch = normalize_pending_tool_batch(
+            d.get("pending_tool_batch")
+        )
+        self._completed_tool_batch_receipt = (
+            normalize_completed_tool_batch_receipt(
+                d.get("completed_tool_batch_receipt")
+            )
+        )
         self._tool_results = dict(d.get("tool_results") or {})
         await self.emit(db, "run.resumed", {"iteration": turn})
         return current, turn, history
