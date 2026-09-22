@@ -187,3 +187,11 @@
 - 失去 Redis 锁后只“不 ACK”仍不足够：Runner 的 finally 可能继续提交。Run worker 现在把 token-safe extend 放进 SessionDiscipline commit，并在 ACK 前最终验证所有权；这是提交/消息确认栅栏，不承诺外部工具副作用 exactly-once。
 - 事件在 commit 前发布会形成不可撤回的幽灵终态。Runner 现先写 RunEvent 并缓冲，fenced commit 成功后才 relay；commit/取消失败清空缓冲。dead dispatch 同样以 Run 状态与 RunEvent 同事务写入，WS/SSE 通过数据库回放补偿 Pub/Sub 丢失。
 - dead intent 不能无条件失败 Run：条件更新同时重查 tenant、execution/invocation/application、当前 generation、resume 模式与状态，避免覆盖已运行、已终止或已推进代数的执行。
+
+## M2 A2A run→run wait 实施审计（2026-09-22）
+
+- service 参数里的 ORM 对象不能作为 durable wait 的身份权威：对象可能已删除、伪造或来自错误作用域。创建 A2A wait 前必须按 tenant+ID 重新解析父子 Run 与双方 Invocation，并只用持久事实验证 delegation、Agent target、Session/User/Application 及 Invocation lineage。
+- A2A 结果不是 child `output_payload` 的任意透传。父级可见契约只保留 schema/version、status、content 和受限 code/message；stack、trace 与其他内部字段必须剥离，首次结算后不可被迟到或矛盾结果覆盖。
+- `ExecutionWait.status` 的既有数据库约束没有 `timed_out`。超时事实应表达为 wait `ready` + `result_status=timed_out`，并保持 child Run 未被伪装为 cancelled；提交后取消属于 Task 10 的独立控制信号。
+- resume intent 的充分条件是父 Run 正处于 `waiting_children`、wait 的正 `resume_generation` 与父当前代数精确相等。状态或代数不匹配时仍可保存 child 结果，但绝不能唤醒父执行。
+- 与 W2W 相同，PostgreSQL 路径必须遵守 parent Run 后 active waits(id) 的稳定锁序；失败和取消也需要与 completed 相同的 exactly-one durable resume 证据。

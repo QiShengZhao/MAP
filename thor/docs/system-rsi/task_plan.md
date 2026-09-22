@@ -92,4 +92,5 @@
 - [x] Task 2：升级 checkpoint envelope 至 schema 4，实现版本化 `pending_tool_batch`、最终批次回执、提交后发布、CAS 与 schema 1–3 兼容；规格和质量复审通过，主代理最终验收为聚焦 101 passed、邻接 32 passed。
 - [x] Task 3：HTTP 与 WebSocket 共用根 Run 创建服务，原子写 Run/Invocation/Message；应用注册、Agent 定义和 Session 身份按租户/环境/应用/用户 fail closed，规格与质量复审通过。
 - [x] Task 4：完成 Run outbox、root Run 原子 intent、精确恢复、dead terminal event、lease/ACK 栅栏与提交后事件发布；规格和质量复审通过。
-- [ ] Task 5–12：按批准实施计划继续完成 Run wait、A2A transaction、child isolation、batch resume、generation fence、cancel/recovery、E2E 和 release gates。
+- [x] Task 5：完成独立 run→run wait 创建、终态结算、超时与精确代数恢复原语；持久身份重解析、不可变公共结果、parent→wait 锁序和 exactly-one outbox 已覆盖。
+- [ ] Task 6–12：按批准实施计划继续完成 A2A transaction、child isolation、batch resume、generation fence、cancel/recovery、E2E 和 release gates。

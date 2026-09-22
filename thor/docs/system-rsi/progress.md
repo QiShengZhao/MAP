@@ -171,3 +171,12 @@
 - Worker 的 Runner discipline 在每次 commit 前以锁 token 续租，失锁即 rollback/取消；ACK 前再做最终 token 校验。Runner.emit 只持久化并缓冲事件，真实带锁提交成功后才 best-effort 发布 Redis/Kafka，避免回滚事务产生幽灵终态。
 - TDD 证据包含明确 RED：root 入口 6 failures；锁/事件/状态机质量用例 5 failures；SSE 丢事件 1 failure；幽灵事件 2 failures。修复后的最终核心套件为 140 passed、4 warnings；Runner/事件兼容组为 67 passed、6 warnings；修改模块 py_compile、`git diff --check` 通过，最终独立复审 Ready: Yes。
 - 这些证据来自本地 SQLite 与模拟 Redis；Task 5 run→run wait、child Run 创建、Runner delegation 隔离、批次恢复、跨类型取消/预算和生产 PostgreSQL/Redis 验证仍未完成。
+
+## 2026-09-22：M2 A2A Task 5 run→run wait 代数（定向切片完成）
+
+- 在既有 `ExecutionWait` 上增加独立的 Agent Run 父子等待协议，没有建立第二套等待状态机；service 只 flush、不替调用者提交事务。
+- `create_run_wait` 按 tenant+ID 重新读取父子 Run 与双方 Invocation，拒绝数据库中不存在的 phantom 对象、非 Agent 目标、跨 Session/User/Application、非 delegation 模式、错误 root/parent/callsite 和非正恢复代数。相同 tool call 的幂等重试复用原 wait，并保留首次 deadline。
+- completed/failed/cancelled 子结果只结算一次，规范化为稳定 schema-1 公共载荷并剥离额外 trace/stack；完全相同重放为空操作，冲突改写 fail closed。父 Run 只有在 `waiting_children` 与 wait 正代数精确相等时才创建唯一 resume outbox。
+- 超时把 wait 结算为 `ready/timed_out`，保留 child Run 的真实状态和输出，并把 child ID 作为外层事务提交后的取消信号；迟到终态不会覆盖超时结果。PostgreSQL mutation 统一先锁父 Run、再按 ID 锁 active waits。
+- TDD 明确记录初始 11 failures、身份边界追加 3 failures、deadline/结果净化追加 2 failures，以及持久对象解析/非 Agent 追加 3 failures。最终 `backend/tests/test_execution_waits.py` 为 30 passed、2 warnings；与 Workflow/W2W 相邻套件合并运行 95 passed、5 warnings。修改模块 py_compile（隔离 pycache）与 `git diff --check` 通过。
+- 本任务只提供 wait/result/timeout 原语；Task 6 的 child Run 原子创建、Task 7 的 Runner 委派隔离和 Task 8 的批次恢复尚未接线，不宣称完整 A2A 可用或已部署。

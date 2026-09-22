@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime
 
 from sqlalchemy import select, text
 
 from thor.domain.execution_wait_models import ExecutionWait
-from thor.domain.models import (ExecutionInvocation, WorkflowNodeRun,
-                                WorkflowRun)
+from thor.domain.models import (ExecutionInvocation, Run, RunStatus, Session,
+                                WorkflowNodeRun, WorkflowRun)
 from thor.execution.dispatch_outbox import ExecutionDispatchOutboxService
 from thor_platform import db as db_mod
 from thor_platform.redis_client import redis_client
@@ -52,6 +53,81 @@ class ExecutionWaitService:
         waits = list((await db.scalars(
             cls._lock_if_postgresql(db, waits_query))).all())
         return parent, waits
+
+    @classmethod
+    async def _lock_run_parent_and_active_waits(
+            cls, db, *, tenant_id: str,
+            parent_execution_id: str) -> tuple[Run | None,
+                                                list[ExecutionWait]]:
+        """Use the same parent-then-wait lock order for run-to-run waits."""
+        parent_query = (select(Run).where(
+            Run.id == parent_execution_id,
+            Run.tenant_id == tenant_id)
+            .order_by(Run.id))
+        parent = await db.scalar(cls._lock_if_postgresql(db, parent_query))
+        if not parent:
+            return None, []
+        waits_query = (select(ExecutionWait).where(
+            ExecutionWait.tenant_id == tenant_id,
+            ExecutionWait.parent_execution_kind == "run",
+            ExecutionWait.parent_execution_id == parent_execution_id,
+            ExecutionWait.status.in_(cls.ACTIVE_WAIT_STATUSES),
+        ).order_by(ExecutionWait.id))
+        waits = list((await db.scalars(
+            cls._lock_if_postgresql(db, waits_query))).all())
+        return parent, waits
+
+    @staticmethod
+    def _positive_generation(value: int) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ExecutionWaitError(
+                "run wait requires a positive resume generation")
+        return value
+
+    @staticmethod
+    def _run_status(run: Run) -> str:
+        return str(getattr(run.status, "value", run.status))
+
+    @classmethod
+    def _run_result(cls, child_run: Run) -> tuple[str, dict, str]:
+        status = cls._run_status(child_run)
+        if status not in cls.TERMINAL_CHILD_STATUSES:
+            raise ExecutionWaitError("child run is not terminal")
+        payload = child_run.output_payload
+        if not isinstance(payload, dict):
+            raise ExecutionWaitError("child run output is invalid")
+        schema = payload.get("schema_version")
+        output_status = payload.get("status")
+        content = payload.get("content")
+        error = payload.get("error")
+        if (isinstance(schema, bool) or schema != 1
+                or output_status != status
+                or not isinstance(content, str)
+                or not isinstance(error, dict)):
+            raise ExecutionWaitError("child run output is invalid")
+        if status == "completed":
+            if error:
+                raise ExecutionWaitError(
+                    "completed child output cannot contain an error")
+            error_text = ""
+            normalized_error = {}
+        else:
+            code = error.get("code")
+            message = error.get("message")
+            if (not isinstance(code, str) or not code.strip()
+                    or not isinstance(message, str) or not message.strip()):
+                raise ExecutionWaitError("child run error output is invalid")
+            error_text = message[:2000]
+            normalized_error = {
+                "code": code[:128],
+                "message": error_text,
+            }
+        return status, {
+            "schema_version": 1,
+            "status": status,
+            "content": content,
+            "error": normalized_error,
+        }, error_text
 
     @staticmethod
     async def create_workflow_wait(
@@ -101,6 +177,119 @@ class ExecutionWaitService:
             parent_node_id=node_id,
             child_execution_kind="workflow_run",
             child_execution_id=child_run.id,
+            deadline_at=deadline_at,
+        )
+        db.add(row)
+        await db.flush()
+        return row
+
+    @classmethod
+    async def create_run_wait(
+            cls, db, *, parent_run: Run, parent_tool_call_id: str,
+            child_run: Run, child_invocation: ExecutionInvocation,
+            deadline_at: datetime | None,
+            resume_generation: int) -> ExecutionWait:
+        tool_call_id = str(parent_tool_call_id or "").strip()
+        if not tool_call_id:
+            raise ExecutionWaitError("parent tool call identity is required")
+        generation = cls._positive_generation(resume_generation)
+        parent_id = str(parent_run.id or "").strip()
+        child_id = str(child_run.id or "").strip()
+        tenant_id = str(parent_run.tenant_id or "").strip()
+        child_invocation_id = str(child_invocation.id or "").strip()
+        if (not parent_id or not child_id or not tenant_id
+                or not child_invocation_id):
+            raise ExecutionWaitError(
+                "parent and child run identities are required")
+        if parent_id == child_id:
+            raise ExecutionWaitError("run cannot wait for itself")
+
+        durable_parent = await db.scalar(select(Run).where(
+            Run.id == parent_id,
+            Run.tenant_id == tenant_id,
+        ))
+        durable_child = await db.scalar(select(Run).where(
+            Run.id == child_id,
+            Run.tenant_id == tenant_id,
+        ))
+        if durable_parent is None or durable_child is None:
+            raise ExecutionWaitError("parent or child run is missing")
+        if (not durable_parent.invocation_id
+                or not durable_child.invocation_id
+                or durable_child.invocation_id != child_invocation_id):
+            raise ExecutionWaitError(
+                "parent and child run identities are required")
+
+        parent_invocation = await db.scalar(select(ExecutionInvocation).where(
+            ExecutionInvocation.id == durable_parent.invocation_id,
+            ExecutionInvocation.tenant_id == tenant_id,
+        ))
+        durable_child_invocation = await db.scalar(
+            select(ExecutionInvocation).where(
+                ExecutionInvocation.id == durable_child.invocation_id,
+                ExecutionInvocation.tenant_id == tenant_id,
+            ))
+        if parent_invocation is None or durable_child_invocation is None:
+            raise ExecutionWaitError("parent or child invocation is missing")
+
+        parent_run = durable_parent
+        child_run = durable_child
+        child_invocation = durable_child_invocation
+        child_mode = str(getattr(
+            child_run.execution_mode, "value", child_run.execution_mode))
+        if child_mode != "delegation":
+            raise ExecutionWaitError("child run is not a delegation")
+        if (child_run.session_id != parent_run.session_id
+                or child_run.user_id != parent_run.user_id):
+            raise ExecutionWaitError(
+                "child run does not preserve parent interaction identity")
+        if (parent_invocation.tenant_id != parent_run.tenant_id
+                or parent_invocation.execution_kind != "run"
+                or parent_invocation.execution_id != parent_run.id
+                or parent_invocation.target_kind != "agent"):
+            raise ExecutionWaitError(
+                "parent invocation does not identify parent run")
+        if (child_invocation.id != child_run.invocation_id
+                or child_invocation.execution_kind != "run"
+                or child_invocation.execution_id != child_run.id
+                or child_invocation.target_kind != "agent"
+                or child_invocation.parent_invocation_id
+                != parent_invocation.id
+                or child_invocation.root_invocation_id
+                != parent_invocation.root_invocation_id
+                or child_invocation.application_id
+                != parent_invocation.application_id
+                or child_invocation.callsite_id
+                != f"agent-tool:{tool_call_id}"):
+            raise ExecutionWaitError(
+                "child invocation does not identify parent agent call")
+        if (child_run.application_id != parent_run.application_id
+                or child_run.application_id
+                != child_invocation.application_id):
+            raise ExecutionWaitError("run application identity does not match")
+        existing = await db.scalar(select(ExecutionWait).where(
+            ExecutionWait.tenant_id == parent_run.tenant_id,
+            ExecutionWait.parent_execution_kind == "run",
+            ExecutionWait.parent_execution_id == parent_run.id,
+            ExecutionWait.parent_node_id == tool_call_id,
+        ))
+        if existing:
+            if (existing.invocation_id != child_invocation.id
+                    or existing.child_execution_kind != "run"
+                    or existing.child_execution_id != child_run.id
+                    or existing.resume_generation != generation):
+                raise ExecutionWaitError(
+                    "parent tool call already waits for another execution")
+            return existing
+        row = ExecutionWait(
+            tenant_id=parent_run.tenant_id,
+            invocation_id=child_invocation.id,
+            parent_execution_kind="run",
+            parent_execution_id=parent_run.id,
+            parent_node_id=tool_call_id,
+            child_execution_kind="run",
+            child_execution_id=child_run.id,
+            resume_generation=generation,
             deadline_at=deadline_at,
         )
         db.add(row)
@@ -176,6 +365,141 @@ class ExecutionWaitService:
             settled += 1
         await db.flush()
         return settled
+
+    @classmethod
+    async def settle_run_child(cls, db, *, child_run: Run) -> int:
+        status, result, error = cls._run_result(child_run)
+        candidates = list((await db.scalars(select(ExecutionWait).where(
+            ExecutionWait.tenant_id == child_run.tenant_id,
+            ExecutionWait.child_execution_kind == "run",
+            ExecutionWait.child_execution_id == child_run.id,
+            ExecutionWait.parent_execution_kind == "run",
+            ExecutionWait.status.in_(cls.ACTIVE_WAIT_STATUSES),
+        ).order_by(ExecutionWait.parent_execution_id,
+                   ExecutionWait.id))).all())
+        parent_ids = sorted({
+            wait.parent_execution_id for wait in candidates
+        })
+        if not parent_ids:
+            return 0
+        parent_query = (select(Run).where(
+            Run.tenant_id == child_run.tenant_id,
+            Run.id.in_(parent_ids),
+        ).order_by(Run.id))
+        parents = {
+            parent.id: parent for parent in (await db.scalars(
+                cls._lock_if_postgresql(db, parent_query))).all()
+        }
+        wait_query = (select(ExecutionWait).where(
+            ExecutionWait.tenant_id == child_run.tenant_id,
+            ExecutionWait.child_execution_kind == "run",
+            ExecutionWait.child_execution_id == child_run.id,
+            ExecutionWait.parent_execution_kind == "run",
+            ExecutionWait.status.in_(cls.ACTIVE_WAIT_STATUSES),
+        ).order_by(ExecutionWait.parent_execution_id, ExecutionWait.id))
+        waits = list((await db.scalars(
+            cls._lock_if_postgresql(db, wait_query))).all())
+        settled = 0
+        now = datetime.utcnow()
+        for wait in waits:
+            if wait.status == "ready":
+                if wait.result_status == "timed_out":
+                    continue
+                if (wait.result_status == status
+                        and wait.result == result
+                        and wait.error == error):
+                    continue
+                raise ExecutionWaitError(
+                    "conflicting run child settlement")
+            wait.status = "ready"
+            wait.result_status = status
+            wait.result = deepcopy(result)
+            wait.error = error
+            wait.settled_at = now
+            parent = parents.get(wait.parent_execution_id)
+            if cls._run_parent_matches_wait(parent, wait):
+                await cls._enqueue_run_parent_resume(db, parent)
+            settled += 1
+        if settled:
+            await db.flush()
+        return settled
+
+    @classmethod
+    async def timeout_run_wait(
+            cls, db, *, tenant_id: str, wait_id: str,
+            now: datetime) -> str | None:
+        candidate = await db.scalar(select(ExecutionWait).where(
+            ExecutionWait.id == wait_id,
+            ExecutionWait.tenant_id == tenant_id,
+            ExecutionWait.parent_execution_kind == "run",
+            ExecutionWait.child_execution_kind == "run",
+            ExecutionWait.status.in_(cls.ACTIVE_WAIT_STATUSES),
+        ))
+        if candidate is None:
+            return None
+        parent, active = await cls._lock_run_parent_and_active_waits(
+            db,
+            tenant_id=tenant_id,
+            parent_execution_id=candidate.parent_execution_id,
+        )
+        wait = next((item for item in active if item.id == wait_id), None)
+        if wait is None or wait.status != "pending":
+            return None
+        if wait.deadline_at is None or wait.deadline_at > now:
+            return None
+        wait.status = "ready"
+        wait.result_status = "timed_out"
+        wait.result = {
+            "schema_version": 1,
+            "status": "timed_out",
+            "content": "",
+            "error": {
+                "code": "agent_delegation_timeout",
+                "message": "delegated agent timed out",
+            },
+        }
+        wait.error = "delegated agent timed out"
+        wait.settled_at = now
+        if cls._run_parent_matches_wait(parent, wait):
+            await cls._enqueue_run_parent_resume(db, parent)
+        await db.flush()
+        return wait.child_execution_id
+
+    @classmethod
+    def _run_parent_matches_wait(
+            cls, parent: Run | None, wait: ExecutionWait) -> bool:
+        return bool(
+            parent
+            and parent.tenant_id == wait.tenant_id
+            and cls._run_status(parent) == "waiting_children"
+            and wait.resume_generation > 0
+            and int(parent.dispatch_generation or 0)
+            == wait.resume_generation
+        )
+
+    @staticmethod
+    async def _enqueue_run_parent_resume(db, parent_run: Run) -> None:
+        if not parent_run.invocation_id:
+            raise ExecutionWaitError("parent run has no Invocation identity")
+        invocation = await db.get(
+            ExecutionInvocation, parent_run.invocation_id)
+        session = await db.scalar(select(Session).where(
+            Session.id == parent_run.session_id,
+            Session.tenant_id == parent_run.tenant_id,
+        ))
+        if invocation is None or session is None:
+            raise ExecutionWaitError("parent run dispatch identity is missing")
+        await ExecutionDispatchOutboxService.enqueue_run(
+            db,
+            run=parent_run,
+            invocation=invocation,
+            tenant_id=parent_run.tenant_id,
+            application_id=parent_run.application_id,
+            workspace_id=session.workspace_id,
+            resume=True,
+            manual_resume=False,
+            dispatch_generation=int(parent_run.dispatch_generation or 0),
+        )
 
     @classmethod
     async def suspend_workflow_parent(
