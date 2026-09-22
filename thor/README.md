@@ -12,10 +12,10 @@ Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数�
 - [前端标准化 V1 规格](docs/system-rsi/frontend-standardization-v1.md)：统一 Thor 工作上下文，不按用户等级分层；细化主对话页、记忆页、跨视图关联及分阶段接线，详细设计待审阅。
 - [分阶段开发与验收路线](docs/system-rsi/delivery-roadmap.md)：M0–M7 依赖、前后端交付、故障恢复及验收矩阵。
 - [W2W 持久等待实现设计](docs/system-rsi/plans/2026-09-21-m2-w2w-durable-wait-design.md)：ExecutionWait、恢复代数、挂起/唤醒与故障语义。
-- [A2A 持久委派设计](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation-design.md)：`ask_agent_*` 独立 child Run、handoff 保持同一 Run 的书面规格已批准；运行时尚未实现。
-- [A2A 持久委派实施计划](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation.md)：12 个测试先行任务，覆盖 0214、schema-4 checkpoint、Run outbox/wait、child 隔离、恢复代数、取消和故障补偿；尚未执行。
+- [A2A 持久委派设计](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation-design.md)：`ask_agent_*` 独立 child Run、handoff 保持同一 Run 的书面规格已批准；仅 Task 1 状态/持久化基础已实现，委派运行时尚未实现。
+- [A2A 持久委派实施计划](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation.md)：12 个测试先行任务，覆盖 0214、schema-4 checkpoint、Run outbox/wait、child 隔离、恢复代数、取消和故障补偿；Task 1 已完成本地实现与定向验证，其余任务尚未执行。
 
-上述文档仍以设计和后续验收为主。当前已落地 M0 调用身份基础，以及 M2 的 W2W 谱系、durable dispatch intent 和持久等待/结果恢复切片：新建本地 Agent Run 和 WorkflowRun 会写入不可变 Invocation 根记录；同步子 Workflow 节点以 ExecutionWait 保存等待与结果，父流程进入 `waiting_children` 后释放 Worker，子终态或恢复扫描按代数唤醒原节点。其余三种调用方向、根预算、跨类型取消/等待环、稳定公共输出 Schema、经历记忆、动态团队、前端拓扑和 RSI 发布均尚未完成，也没有生产上线声明。
+上述文档仍以设计和后续验收为主。当前已落地 M0 调用身份基础，以及 M2 的 W2W 谱系、durable dispatch intent 和持久等待/结果恢复切片：新建本地 Agent Run 和 WorkflowRun 会写入不可变 Invocation 根记录；同步子 Workflow 节点以 ExecutionWait 保存等待与结果，父流程进入 `waiting_children` 后释放 Worker，子终态或恢复扫描按代数唤醒原节点。A2A 目前只完成 Task 1：Run 已具备 `dispatch_generation`、`execution_mode`、`input_payload`、`output_payload` 持久字段，Run 状态机接受 `running → waiting_children → queued|cancelled|failed`，等待状态计入活跃并发但没有新增 Worker 占位行为，委派深度和超时配置采用正整数硬校验。该切片没有 Runner WAITING、checkpoint、child Run 创建、委派 outbox/wait 或恢复逻辑。其余三种调用方向、根预算、跨类型取消/等待环、稳定公共输出 Schema、经历记忆、动态团队、前端拓扑和 RSI 发布均尚未完成，也没有生产上线声明。
 
 ## 架构
 
@@ -35,7 +35,7 @@ thor/
 ├── data/                  # 数据中台（lake · eventbus · analytics）
 ├── analytics/             # 三期数据面（ddl · ingest · doris）
 ├── scheduling/            # 调度注册器与定时任务
-├── alembic/               # 数据库迁移（205 文件，单线性链，head: 0213）
+├── alembic/               # 数据库迁移（206 文件，单线性链，head: 0214）
 ├── Dockerfile             # Agent 独立镜像
 ├── Dockerfile.platform    # Platform API 镜像
 └── deploy/                # K8s 部署（namespace: thor）
@@ -81,7 +81,9 @@ Thor 通过 `application_id` 实现与垂直应用（如 Commerce）的数据隔
 
 迁移 0213 增加 PLATFORM-owned ExecutionWait，并为 WorkflowRun 与 ExecutionDispatchOutbox 增加 dispatch_generation；outbox 唯一键扩展为本地执行加恢复代数。WorkflowEngine 不再轮询同步子流程：未就绪节点保存为 `waiting`，父运行保存为 `waiting_children` 并返回 handled outcome；子终态在提交事务中保存结构化结果和恢复 intent。Worker 通过 Lua 原子完成 ACK、流记录删除和当前代数 marker 清理，队列不再用无条件 MAXLEN 裁剪尚未确认的消息；scheduler 会把数据库仍处于可投递状态、但 Redis marker 已丢失的 dispatched intent 重新置为 pending。恢复 intent 在父执行锁仍存在时保持 pending，父 Worker 释放锁后才执行低延迟 relay，避免 scheduler 抢先投递并被并发 Worker 误确认。系统正代数恢复只允许精确匹配 `waiting_children`，管理员手工恢复则使用显式 `manual_resume` 且只接受 generation 0 的 `queued` 运行；终态、迟到或伪造的恢复消息返回 `stale`。scheduler 还会补偿终态子流程、已 ready 但漏派发的 wait 和超时 wait；超时不会把子流程伪装为已取消。该能力提供可恢复的至少一次投递，但仍不承诺 handler exactly-once，也不等于完整 M2。
 
-已验证范围包括 0211/0212 既有迁移回归、0212↔0213 独立升级/回退、根与子账本服务契约、代数队列/outbox、W2W 挂起/恢复/去重/超时扫描、Redis 投递丢失补偿、显式手工恢复栅栏、Worker handled outcome、Workflow 主回归、Agent→Workflow 兼容回归，以及 0213 单 head 静态门禁。fresh 定向证据为核心 wait/outbox/queue/迁移组 63 passed、Workflow 主回归 48 passed、相邻 Agent 节点/map/reduce/saga/Invocation 兼容组 52 passed。完整 PostgreSQL T17 在完成单 head 0213/parent 0212 静态检查后因本机 `127.0.0.1:55439` 拒绝连接而 fail closed，不能据此宣称 PostgreSQL round-trip 已验证。完整历史 SQLite 迁移回放仍在既有 0203 `ALTER COLUMN DROP DEFAULT` 兼容点失败；该历史问题未在本次 Thor 改动中修改。
+迁移 0214 增加 durable Agent delegation 的 Run 基础字段和 `execution_mode` 约束，并按 `queued → running → awaiting_approval → paused → waiting_children → completed → failed → cancelled` 的固定顺序为 PostgreSQL `runstatus` 显式加入 `waiting_children`。兼容形态只接受 `INTEGER`、`VARCHAR(11)` 和 `JSON` 精确物理类型，拒绝 BIGINT/SMALLINT/CHAR/JSONB 等近似类型；标量默认值必须是完整匹配的 `0` 或小写 `'interactive'`，仅允许无害外层括号和规范 PostgreSQL cast，任何拼接、算术、尾随 token、注释或非小写模式字面量都会 fail closed。PostgreSQL 路径通过 `pg_class`、`pg_namespace`、`pg_attribute` 和 `pg_type` 解析实际 `runs.status` 类型 OID，要求表和枚举位于同一目标 schema，并对枚举和表 DDL 使用引号及 schema 限定，避免同名 schema、`search_path` 或 `pg_temp` 影子对象。重复升级保留已有 owned marker，归属记录冲突时 fail closed。回退在存在等待行时 fail closed；无等待行且对象归属明确时会重建旧枚举、保留旧状态行和业务字段，并只移除 0214-owned 对象。风险限流与租户策略并发统计都把 `waiting_children` 视为活跃 Run；它不是终态，也不在本任务中持有 Worker slot。默认配置为最大委派深度 8、等待超时 900 秒，零值、负值、布尔值和非整数均拒绝启动配置。
+
+Task 1 已在本地通过 ORM/SQLite 迁移、状态机、配置、配额和迁移图定向测试，`check_alembic_revisions.py` 报告单 head 0214/206 个迁移。T17 已加入隔离 PostgreSQL 的绑定枚举 OID 校验、同名跨 schema 隔离、错误枚举绑定拒绝、包含尾随运算符的畸形标量默认值拒绝、等待行回退拒绝，以及覆盖所有旧状态和代表性字段的无损 round-trip 断言。本次使用显式 loopback URL 尝试完整 T17 时，`127.0.0.1:55439/postgres` 拒绝连接，gate 以退出码 1、`gate_passed=false` fail closed；Docker daemon 同样不可用，因此没有 PostgreSQL 实库通过声明。本次没有生产部署，也没有据此声明完整 A2A 运行时。此前 W2W 的本地证据继续有效；完整历史 SQLite 迁移回放仍受既有 0203 `ALTER COLUMN DROP DEFAULT` 兼容点影响。Task 1 不代表完整 A2A 运行时。
 
 ## 版本与可追溯
 

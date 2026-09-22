@@ -26,7 +26,7 @@ docker-compose.shop.yml
 
 ## 当前开发状态
 
-Thor 已完成 M0 调用身份账本，以及 M2 的 Workflow→Workflow 持久派发与等待/结果恢复切片：同步子流程会持久化 `ExecutionWait`，父流程以恢复代数挂起并由子终态或补偿扫描唤醒；队列完成和 Redis 丢失投递补偿已有定向回归。该状态不代表完整 M2 或生产上线，Agent→Agent、Workflow→Agent、Agent→Workflow、根预算、跨类型取消/等待环和稳定公共输出契约仍待开发。详细边界与验证证据见 [Thor README](thor/README.md) 和 [System RSI 路线](thor/docs/system-rsi/delivery-roadmap.md)。
+Thor 已完成 M0 调用身份账本、M2 的 Workflow→Workflow 持久派发与等待/结果恢复切片，以及 A2A 持久委派计划的 Task 1 状态契约。0214 为 `Run` 增加委派模式、输入/输出载荷与派发代数，`waiting_children` 进入 Run 状态机和并发配额统计，并增加受正整数校验的深度/超时配置。0214 的兼容形态检查要求精确物理列类型，并通过 PostgreSQL catalog OID 绑定和 schema-qualified DDL 锁定实际 `runs.status` 枚举；标量默认值校验会消费完整 SQL 表达式，只接受精确字面量、无害外层括号和规范 PostgreSQL cast，拒绝拼接、算术、尾随 token、注释及大小写错误的模式值。重复升级保留对象归属，回退测试覆盖所有旧状态与代表性行数据。该 Task 1 已通过本地定向测试和迁移单 head 扫描；隔离 PostgreSQL T17 已显式尝试但因本机 `127.0.0.1:55439` 拒绝连接而 fail closed，不能声明实库排练通过。Task 1 尚未部署，也不包含 checkpoint、child Run 创建、等待/唤醒或完整 A2A 运行时。Agent→Agent、Workflow→Agent、Agent→Workflow、根预算、跨类型取消/等待环和稳定公共输出契约仍待后续任务完成。详细边界与验证证据见 [Thor README](thor/README.md) 和 [System RSI 路线](thor/docs/system-rsi/delivery-roadmap.md)。
 
 ## 快速启动
 

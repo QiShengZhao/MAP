@@ -3,6 +3,23 @@ import pytest
 from thor_platform.config import Settings
 
 
+def test_agent_delegation_limits_have_approved_defaults():
+    config = Settings(_env_file=None)
+
+    assert config.AGENT_DELEGATION_MAX_DEPTH == 8
+    assert config.AGENT_DELEGATION_TIMEOUT_SECONDS == 900
+
+
+@pytest.mark.parametrize("setting", [
+    "AGENT_DELEGATION_MAX_DEPTH",
+    "AGENT_DELEGATION_TIMEOUT_SECONDS",
+])
+@pytest.mark.parametrize("value", [0, -1, 1.5, "not-an-integer", True])
+def test_agent_delegation_limits_require_positive_integers(setting, value):
+    with pytest.raises((TypeError, ValueError)):
+        Settings(_env_file=None, **{setting: value})
+
+
 def test_cors_allowlist_recovers_compose_unquoted_list(monkeypatch):
     monkeypatch.setenv("CORS_ORIGINS", "[https://a.example,https://b.example]")
     assert Settings(_env_file=None).CORS_ORIGINS == [

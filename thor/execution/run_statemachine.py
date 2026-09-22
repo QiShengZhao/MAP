@@ -13,8 +13,9 @@ TERMINAL = {"completed", "failed", "cancelled"}
 
 ALLOWED: dict[str, set[str]] = {
     "queued":            {"running", "cancelled"},
-    "running":           {"awaiting_approval", "paused", "completed", "failed", "cancelled"},
+    "running":           {"awaiting_approval", "waiting_children", "paused", "completed", "failed", "cancelled"},
     "awaiting_approval": {"running", "paused", "failed", "cancelled"},
+    "waiting_children":  {"queued", "cancelled", "failed"},
     "paused":            {"queued", "cancelled", "failed"},
     "completed": set(), "failed": set(), "cancelled": set(),
 }

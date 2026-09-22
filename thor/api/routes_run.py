@@ -31,7 +31,8 @@ async def check_risk_gates(tenant_id: str, db) -> None:
         running = (await db.execute(select(func.count()).select_from(Run).where(
             Run.tenant_id == tenant_id,
             Run.status.in_([RunStatus.queued, RunStatus.running,
-                            RunStatus.awaiting_approval])))).scalar()
+                            RunStatus.awaiting_approval,
+                            RunStatus.waiting_children])))).scalar()
         if running >= limit:
             raise HTTPException(429, "tenant throttled by risk control",
                                 headers={"Retry-After": "60"})
@@ -75,7 +76,8 @@ async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
     active = (await db.execute(select(func.count()).select_from(Run).where(
         Run.tenant_id == auth.tenant_id,
         Run.status.in_([RunStatus.queued, RunStatus.running,
-                        RunStatus.awaiting_approval])))).scalar()
+                        RunStatus.awaiting_approval,
+                        RunStatus.waiting_children])))).scalar()
     if active >= policy.max_concurrent_runs:
         raise HTTPException(429, "concurrent run quota exceeded")
 
