@@ -721,6 +721,89 @@ async def test_relay_stops_retrying_after_bounded_attempts(
 
 
 @pytest.mark.asyncio
+async def test_dead_run_dispatch_fails_live_run_without_secret_text(
+        dispatch_env, monkeypatch) -> None:
+    from thor.execution.dispatch_outbox import (
+        ExecutionDispatchOutboxRelay,
+        ExecutionDispatchOutboxService,
+    )
+    from thor.scheduling.queue import RunQueue
+
+    row_id, run_id = await _seed_run_pending(
+        dispatch_env, suffix="dead-run")
+    async with dispatch_env() as db:
+        row = await db.get(models.ExecutionDispatchOutbox, row_id)
+        row.attempts = ExecutionDispatchOutboxRelay.MAX_ATTEMPTS - 1
+        await db.commit()
+
+    async def _unavailable(*args, **kwargs):
+        raise ConnectionError("redis-password-must-not-leak")
+
+    monkeypatch.setattr(RunQueue, "enqueue", _unavailable)
+
+    assert await ExecutionDispatchOutboxRelay.dispatch_due(limit=1) == 0
+    async with dispatch_env() as db:
+        row = await db.get(models.ExecutionDispatchOutbox, row_id)
+        run = await db.get(models.Run, run_id)
+        events = list((await db.scalars(select(models.RunEvent).where(
+            models.RunEvent.tenant_id == run.tenant_id,
+            models.RunEvent.run_id == run.id,
+        ).order_by(models.RunEvent.seq))).all())
+        assert row.status == "dead"
+        assert run.status == models.RunStatus.failed
+        assert run.finished_at is not None
+        assert run.error.startswith("dispatch unavailable:")
+        assert "redis-password" not in run.error
+        assert [(event.seq, event.type) for event in events] == [
+            (1, "run.failed"),
+        ]
+        assert events[0].payload == {
+            "reason": "dispatch_dead",
+            "diagnostic": f"dispatch unavailable:{row_id}",
+        }
+
+        assert await ExecutionDispatchOutboxService.fail_dead_run_deliveries(
+            db) == 0
+        await db.commit()
+        assert len(list((await db.scalars(select(models.RunEvent).where(
+            models.RunEvent.tenant_id == run.tenant_id,
+            models.RunEvent.run_id == run.id,
+        ))).all())) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,generation,application,expected", [
+    ("waiting_children", 1, "application-1", "failed"),
+    ("waiting_children", 2, "application-1", "waiting_children"),
+    ("running", 1, "application-1", "running"),
+    ("cancelled", 1, "application-1", "cancelled"),
+    ("completed", 1, "application-1", "completed"),
+    ("waiting_children", 1, "other-app", "waiting_children"),
+])
+async def test_dead_intent_recovery_preserves_newer_or_unrelated_run(
+        dispatch_env, status, generation, application, expected):
+    from thor.execution.dispatch_outbox import ExecutionDispatchOutboxService
+
+    row_id, run_id = await _seed_run_pending(
+        dispatch_env, suffix="dead-recovery-fence", dispatch_generation=1,
+        resume=True, status="waiting_children")
+    async with dispatch_env() as db:
+        row = await db.get(models.ExecutionDispatchOutbox, row_id)
+        run = await db.get(models.Run, run_id)
+        row.status = "dead"
+        run.status = models.RunStatus(status)
+        run.dispatch_generation = generation
+        run.application_id = application
+        await db.commit()
+        changed = await ExecutionDispatchOutboxService.fail_dead_run_deliveries(db)
+        assert changed == int(expected == "failed")
+        await db.commit()
+    async with dispatch_env() as db:
+        run = await db.get(models.Run, run_id)
+        assert run.status == models.RunStatus(expected)
+
+
+@pytest.mark.asyncio
 async def test_rearm_missing_resume_delivery_and_dispatch_again(
         dispatch_env, redis, monkeypatch) -> None:
     from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay

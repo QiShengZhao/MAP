@@ -162,3 +162,12 @@
 - 已有 Session 复用额外要求 user、tenant、workspace 和 application 全部匹配；其他工作区成员的 Session 在 HTTP/WS 均以不透明 `session not found` 拒绝，不再产生 500 或断开命令循环。
 - 规格与最终质量复审均通过。主代理验证：Task 3/Invocation 21 passed、4 warnings；Task 2 Runner/checkpoint 101 passed、4 warnings；Runner/session/roadmap 邻接 32 passed、4 warnings；修改模块 compileall 和 `git diff --check` 通过。
 - 分库证据来自独立 PLATFORM/AGENT_CONTROL SQLite 文件；生产 PostgreSQL、Redis 入队、应用状态跨库竞态和完整 A2A 委派仍未做生产验证。scheduler 恢复时的精确 workspace/application 重建属于 Task 4。
+
+## 2026-09-22：M2 A2A Task 4 Run durable dispatch（定向切片完成）
+
+- Run producer 在调用者事务中验证 tenant、Invocation、application、Session workspace、恢复模式和代数；root HTTP/WS 创建现将 Run、Invocation、Message 与 generation-0 intent 原子提交，提交后 relay 失败不反转已成功的创建响应。
+- relay、lost-delivery rearm、paused manual resume 与 legacy scanner 都使用精确身份；SQL 在 `LIMIT` 前排除任何 outbox-backed Run，Redis marker/ACK 只清理当前 kind/id/generation/mode entry，旧 PEL 消息不能删除新补投 marker。
+- 投递重试耗尽只条件更新仍匹配的 queued generation-0 或 waiting_children 正代数 Run，并在同一事务写唯一、脱敏的 `run.failed`。WebSocket 与 SSE 在 Pub/Sub 空窗时按租户从 RunEvent 补偿终态通知。
+- Worker 的 Runner discipline 在每次 commit 前以锁 token 续租，失锁即 rollback/取消；ACK 前再做最终 token 校验。Runner.emit 只持久化并缓冲事件，真实带锁提交成功后才 best-effort 发布 Redis/Kafka，避免回滚事务产生幽灵终态。
+- TDD 证据包含明确 RED：root 入口 6 failures；锁/事件/状态机质量用例 5 failures；SSE 丢事件 1 failure；幽灵事件 2 failures。修复后的最终核心套件为 140 passed、4 warnings；Runner/事件兼容组为 67 passed、6 warnings；修改模块 py_compile、`git diff --check` 通过，最终独立复审 Ready: Yes。
+- 这些证据来自本地 SQLite 与模拟 Redis；Task 5 run→run wait、child Run 创建、Runner delegation 隔离、批次恢复、跨类型取消/预算和生产 PostgreSQL/Redis 验证仍未完成。

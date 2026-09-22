@@ -519,7 +519,8 @@ async def test_runner_shared_discipline_never_auto_publishes(monkeypatch):
 
     runner = Runner(
         "t1", "run-shared-discipline",
-        discipline=SessionDiscipline(commit_fn=deferred_commit),
+        discipline=SessionDiscipline(
+            commit_fn=deferred_commit, commits_transaction=False),
     )
     batch = _pending_batch()
     runner._pending_tool_batch = deepcopy(batch)

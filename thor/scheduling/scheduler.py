@@ -57,19 +57,22 @@ async def recover_unqueued_runs(db=None) -> int:
         ctx = db_mod.session_factory()
         db = await ctx.__aenter__()
     try:
+        failed = await ExecutionDispatchOutboxService.fail_dead_run_deliveries(db)
+        if failed and owns_session:
+            await db.commit()
+        has_outbox = select(ExecutionDispatchOutbox.id).where(
+            ExecutionDispatchOutbox.tenant_id == Run.tenant_id,
+            ExecutionDispatchOutbox.execution_kind == "run",
+            ExecutionDispatchOutbox.execution_id == Run.id,
+        ).exists()
         rows = (await db.scalars(
-            select(Run).where(Run.status == RunStatus.queued)
+            select(Run).where(
+                Run.status == RunStatus.queued,
+                ~has_outbox,
+            )
             .order_by(Run.created_at).limit(100))).all()
         recovered = 0
         for run in rows:
-            outbox_id = await db.scalar(select(
-                ExecutionDispatchOutbox.id).where(
-                    ExecutionDispatchOutbox.tenant_id == run.tenant_id,
-                    ExecutionDispatchOutbox.execution_kind == "run",
-                    ExecutionDispatchOutbox.execution_id == run.id,
-                ).limit(1))
-            if outbox_id is not None:
-                continue
             session = await db.scalar(select(Session).where(
                 Session.id == run.session_id,
                 Session.tenant_id == run.tenant_id,

@@ -21,7 +21,9 @@ COMPLETE_LUA = """
 local acked = redis.call('xack', KEYS[1], ARGV[1], ARGV[2])
 if acked == 1 then
   redis.call('xdel', KEYS[1], ARGV[2])
-  redis.call('del', KEYS[2])
+  if redis.call('get', KEYS[2]) == ARGV[2] then
+    redis.call('del', KEYS[2])
+  end
 end
 return acked
 """

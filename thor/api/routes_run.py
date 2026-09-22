@@ -1,4 +1,5 @@
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -13,12 +14,13 @@ from thor.execution.run_creation import (
     create_root_run,
     resolve_active_application,
 )
+from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
 from thor.runtime.agents import AgentRegistry
-from thor.scheduling.queue import RunQueue
 from thor.platform_services.policy import PolicyService
 from thor_platform.config import settings
 
 router = APIRouter(prefix="/v1", tags=["runs"])
+log = logging.getLogger(__name__)
 
 
 async def check_risk_gates(tenant_id: str, db) -> None:
@@ -102,8 +104,12 @@ async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
         agent_config=req.agent_config,
         input_text=req.content,
     )
-    await RunQueue.enqueue(result.tenant_id, result.run_id, result.workspace_id,
-                           application_id=result.application_id)
+    try:
+        await ExecutionDispatchOutboxRelay.dispatch_due(
+            limit=1, execution_id=result.run_id)
+    except Exception:
+        log.warning(
+            "root run dispatch relay unavailable; run_id=%s", result.run_id)
     return {"session_id": result.session_id, "message_id": result.message_id,
             "run_id": result.run_id, "application_id": result.application_id}
 

@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from dataclasses import FrozenInstanceError
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -10,15 +11,21 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from thor.domain.agent_control_models import Application
 from thor.domain.models import (
     AgentDef,
+    ExecutionDispatchOutbox,
     ExecutionInvocation,
     Message,
     Run,
+    RunEvent,
     RunExecutionMode,
     Session,
     Tenant,
     User,
     Workspace,
     WorkspaceMember,
+)
+from thor.execution.dispatch_outbox import (
+    ExecutionDispatchOutboxRelay,
+    ExecutionDispatchOutboxService,
 )
 from thor_platform.config import settings
 from thor.runtime.agents import AgentRegistry, ResolvedAgent
@@ -54,14 +61,20 @@ def _application(
     )
 
 
-async def _runtime_counts(db, tenant_id: str) -> tuple[int, int, int, int]:
+async def _runtime_counts(db, tenant_id: str) -> tuple[int, int, int, int, int]:
     return tuple([
         int(await db.scalar(
             select(func.count()).select_from(model).where(
                 model.tenant_id == tenant_id,
             )
         ) or 0)
-        for model in (Session, Run, ExecutionInvocation, Message)
+        for model in (
+            Session,
+            Run,
+            ExecutionInvocation,
+            Message,
+            ExecutionDispatchOutbox,
+        )
     ])
 
 
@@ -104,9 +117,19 @@ async def root_identity(db_session):
 
 @pytest.mark.asyncio
 async def test_shared_service_atomically_creates_consistent_root_facts(
-    db_session, root_identity,
+    db_session, root_identity, monkeypatch,
 ):
     identity = root_identity
+    enqueue_calls = []
+    real_enqueue = ExecutionDispatchOutboxService.enqueue_run
+
+    async def recording_enqueue(db, **kwargs):
+        enqueue_calls.append(kwargs)
+        return await real_enqueue(db, **kwargs)
+
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxService, "enqueue_run", recording_enqueue,
+    )
 
     result = await create_root_run(
         db_session,
@@ -146,6 +169,32 @@ async def test_shared_service_atomically_creates_consistent_root_facts(
     assert invocation.target_kind == "agent"
     assert invocation.target_id == identity.agent.definition_id
     assert invocation.definition_digest == result.definition_digest
+    assert len(enqueue_calls) == 1
+    assert enqueue_calls[0] == {
+        "run": run,
+        "invocation": invocation,
+        "tenant_id": identity.tenant.id,
+        "application_id": "app-root",
+        "workspace_id": identity.workspace.id,
+        "resume": False,
+        "manual_resume": False,
+        "dispatch_generation": 0,
+    }
+    outbox_rows = list((await db_session.scalars(
+        select(ExecutionDispatchOutbox).where(
+            ExecutionDispatchOutbox.tenant_id == identity.tenant.id,
+            ExecutionDispatchOutbox.execution_kind == "run",
+            ExecutionDispatchOutbox.execution_id == run.id,
+        )
+    )).all())
+    assert len(outbox_rows) == 1
+    outbox = outbox_rows[0]
+    assert outbox.invocation_id == invocation.id
+    assert outbox.application_id == "app-root"
+    assert outbox.resume is False
+    assert outbox.dispatch_generation == 0
+    assert outbox.status == "pending"
+    assert outbox.attempts == 0
 
     with pytest.raises(FrozenInstanceError):
         result.run_id = "changed"
@@ -204,6 +253,60 @@ async def test_invocation_flush_failure_rolls_back_run_and_message(
                 Message.content["text"].as_string() == "This must roll back.",
             )
         ) == 0
+
+
+@pytest.mark.asyncio
+async def test_outbox_flush_failure_rolls_back_all_root_facts(
+    db_session, db_engines, root_identity, monkeypatch,
+):
+    identity = root_identity
+    tenant_id = identity.tenant.id
+    real_enqueue = ExecutionDispatchOutboxService.enqueue_run
+
+    async def fail_outbox_flush(db, **kwargs):
+        row = await real_enqueue(db, **kwargs)
+        db.add(ExecutionDispatchOutbox(
+            id="forced-duplicate-root-intent",
+            tenant_id=row.tenant_id,
+            invocation_id=row.invocation_id,
+            execution_kind=row.execution_kind,
+            execution_id=row.execution_id,
+            application_id=row.application_id,
+            resume=row.resume,
+            dispatch_generation=row.dispatch_generation,
+        ))
+        await db.flush()
+
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxService, "enqueue_run", fail_outbox_flush,
+    )
+
+    with pytest.raises(IntegrityError):
+        await create_root_run(
+            db_session,
+            tenant_id=tenant_id,
+            user_id=identity.user.id,
+            application_id="app-root",
+            workspace_id=identity.workspace.id,
+            session=identity.session,
+            agent=identity.agent,
+            agent_config={"agent": "analyst"},
+            input_text="The outbox flush must roll everything back.",
+        )
+
+    factory = async_sessionmaker(db_engines[PLATFORM], expire_on_commit=False)
+    async with factory() as fresh_db:
+        for model in (
+            Run,
+            Message,
+            ExecutionInvocation,
+            ExecutionDispatchOutbox,
+        ):
+            assert await fresh_db.scalar(
+                select(func.count()).select_from(model).where(
+                    model.tenant_id == tenant_id,
+                )
+            ) == 0
 
 
 @pytest.mark.asyncio
@@ -341,9 +444,11 @@ async def test_websocket_message_handler_delegates_to_shared_service(
 ):
     from thor.api.deps import AuthContext
     from thor.platform.api import routes_ws
+    from thor.scheduling.queue import RunQueue
 
     calls = []
     queued = []
+    relayed = []
     resolved = []
 
     async def fake_resolve(application_id, *, tenant_id, env):
@@ -376,10 +481,17 @@ async def test_websocket_message_handler_delegates_to_shared_service(
     async def fake_enqueue(*args, **kwargs):
         queued.append((args, kwargs))
 
+    async def fake_relay(**kwargs):
+        relayed.append(kwargs)
+        return 1
+
     monkeypatch.setattr(routes_ws, "create_root_run", fake_create)
     monkeypatch.setattr(routes_ws, "resolve_active_application", fake_resolve)
     monkeypatch.setattr(routes_ws, "AgentRegistry", RecordingAgentRegistry)
-    monkeypatch.setattr(routes_ws.RunQueue, "enqueue", fake_enqueue)
+    monkeypatch.setattr(RunQueue, "enqueue", fake_enqueue)
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay, "dispatch_due", fake_relay,
+    )
     monkeypatch.setattr(settings, "ENV", "sim")
     frames = []
 
@@ -414,10 +526,8 @@ async def test_websocket_message_handler_delegates_to_shared_service(
         ("app-root", identity.tenant.id, settings.ENV),
         ("agent", identity.tenant.id, "app-root"),
     ]
-    assert queued == [
-        ((identity.tenant.id, "run-ws", identity.workspace.id),
-         {"application_id": "app-root"}),
-    ]
+    assert queued == []
+    assert relayed == [{"limit": 1, "execution_id": "run-ws"}]
     assert frames == [{
         "type": "run.created", "run_id": "run-ws",
         "session_id": identity.session.id,
@@ -433,6 +543,7 @@ async def test_http_message_route_delegates_to_same_shared_service(
 
     calls = []
     queued = []
+    relayed = []
     resolved = []
 
     async def fake_resolve(application_id, *, tenant_id, env):
@@ -469,10 +580,17 @@ async def test_http_message_route_delegates_to_same_shared_service(
     async def fake_enqueue(*args, **kwargs):
         queued.append((args, kwargs))
 
+    async def fake_relay(**kwargs):
+        relayed.append(kwargs)
+        return 1
+
     monkeypatch.setattr(routes_run, "create_root_run", fake_create)
     monkeypatch.setattr(routes_run, "resolve_active_application", fake_resolve)
     monkeypatch.setattr(routes_run, "AgentRegistry", RecordingAgentRegistry)
     monkeypatch.setattr(RunQueue, "enqueue", fake_enqueue)
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay, "dispatch_due", fake_relay,
+    )
     monkeypatch.setattr(settings, "ENV", "sim")
     credentials = {"email": "route-run@example.com", "password": "Str0ng!Passw0rd"}
     registration = await client.post(
@@ -510,8 +628,358 @@ async def test_http_message_route_delegates_to_same_shared_service(
         ("app-root", tenant_id, "sim"),
         ("agent", tenant_id, "app-root"),
     ]
-    assert queued[0][0][1:] == ("run-http", workspace_id)
-    assert queued[0][1] == {"application_id": "app-root"}
+    assert queued == []
+    assert relayed == [{"limit": 1, "execution_id": "run-http"}]
+
+
+@pytest.mark.asyncio
+async def test_http_relay_failure_keeps_committed_initial_outbox_recoverable(
+    client, db_session, monkeypatch, caplog,
+):
+    from thor.scheduling.queue import RunQueue
+
+    monkeypatch.setattr(settings, "ENV", "sim")
+    credentials = {
+        "email": "root-outbox-http@example.com",
+        "password": "Str0ng!Passw0rd",
+    }
+    registration = await client.post(
+        "/v1/auth/register",
+        json={**credentials, "tenant_name": "root-outbox-http"},
+    )
+    assert registration.status_code == 201
+    tenant_id = registration.json()["tenant_id"]
+    login = await client.post("/v1/auth/login", json=credentials)
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    workspace_response = await client.post(
+        "/v1/workspaces", headers=headers,
+        json={"name": "Durable root HTTP"},
+    )
+    workspace_id = workspace_response.json()["workspace_id"]
+    db_session.add(_application(
+        "app-root-http", tenant_id=tenant_id, env="sim",
+    ))
+    await db_session.commit()
+
+    real_dispatch_due = ExecutionDispatchOutboxRelay.dispatch_due
+
+    async def broken_relay(**kwargs):
+        raise RuntimeError("redis://user:super-secret@unavailable")
+
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay, "dispatch_due", broken_relay,
+    )
+    caplog.set_level("WARNING")
+
+    response = await client.post(
+        "/v1/messages",
+        headers=headers,
+        json={
+            "workspace_id": workspace_id,
+            "application_id": "app-root-http",
+            "content": "Commit this root before relay.",
+        },
+    )
+
+    assert response.status_code == 200
+    run_id = response.json()["run_id"]
+    runs = list((await db_session.scalars(select(Run).where(
+        Run.tenant_id == tenant_id,
+        Run.id == run_id,
+    ))).all())
+    outboxes = list((await db_session.scalars(
+        select(ExecutionDispatchOutbox).where(
+            ExecutionDispatchOutbox.tenant_id == tenant_id,
+            ExecutionDispatchOutbox.execution_kind == "run",
+            ExecutionDispatchOutbox.execution_id == run_id,
+        )
+    )).all())
+    assert len(runs) == 1
+    assert len(outboxes) == 1
+    assert await db_session.scalar(
+        select(func.count()).select_from(Run).where(
+            Run.tenant_id == tenant_id,
+        )
+    ) == 1
+    run = runs[0]
+    outbox = outboxes[0]
+    assert outbox.invocation_id == run.invocation_id
+    assert outbox.application_id == "app-root-http"
+    assert outbox.resume is False
+    assert outbox.dispatch_generation == 0
+    assert outbox.status == "pending"
+    assert outbox.attempts == 0
+    assert "root run dispatch relay unavailable" in caplog.text
+    assert "super-secret" not in caplog.text
+
+    outbox_id = outbox.id
+    await db_session.rollback()
+    queued = []
+
+    async def fake_enqueue(*args, **kwargs):
+        queued.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(RunQueue, "enqueue", fake_enqueue)
+    assert await real_dispatch_due(limit=1, execution_id=run_id) == 1
+    recovered = await db_session.get(ExecutionDispatchOutbox, outbox_id)
+    assert recovered.status == "dispatched"
+    assert queued == [((tenant_id, run_id), {
+        "resume": False,
+        "kind": "run",
+        "application_id": "app-root-http",
+        "dispatch_generation": 0,
+        "defer_if_locked": False,
+        "workspace_id": workspace_id,
+        "manual_resume": False,
+    })]
+    assert await db_session.scalar(
+        select(func.count()).select_from(Run).where(
+            Run.tenant_id == tenant_id,
+        )
+    ) == 1
+
+
+@pytest.mark.asyncio
+async def test_websocket_relay_failure_keeps_committed_initial_outbox_recoverable(
+    client, db_session, root_identity, monkeypatch, caplog,
+):
+    from thor.api.deps import AuthContext
+    from thor.platform.api import routes_ws
+    from thor.scheduling.queue import RunQueue
+
+    identity = root_identity
+    monkeypatch.setattr(settings, "ENV", "sim")
+    db_session.add(_application(
+        "app-root", tenant_id=identity.tenant.id, env="sim",
+    ))
+    await db_session.commit()
+    real_dispatch_due = ExecutionDispatchOutboxRelay.dispatch_due
+
+    async def broken_relay(**kwargs):
+        raise RuntimeError("redis://user:super-secret@unavailable")
+
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay, "dispatch_due", broken_relay,
+    )
+    caplog.set_level("WARNING")
+    frames = []
+
+    async def send_json(frame):
+        frames.append(frame)
+
+    result = await routes_ws.handle_message_create(
+        {
+            "type": "message.create",
+            "workspace_id": identity.workspace.id,
+            "session_id": identity.session.id,
+            "application_id": "app-root",
+            "agent_config": {"agent": "default"},
+            "content": "Commit this WebSocket root before relay.",
+        },
+        auth=AuthContext(
+            user_id=identity.user.id,
+            tenant_id=identity.tenant.id,
+            role="owner",
+        ),
+        db=db_session,
+        send_json=send_json,
+    )
+
+    assert result is not None
+    assert frames == [{
+        "type": "run.created",
+        "run_id": result.run_id,
+        "session_id": identity.session.id,
+    }]
+    runs = list((await db_session.scalars(select(Run).where(
+        Run.tenant_id == identity.tenant.id,
+        Run.id == result.run_id,
+    ))).all())
+    outboxes = list((await db_session.scalars(
+        select(ExecutionDispatchOutbox).where(
+            ExecutionDispatchOutbox.tenant_id == identity.tenant.id,
+            ExecutionDispatchOutbox.execution_kind == "run",
+            ExecutionDispatchOutbox.execution_id == result.run_id,
+        )
+    )).all())
+    assert len(runs) == 1
+    assert len(outboxes) == 1
+    assert await db_session.scalar(
+        select(func.count()).select_from(Run).where(
+            Run.tenant_id == identity.tenant.id,
+        )
+    ) == 1
+    run = runs[0]
+    outbox = outboxes[0]
+    assert outbox.invocation_id == run.invocation_id
+    assert outbox.application_id == "app-root"
+    assert outbox.resume is False
+    assert outbox.dispatch_generation == 0
+    assert outbox.status == "pending"
+    assert outbox.attempts == 0
+    assert "root run dispatch relay unavailable" in caplog.text
+    assert "super-secret" not in caplog.text
+
+    run_id = result.run_id
+    outbox_id = outbox.id
+    tenant_id = identity.tenant.id
+    workspace_id = identity.workspace.id
+    await db_session.rollback()
+    queued = []
+
+    async def fake_enqueue(*args, **kwargs):
+        queued.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(RunQueue, "enqueue", fake_enqueue)
+    assert await real_dispatch_due(limit=1, execution_id=run_id) == 1
+    recovered = await db_session.get(ExecutionDispatchOutbox, outbox_id)
+    assert recovered.status == "dispatched"
+    assert queued == [((tenant_id, run_id), {
+        "resume": False,
+        "kind": "run",
+        "application_id": "app-root",
+        "dispatch_generation": 0,
+        "defer_if_locked": False,
+        "workspace_id": workspace_id,
+        "manual_resume": False,
+    })]
+    assert await db_session.scalar(
+        select(func.count()).select_from(Run).where(
+            Run.tenant_id == tenant_id,
+        )
+    ) == 1
+
+
+@pytest.mark.asyncio
+async def test_websocket_event_forwarder_recovers_missed_terminal_event(
+        db_session, root_identity, monkeypatch):
+    from thor.platform.api import routes_ws
+
+    identity = root_identity
+    run = Run(
+        id="missed-terminal-run", tenant_id=identity.tenant.id,
+        session_id=identity.session.id, user_id=identity.user.id,
+        application_id="app-root", status="failed",
+        status_reason="dispatch_dead",
+        error="dispatch unavailable:dead-intent")
+    event = RunEvent(
+        tenant_id=identity.tenant.id, run_id=run.id, seq=1,
+        type="run.failed",
+        payload={
+            "reason": "dispatch_dead",
+            "diagnostic": "dispatch unavailable:dead-intent",
+        })
+    db_session.add_all([run, event])
+    await db_session.commit()
+
+    class _PubSub:
+        async def subscribe(self, channel):
+            assert channel == (
+                f"tenant:{identity.tenant.id}:run:{run.id}:events")
+
+        async def get_message(self, **kwargs):
+            return None
+
+        async def unsubscribe(self, channel):
+            return None
+
+        async def close(self):
+            return None
+
+    class _Redis:
+        def pubsub(self):
+            return _PubSub()
+
+    @asynccontextmanager
+    async def _session_factory():
+        yield db_session
+
+    async def _tenant_context(db, tenant_id):
+        assert db is db_session
+        assert tenant_id == identity.tenant.id
+
+    frames = []
+
+    class _WebSocket:
+        async def send_json(self, frame):
+            frames.append(frame)
+
+    monkeypatch.setattr(routes_ws, "redis_client", _Redis())
+    monkeypatch.setattr(routes_ws, "SessionLocal", _session_factory)
+    monkeypatch.setattr(routes_ws, "set_tenant_context", _tenant_context)
+
+    await routes_ws.forward_run_events(
+        _WebSocket(), tenant_id=identity.tenant.id, run_id=run.id)
+
+    assert frames == [{
+        "type": "run.event",
+        "run_id": run.id,
+        "seq": 1,
+        "event": "run.failed",
+        "data": event.payload,
+    }]
+
+
+@pytest.mark.asyncio
+async def test_sse_stream_recovers_terminal_event_missed_by_pubsub(
+        db_session, root_identity, monkeypatch):
+    from thor.api import routes_stream
+
+    identity = root_identity
+    run = Run(
+        id="missed-sse-terminal", tenant_id=identity.tenant.id,
+        session_id=identity.session.id, user_id=identity.user.id,
+        application_id="app-root", status="running")
+    db_session.add(run)
+    await db_session.commit()
+
+    class _PubSub:
+        async def subscribe(self, channel):
+            return None
+
+        async def get_message(self, **kwargs):
+            run.status = "failed"
+            run.status_reason = "dispatch_dead"
+            db_session.add(RunEvent(
+                tenant_id=identity.tenant.id, run_id=run.id, seq=1,
+                type="run.failed", payload={"reason": "dispatch_dead"}))
+            await db_session.commit()
+            return None
+
+        async def unsubscribe(self, channel):
+            return None
+
+        async def close(self):
+            return None
+
+    class _Redis:
+        def pubsub(self):
+            return _PubSub()
+
+    @asynccontextmanager
+    async def _tenant_session(tenant_id):
+        assert tenant_id == identity.tenant.id
+        yield db_session
+
+    async def _check_access(run_id, auth, db):
+        return None
+
+    monkeypatch.setattr(routes_stream, "redis_client", _Redis())
+    monkeypatch.setattr(routes_stream, "tenant_session", _tenant_session)
+    monkeypatch.setattr(routes_stream, "check_run_access", _check_access)
+
+    response = await routes_stream.stream_run(
+        run.id,
+        auth=SimpleNamespace(tenant_id=identity.tenant.id),
+        last_event_id=None,
+    )
+    item = await anext(response.body_iterator)
+
+    assert item["id"] == "1"
+    assert item["event"] == "run.failed"
+    assert json.loads(item["data"]) == {"reason": "dispatch_dead"}
 
 
 @pytest.mark.asyncio
@@ -522,14 +990,23 @@ async def test_http_rejects_unavailable_application_before_mutation_or_queue(
     case, client, db_session, monkeypatch,
 ):
     from thor.api import routes_run
+    from thor.scheduling.queue import RunQueue
 
     monkeypatch.setattr(settings, "ENV", "sim")
     queued = []
+    relayed = []
 
     async def fake_enqueue(*args, **kwargs):
         queued.append((args, kwargs))
 
-    monkeypatch.setattr(routes_run.RunQueue, "enqueue", fake_enqueue)
+    async def fake_relay(**kwargs):
+        relayed.append(kwargs)
+        return 1
+
+    monkeypatch.setattr(RunQueue, "enqueue", fake_enqueue)
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay, "dispatch_due", fake_relay,
+    )
     credentials = {
         "email": f"route-app-{case}@example.com",
         "password": "Str0ng!Passw0rd",
@@ -576,6 +1053,7 @@ async def test_http_rejects_unavailable_application_before_mutation_or_queue(
     assert body["error"]["message"] == "application not found"
     assert await _runtime_counts(db_session, tenant_id) == before
     assert queued == []
+    assert relayed == []
 
 
 @pytest.mark.asyncio
@@ -587,6 +1065,7 @@ async def test_websocket_rejects_unavailable_application_before_mutation_or_queu
 ):
     from thor.api.deps import AuthContext
     from thor.platform.api import routes_ws
+    from thor.scheduling.queue import RunQueue
 
     monkeypatch.setattr(settings, "ENV", "sim")
     identity = root_identity
@@ -605,11 +1084,19 @@ async def test_websocket_rejects_unavailable_application_before_mutation_or_queu
         ))
         await db_session.commit()
     queued = []
+    relayed = []
 
     async def fake_enqueue(*args, **kwargs):
         queued.append((args, kwargs))
 
-    monkeypatch.setattr(routes_ws.RunQueue, "enqueue", fake_enqueue)
+    async def fake_relay(**kwargs):
+        relayed.append(kwargs)
+        return 1
+
+    monkeypatch.setattr(RunQueue, "enqueue", fake_enqueue)
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay, "dispatch_due", fake_relay,
+    )
     frames = []
 
     async def send_json(frame):
@@ -637,6 +1124,7 @@ async def test_websocket_rejects_unavailable_application_before_mutation_or_queu
     assert frames == [{"type": "error", "error": "application not found"}]
     assert await _runtime_counts(db_session, identity.tenant.id) == before
     assert queued == []
+    assert relayed == []
 
 
 @pytest.mark.asyncio
@@ -644,14 +1132,23 @@ async def test_http_rejects_another_workspace_members_session_opaquely(
     client, db_session, monkeypatch,
 ):
     from thor.api import routes_run
+    from thor.scheduling.queue import RunQueue
 
     monkeypatch.setattr(settings, "ENV", "sim")
     queued = []
+    relayed = []
 
     async def fake_enqueue(*args, **kwargs):
         queued.append((args, kwargs))
 
-    monkeypatch.setattr(routes_run.RunQueue, "enqueue", fake_enqueue)
+    async def fake_relay(**kwargs):
+        relayed.append(kwargs)
+        return 1
+
+    monkeypatch.setattr(RunQueue, "enqueue", fake_enqueue)
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay, "dispatch_due", fake_relay,
+    )
     credentials = {
         "email": "session-owner-http@example.com",
         "password": "Str0ng!Passw0rd",
@@ -707,6 +1204,7 @@ async def test_http_rejects_another_workspace_members_session_opaquely(
     assert response.json()["detail"] == "session not found"
     assert await _runtime_counts(db_session, tenant_id) == before
     assert queued == []
+    assert relayed == []
 
 
 @pytest.mark.asyncio
@@ -715,6 +1213,7 @@ async def test_websocket_rejects_another_workspace_members_session_opaquely(
 ):
     from thor.api.deps import AuthContext
     from thor.platform.api import routes_ws
+    from thor.scheduling.queue import RunQueue
 
     monkeypatch.setattr(settings, "ENV", "sim")
     identity = root_identity
@@ -743,15 +1242,23 @@ async def test_websocket_rejects_another_workspace_members_session_opaquely(
     ])
     await db_session.commit()
     queued = []
+    relayed = []
     frames = []
 
     async def fake_enqueue(*args, **kwargs):
         queued.append((args, kwargs))
 
+    async def fake_relay(**kwargs):
+        relayed.append(kwargs)
+        return 1
+
     async def send_json(frame):
         frames.append(frame)
 
-    monkeypatch.setattr(routes_ws.RunQueue, "enqueue", fake_enqueue)
+    monkeypatch.setattr(RunQueue, "enqueue", fake_enqueue)
+    monkeypatch.setattr(
+        ExecutionDispatchOutboxRelay, "dispatch_due", fake_relay,
+    )
     before = await _runtime_counts(db_session, identity.tenant.id)
     result = await routes_ws.handle_message_create(
         {
@@ -775,3 +1282,4 @@ async def test_websocket_rejects_another_workspace_members_session_opaquely(
     assert frames == [{"type": "error", "error": "session not found"}]
     assert await _runtime_counts(db_session, identity.tenant.id) == before
     assert queued == []
+    assert relayed == []

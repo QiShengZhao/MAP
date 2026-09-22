@@ -280,6 +280,7 @@ class Runner:
         self._checkpoint_version = 0
         self._loop_ctx: dict = {}
         self._tool_results: dict[str, str] = {}
+        self._pending_events: list[dict] = []
         # session 纪律注入点（批次F wave-6 任务O，见 session_discipline.py）：
         # 缺省为 exclusive()——无锁直通 + 直接 commit，等价于改造前的行为。
         # 未来 workflow agent 节点复用 Runner、传入共享 session 的锁/延迟提交
@@ -333,25 +334,58 @@ class Runner:
         "不动 Runner.emit 调用约定" 与 "populate 顶层列" 之间的取舍，
         如实记在这里，不是遗漏。
         """
-        from thor.data.eventbus.bus import build_run_event, publish_run_event
-
         self.seq += 1
-        if settings.EVENT_BUS == "kafka":
-            event = build_run_event(
-                run_id=self.run_id, tenant_id=self.tenant_id, seq=self.seq,
-                event_type=type_, payload=payload,
-                workspace_id=self.workspace_id or None,
-                env="prod")
-            await publish_run_event(event)
-            return
-
+        payload_snapshot = json.loads(json.dumps(payload, ensure_ascii=False))
         db.add(RunEvent(tenant_id=self.tenant_id, run_id=self.run_id,
-                        seq=self.seq, type=type_, payload=payload))
+                        seq=self.seq, type=type_, payload=payload_snapshot))
         await db.flush()
-        legacy = json.dumps({"seq": self.seq, "type": type_, "payload": payload},
-                            ensure_ascii=False)
-        await redis_client.publish(
-            f"tenant:{self.tenant_id}:run:{self.run_id}:events", legacy)
+        self._pending_events.append({
+            "seq": self.seq,
+            "type": type_,
+            "payload": payload_snapshot,
+        })
+
+    async def _commit(self, db) -> None:
+        """Commit durable facts before publishing their buffered events."""
+        try:
+            await self._discipline.commit(db)
+        except BaseException:
+            self._pending_events.clear()
+            raise
+        if self._discipline.commits_transaction:
+            await self.publish_committed_events()
+
+    async def publish_committed_events(self) -> None:
+        """Best-effort relay for events whose database transaction committed."""
+        events, self._pending_events = self._pending_events, []
+        for item in events:
+            try:
+                if settings.EVENT_BUS == "kafka":
+                    from thor.data.eventbus.bus import (
+                        build_run_event,
+                        publish_run_event,
+                    )
+                    event = build_run_event(
+                        run_id=self.run_id,
+                        tenant_id=self.tenant_id,
+                        seq=item["seq"],
+                        event_type=item["type"],
+                        payload=item["payload"],
+                        workspace_id=self.workspace_id or None,
+                        env="prod",
+                    )
+                    await publish_run_event(event)
+                else:
+                    legacy = json.dumps(item, ensure_ascii=False)
+                    await redis_client.publish(
+                        f"tenant:{self.tenant_id}:run:{self.run_id}:events",
+                        legacy,
+                    )
+            except Exception:
+                log.warning(
+                    "committed run event relay unavailable; run_id=%s seq=%s",
+                    self.run_id, item["seq"],
+                )
 
     async def _load_event_seq(self, db) -> int:
         return await db.scalar(select(func.coalesce(func.max(RunEvent.seq), 0))
@@ -405,7 +439,7 @@ class Runner:
                             run.trace_id = format(span.get_span_context().trace_id, "032x")
                             await self.emit(db, "run.started" if not resume else "run.resumed",
                                             {"run_id": self.run_id})
-                            await self._discipline.commit(db)
+                            await self._commit(db)
 
                     policy = await PolicyService.get(db, self.tenant_id)
                     usage = UsageMeter(self.tenant_id, self.workspace_id, self.run_id)
@@ -456,7 +490,7 @@ class Runner:
                             except StaleTransition:
                                 pass
                             await self.emit(db, "run.cancelled", {})
-                            await self._discipline.commit(db)
+                            await self._commit(db)
                         outcome = RunOutcome.CANCELLED
                     except GuardrailBlocked as e:
                         await self._fail(db, run, f"guardrail blocked: {e}", usage)
@@ -476,14 +510,14 @@ class Runner:
                                     refreshed = await db.get(Run, self.run_id)
                                     if refreshed and refreshed.status.value not in TERMINAL:
                                         run.finished_at = datetime.utcnow()
-                                await self._discipline.commit(db)
+                                await self._commit(db)
                         else:
                             await SandboxManager.release_for_run(
                                 self.tenant_id, run.session_id, usage)
                             async with self._discipline.lock():
                                 await usage.flush(db)
                                 run.usage = usage.snapshot()
-                                await self._discipline.commit(db)
+                                await self._commit(db)
         finally:
             await self.pause_ctl.stop()
         return outcome
@@ -537,7 +571,7 @@ class Runner:
                     ),
                     tool_results=self._tool_results, commit=False,
                 )
-                await self._discipline.commit(db)
+                await self._commit(db)
                 if checkpoint is not None:
                     self._publish_checkpoint_version(checkpoint.version)
             paused_from = "running"
@@ -1123,7 +1157,7 @@ class Runner:
 
         async with self._discipline.lock():
             publication = await persist_candidate()
-            await self._discipline.commit(db)
+            await self._commit(db)
             self._publish_pending_tool_batch(publication)
         return publication
 
@@ -1202,7 +1236,7 @@ class Runner:
                 raise
             await self.emit(db, "run.paused", {"reason": reason, "paused_from": paused_from,
                                                "iteration": turn})
-            await self._discipline.commit(db)
+            await self._commit(db)
             self._publish_checkpoint_version(checkpoint.version)
         log.info("run %s paused at iteration %d (%s)", self.run_id, turn, reason)
 
@@ -1582,7 +1616,7 @@ class Runner:
                 pass
             await self.emit(db, "approval.required",
                             {"approval_id": approval.id, "tool": call.name, "args": call.args})
-            await self._discipline.commit(db)
+            await self._commit(db)
 
         # 注意：下面这段长轮询（最长 1 小时，每 5 秒 poll 一次 redis/db）
         # 故意不放进 lock() 里——它大部分时间在 asyncio.sleep，如果持锁
@@ -1625,7 +1659,7 @@ class Runner:
             self._pending_approval = None
             await self.emit(db, "approval.decided",
                             {"approval_id": approval.id, "approved": approved})
-            await self._discipline.commit(db)
+            await self._commit(db)
         return approved
 
     async def _run_sub_agent(self, db, agent, tools, policy, usage, question, max_turns=8) -> str:
@@ -1705,7 +1739,7 @@ class Runner:
                 run.status = RunStatus.completed
             await self.emit(db, "run.completed",
                             {"content": content, "usage": usage.snapshot()})
-            await self._discipline.commit(db)
+            await self._commit(db)
 
     async def _fail(self, db, run, reason, usage):
         async with self._discipline.lock():
@@ -1716,7 +1750,7 @@ class Runner:
             except StaleTransition:
                 run.status, run.error = RunStatus.failed, reason[:2000]
             await self.emit(db, "run.failed", {"reason": reason, "usage": usage.snapshot()})
-            await self._discipline.commit(db)
+            await self._commit(db)
 
     async def _build_history(self, db, run, agent, *, tools=None) -> list:
         skills = (await db.execute(select(Skill).where(

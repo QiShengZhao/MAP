@@ -23,7 +23,9 @@ async def stream_run(run_id: str, auth=Depends(get_auth_sse),
         # 历史回放（断点续传）
         async with tenant_session(auth.tenant_id) as db:
             rows = (await db.execute(select(RunEvent)
-                .where(RunEvent.run_id == run_id, RunEvent.seq > last_seq)
+                .where(RunEvent.tenant_id == auth.tenant_id,
+                       RunEvent.run_id == run_id,
+                       RunEvent.seq > last_seq)
                 .order_by(RunEvent.seq))).scalars().all()
             for e in rows:
                 last_seq = e.seq
@@ -43,6 +45,30 @@ async def stream_run(run_id: str, auth=Depends(get_auth_sse),
                 m = await pubsub.get_message(ignore_subscribe_messages=True,
                                              timeout=30)
                 if m is None:
+                    async with tenant_session(auth.tenant_id) as db:
+                        rows = (await db.execute(select(RunEvent).where(
+                            RunEvent.tenant_id == auth.tenant_id,
+                            RunEvent.run_id == run_id,
+                            RunEvent.seq > last_seq,
+                        ).order_by(RunEvent.seq))).scalars().all()
+                        for event in rows:
+                            last_seq = event.seq
+                            yield {
+                                "id": str(event.seq),
+                                "event": event.type,
+                                "data": json.dumps(
+                                    event.payload, ensure_ascii=False),
+                            }
+                            if event.type in TERMINAL:
+                                return
+                        run2 = await db.get(Run, run_id)
+                        if run2 and run2.tenant_id == auth.tenant_id and \
+                                run2.status in {
+                                    RunStatus.completed,
+                                    RunStatus.failed,
+                                    RunStatus.cancelled,
+                                }:
+                            return
                     yield {"event": "ping", "data": "{}"}
                     continue
                 event = json.loads(m["data"])

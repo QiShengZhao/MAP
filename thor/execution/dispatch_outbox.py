@@ -3,10 +3,10 @@
 from datetime import datetime, timedelta
 import logging
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, func, or_, select, text, update
 
 from thor.domain.models import (ExecutionDispatchOutbox, ExecutionInvocation,
-                                Run, RunStatus, Session, WorkflowRun)
+                                Run, RunEvent, RunStatus, Session, WorkflowRun)
 from thor.scheduling.queue import RunQueue
 from thor_platform import db as db_mod
 from thor_platform.db_base import uid
@@ -62,6 +62,80 @@ def _validate_run_dispatch(
 
 class ExecutionDispatchOutboxService:
     """Creates an intent in the same transaction as its execution."""
+
+    @staticmethod
+    async def fail_dead_run_deliveries(db, *, limit: int = 100) -> int:
+        """Close exhausted Run deliveries without overwriting newer execution.
+
+        Callers own the transaction. The conditional UPDATE rechecks status,
+        generation and the dead intent; no Redis availability is required.
+        """
+        if limit < 1:
+            return 0
+        eligible = and_(
+            ExecutionDispatchOutbox.execution_kind == "run",
+            ExecutionDispatchOutbox.status == "dead",
+            ExecutionDispatchOutbox.tenant_id == Run.tenant_id,
+            ExecutionDispatchOutbox.execution_id == Run.id,
+            ExecutionDispatchOutbox.invocation_id == Run.invocation_id,
+            ExecutionDispatchOutbox.application_id == Run.application_id,
+            ExecutionDispatchOutbox.dispatch_generation == Run.dispatch_generation,
+            or_(
+                and_(Run.status == RunStatus.queued,
+                     Run.dispatch_generation == 0),
+                and_(Run.status == RunStatus.waiting_children,
+                     Run.dispatch_generation > 0,
+                     ExecutionDispatchOutbox.resume.is_(True)),
+            ),
+        )
+        candidates = list((await db.execute(
+            select(
+                ExecutionDispatchOutbox.id,
+                ExecutionDispatchOutbox.tenant_id,
+                ExecutionDispatchOutbox.execution_id,
+            ).join(
+                Run, ExecutionDispatchOutbox.execution_id == Run.id)
+            .where(eligible)
+            .order_by(ExecutionDispatchOutbox.created_at,
+                      ExecutionDispatchOutbox.id).limit(limit)
+        )).all())
+        failed = 0
+        for intent_id, tenant_id, run_id in candidates:
+            still_dead = select(ExecutionDispatchOutbox.id).where(
+                eligible, ExecutionDispatchOutbox.id == intent_id,
+            ).exists()
+            result = await db.execute(update(Run).where(
+                Run.id == run_id,
+                Run.tenant_id == tenant_id,
+                still_dead,
+            ).values(
+                status=RunStatus.failed,
+                status_reason="dispatch_dead",
+                error=f"dispatch unavailable:{intent_id}",
+                finished_at=datetime.utcnow(),
+            ).execution_options(synchronize_session=False))
+            changed = int(result.rowcount or 0)
+            if not changed:
+                continue
+            sequence = int(await db.scalar(select(func.coalesce(
+                func.max(RunEvent.seq), 0)).where(
+                    RunEvent.tenant_id == tenant_id,
+                    RunEvent.run_id == run_id,
+                )) or 0) + 1
+            db.add(RunEvent(
+                tenant_id=tenant_id,
+                run_id=run_id,
+                seq=sequence,
+                type="run.failed",
+                payload={
+                    "reason": "dispatch_dead",
+                    "diagnostic": f"dispatch unavailable:{intent_id}",
+                },
+            ))
+            failed += changed
+        if failed:
+            await db.flush()
+        return failed
 
     @staticmethod
     async def enqueue_workflow(
@@ -570,9 +644,8 @@ class ExecutionDispatchOutboxRelay:
                         ExecutionDispatchOutbox.lock_token == claim["token"],
                     ))
                     if row:
-                        row.status = (
-                            "dead" if row.attempts >= cls.MAX_ATTEMPTS
-                            else "pending")
+                        exhausted = row.attempts >= cls.MAX_ATTEMPTS
+                        row.status = "dead" if exhausted else "pending"
                         retry_seconds = min(
                             cls.MAX_RETRY_SECONDS,
                             2 ** min(row.attempts, 8))
@@ -582,6 +655,12 @@ class ExecutionDispatchOutboxRelay:
                         row.lock_token = ""
                         row.last_error = f"{diagnostic_kind}:{diagnostic_id}"
                         await db.commit()
+                        if exhausted and row.execution_kind == "run":
+                            # Close in a separate transaction so recovery does
+                            # not take an outbox -> Run lock order. The scheduler
+                            # repeats this if the relay dies after dead commit.
+                            await ExecutionDispatchOutboxService.fail_dead_run_deliveries(db)
+                            await db.commit()
                 continue
             async with db_mod.session_factory() as db:
                 row = await db.scalar(select(ExecutionDispatchOutbox).where(

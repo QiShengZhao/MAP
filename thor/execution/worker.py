@@ -7,6 +7,7 @@ from thor_platform.config import settings
 from thor.domain import version_models as _version_models  # noqa: F401
 from thor.execution.runner import RunOutcome, Runner
 from thor_platform.observability.tracing import setup_tracing
+from thor.execution.session_discipline import SessionDiscipline
 from thor.scheduling.lock import DistributedLock
 from thor.scheduling.queue import RunQueue
 
@@ -22,7 +23,9 @@ async def handle(entry_id, task, sem):
             # queue copy if the current lock owner dies before completing;
             # the periodic stale claimer retries it after lock release.
             return
-        keepalive = asyncio.create_task(_keepalive(lock))
+        owner_task = asyncio.current_task()
+        lease_lost = asyncio.Event()
+        keepalive = asyncio.create_task(_keepalive(lock, owner_task, lease_lost))
         handled = False
         try:
             if task.get("kind") == "workflow":
@@ -61,7 +64,9 @@ async def handle(entry_id, task, sem):
                         task["tenant_id"], task["run_id"],
                         task.get("workspace_id", ""),
                         application_id=task.get("application_id", ""),
-                        context_strategy=context_strategy).execute(
+                        context_strategy=context_strategy,
+                        discipline=_lease_guarded_discipline(
+                            lock, lease_lost)).execute(
                             resume=bool(task.get("resume")))
             handled = outcome in {
                 RunOutcome.COMPLETED, RunOutcome.FAILED,
@@ -78,6 +83,15 @@ async def handle(entry_id, task, sem):
                 await keepalive
             except asyncio.CancelledError:
                 pass
+            if not lease_lost.is_set():
+                try:
+                    still_owner = await lock.extend()
+                except Exception:
+                    still_owner = False
+                if not still_owner:
+                    lease_lost.set()
+            if lease_lost.is_set():
+                handled = False
             await lock.release()
             if handled:
                 try:
@@ -96,10 +110,41 @@ async def handle(entry_id, task, sem):
                     manual_resume=bool(task.get("manual_resume")))
 
 
-async def _keepalive(lock):
+def _lease_guarded_discipline(lock, lease_lost) -> SessionDiscipline:
+    """Fence each Run commit with the Redis lock token that owns execution."""
+
+    async def _commit(db) -> None:
+        if not lease_lost.is_set():
+            try:
+                owned = await lock.extend()
+            except Exception:
+                owned = False
+            if owned:
+                await db.commit()
+                return
+            lease_lost.set()
+        try:
+            await db.rollback()
+        finally:
+            raise asyncio.CancelledError()
+
+    return SessionDiscipline(commit_fn=_commit)
+
+
+async def _keepalive(lock, owner_task, lease_lost):
+    interval = min(60.0, max(0.01, float(settings.RUN_LOCK_TTL) / 3))
     while True:
-        await asyncio.sleep(60)
-        await lock.extend()
+        await asyncio.sleep(interval)
+        try:
+            renewed = await lock.extend()
+        except Exception:
+            renewed = False
+        if not renewed:
+            lease_lost.set()
+            log.error("execution lock ownership lost; cancelling worker task")
+            if owner_task is not None:
+                owner_task.cancel()
+            return
 
 
 async def _reclaim_loop(consumer, sem):

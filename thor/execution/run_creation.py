@@ -12,6 +12,7 @@ from thor.control_plane.registry import (
     RegistryError,
 )
 from thor.domain.models import Message, Run, RunExecutionMode, Session
+from thor.execution.dispatch_outbox import ExecutionDispatchOutboxService
 from thor.execution.invocations import InvocationService
 from thor_platform import db as db_mod
 from thor_platform.config import settings
@@ -112,11 +113,12 @@ async def create_root_run(
     agent_config: dict,
     input_text: str,
 ) -> RootRunCreationResult:
-    """Create Run, its root Invocation and input Message in one commit.
+    """Atomically create a root Run, Invocation, Message and dispatch intent.
 
     The caller supplies already-authorized identity facts.  This function
     validates their consistency and owns the only commit for the root
-    execution.  Queue delivery intentionally remains outside this transaction.
+    execution.  The generation-zero outbox intent is flushed before that
+    commit; callers may relay the committed intent afterward as best effort.
     """
     tenant_id = _required_text("tenant id", tenant_id)
     user_id = _required_text("user id", user_id)
@@ -173,6 +175,17 @@ async def create_root_run(
             callsite_id="api:create_message",
         )
         run.invocation_id = invocation.id
+        await ExecutionDispatchOutboxService.enqueue_run(
+            db,
+            run=run,
+            invocation=invocation,
+            tenant_id=tenant_id,
+            application_id=application_id,
+            workspace_id=workspace_id,
+            resume=False,
+            manual_resume=False,
+            dispatch_generation=0,
+        )
         await db.commit()
     except Exception:
         await db.rollback()

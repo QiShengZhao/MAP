@@ -34,6 +34,8 @@ Task 3 已将 HTTP `/v1/messages` 与 WebSocket `message.create` 收敛到同一
 
 Task 4 已把 Agent Run 的持久派发生产与恢复基础接入 `ExecutionDispatchOutbox`：`enqueue_run` 在调用者事务中验证 tenant、Run、Invocation、application 与 tenant-scoped Run→Session workspace，并严格区分 generation-0 首次派发、generation-0 显式手工恢复和正代数 `waiting_children` 系统恢复；outbox 不复制 workspace 或 manual-resume 列。relay 领取 Run intent 时重新解析并核对 Session workspace/application，把完整身份和推导出的恢复模式传入队列；Redis marker 由 kind、execution ID、generation 与恢复模式共同区分。丢投补偿只重置仍处于精确可投递状态且 marker 已丢失的 Run intent，拒绝终态、paused、awaiting-approval、旧代及 superseded intent。旧 `recover_unqueued_runs` 只兼容没有任何 outbox 的历史 queued Run，并在 workspace/application 缺失或不匹配时 fail closed；paused Run 手工恢复会在同一事务中把 Run 转回 queued，并把唯一 generation-0 durable intent 原子转换或创建为 `manual_resume=true`，提交后再 best-effort relay，因此 Redis 故障不会退回 initial 模式。Worker 在执行 Run 消息前还会以当前 Run/Session/Invocation/outbox 事实校验 generation 与恢复模式；遗留在 Redis/Pending Entry List 中、已被 manual intent 取代的 initial 消息或落后于 Run 当前代数的消息只会按 stale 确认，不会再次调用 Runner；同代 running 消息仍可用于 Worker 崩溃后的 PEL 接管。这些是本地实现与测试结果，不表示 child Run/wait、完整 A2A 生命周期或生产部署已经完成。
 
+Task 4 可靠性补充：新建 HTTP/WebSocket root Run 现在将 Run、Invocation、Message 和 generation-0 outbox 在同一事务提交，提交后的 relay 失败保留可重试 intent 并正常返回创建结果。Run 投递重试耗尽时，匹配租户、调用身份、应用、当前代数与等待状态的执行以 `dispatch_dead` 失败结束，并在同一事务写入脱敏的唯一 `run.failed` 事件；scheduler 也处理历史 dead intent，且先在 SQL 排除 outbox-backed Run 再限制 legacy 扫描批次。WebSocket 与 SSE 在 Pub/Sub 空窗时会按租户补查数据库终态事件，避免订阅建立竞态或 Redis 故障令客户端永久等待。Worker 续租失败或异常会取消当前执行并保留未确认消息；Run 的每次提交和 ACK 前都以当前锁 token 续租校验，失去所有权后回滚未提交状态。Runner 事件先作为 RunEvent 随业务事务提交，只有带锁提交成功后才 best-effort 发布 Redis/Kafka，避免回滚事务产生“幽灵完成”通知。队列完成操作仅删除属于当前 entry 的 marker，保留新补投消息的 marker。上述保障仍是可恢复的至少一次投递，不承诺外部工具副作用恰好执行一次。
+
 ## 快速启动
 
 ```bash

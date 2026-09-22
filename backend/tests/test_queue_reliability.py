@@ -1,6 +1,6 @@
 import json
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -143,6 +143,30 @@ async def test_complete_atomically_removes_pending_entry_and_marker(
             manual_resume=False))
 
 
+async def test_old_entry_completion_preserves_newer_dispatch_marker(
+        redis, monkeypatch):
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+
+    assert await queue_mod.RunQueue.enqueue("t1", "r-rearmed") is True
+    await queue_mod.RunQueue.ensure_group()
+    response = await redis.xreadgroup(
+        queue_mod.GROUP, "worker-old", {queue_mod.STREAM: ">"}, count=1)
+    old_entry_id = response[0][1][0][0]
+    marker = queue_mod.RunQueue.dispatch_key("r-rearmed", 0)
+    await redis.delete(marker)
+
+    assert await queue_mod.RunQueue.enqueue("t1", "r-rearmed") is True
+    marker_value = await redis.get(marker)
+    assert marker_value not in (None, old_entry_id)
+
+    assert await queue_mod.RunQueue.complete(
+        old_entry_id, "r-rearmed", 0) is True
+    assert await redis.get(marker) == marker_value
+    entries = await redis.xrange(queue_mod.STREAM)
+    assert len(entries) == 1
+    assert entries[0][0] == marker_value
+
+
 async def test_resume_enqueue_atomically_defers_while_execution_is_locked(
         redis, monkeypatch):
     monkeypatch.setattr(queue_mod, "redis_client", redis)
@@ -249,6 +273,73 @@ async def test_recover_unqueued_runs_fails_closed_on_incomplete_identity(
     monkeypatch.setattr(scheduler, "redis_client", redis)
 
     assert await scheduler.recover_unqueued_runs(db_session) == 0
+    assert await redis.xlen(queue_mod.STREAM) == 0
+
+
+async def test_recover_unqueued_runs_filters_outbox_before_limit(
+        db_session, redis, monkeypatch):
+    session = Session(
+        id="legacy-starvation-session", tenant_id="t1", workspace_id="w1",
+        user_id="u1", application_id="app1")
+    base = datetime.utcnow() - timedelta(days=1)
+    rows = [session]
+    for index in range(100):
+        run = Run(
+            id=f"outbox-backed-{index:03d}", tenant_id="t1",
+            session_id=session.id, user_id="u1", application_id="app1",
+            status=RunStatus.queued,
+            created_at=base + timedelta(seconds=index))
+        intent = ExecutionDispatchOutbox(
+            id=f"outbox-intent-{index:03d}", tenant_id="t1",
+            invocation_id=f"outbox-invocation-{index:03d}",
+            execution_kind="run", execution_id=run.id,
+            application_id="app1", dispatch_generation=0,
+            status="pending")
+        rows.extend((run, intent))
+    legacy = Run(
+        id="legacy-after-backed-window", tenant_id="t1",
+        session_id=session.id, user_id="u1", application_id="app1",
+        status=RunStatus.queued,
+        created_at=base + timedelta(seconds=101))
+    rows.append(legacy)
+    db_session.add_all(rows)
+    await db_session.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+    monkeypatch.setattr(scheduler, "redis_client", redis)
+
+    assert await scheduler.recover_unqueued_runs(db_session) == 1
+    entries = await redis.xrange(queue_mod.STREAM)
+    assert len(entries) == 1
+    assert json.loads(entries[0][1]["data"])["run_id"] == legacy.id
+
+
+async def test_recover_unqueued_runs_terminalizes_historical_dead_intent(
+        db_session, redis, monkeypatch):
+    session = Session(
+        id="dead-recovery-session", tenant_id="t1", workspace_id="w1",
+        user_id="u1", application_id="app1")
+    run = Run(
+        id="dead-recovery-run", tenant_id="t1", session_id=session.id,
+        user_id="u1", application_id="app1", status=RunStatus.queued,
+        dispatch_generation=0, invocation_id="dead-recovery-invocation")
+    intent = ExecutionDispatchOutbox(
+        id="dead-recovery-intent", tenant_id="t1",
+        invocation_id="dead-recovery-invocation", execution_kind="run",
+        execution_id=run.id, application_id="app1",
+        dispatch_generation=0, status="dead",
+        last_error="queue_unavailable:safe-diagnostic")
+    db_session.add_all([session, run, intent])
+    await db_session.commit()
+
+    monkeypatch.setattr(queue_mod, "redis_client", redis)
+    monkeypatch.setattr(scheduler, "redis_client", redis)
+
+    assert await scheduler.recover_unqueued_runs(db_session) == 0
+    await db_session.refresh(run)
+    assert run.status == RunStatus.failed
+    assert run.finished_at is not None
+    assert run.error == "dispatch unavailable:dead-recovery-intent"
     assert await redis.xlen(queue_mod.STREAM) == 0
 
 
@@ -486,6 +577,9 @@ async def test_requeue_paused_legacy_run_without_invocation_fails_closed(
 
 class _FakeLock:
     async def acquire(self):
+        return True
+
+    async def extend(self):
         return True
 
     async def release(self):
@@ -882,6 +976,158 @@ async def test_worker_lock_contention_keeps_stream_entries_pending(
     }, sem)
 
     assert completions == []
+
+
+@pytest.mark.parametrize("renewal_raises", [False, True])
+@pytest.mark.parametrize("suppresses_cancel", [False, True])
+async def test_worker_cancels_execution_and_keeps_entry_when_lock_is_lost(
+        monkeypatch, renewal_raises, suppresses_cancel):
+    asyncio = __import__("asyncio")
+    lost = asyncio.Event()
+    cancelled = asyncio.Event()
+    completions = []
+
+    class _LostLock(_FakeLock):
+        async def extend(self):
+            lost.set()
+            if renewal_raises:
+                raise ConnectionError("lease renewal unavailable")
+            return False
+
+    class _Runner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def execute(self, **kwargs):
+            try:
+                await lost.wait()
+                await asyncio.sleep(0)
+                return worker.RunOutcome.COMPLETED
+            except asyncio.CancelledError:
+                cancelled.set()
+                if suppresses_cancel:
+                    return worker.RunOutcome.COMPLETED
+                raise
+
+    real_sleep = asyncio.sleep
+
+    async def _immediate_sleep(_seconds):
+        await real_sleep(0)
+
+    async def _current_delivery(**kwargs):
+        return True
+
+    async def _complete(*args, **kwargs):
+        completions.append((args, kwargs))
+
+    from thor.execution import dispatch_outbox as outbox_mod
+
+    monkeypatch.setattr(worker, "Runner", _Runner)
+    monkeypatch.setattr(worker, "DistributedLock",
+                        lambda *args, **kwargs: _LostLock())
+    monkeypatch.setattr(worker.asyncio, "sleep", _immediate_sleep)
+    monkeypatch.setattr(worker.RunQueue, "complete", _complete)
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxService,
+        "is_current_run_delivery", _current_delivery)
+
+    handle = worker.handle("lost-lock-entry", {
+            "tenant_id": "t1", "run_id": "lost-lock-run",
+            "workspace_id": "w1", "application_id": "app1",
+            "kind": "run", "resume": False,
+            "manual_resume": False, "dispatch_generation": 0,
+        }, asyncio.Semaphore(1))
+    if suppresses_cancel:
+        await handle
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await handle
+
+    assert cancelled.is_set()
+    assert completions == []
+
+
+async def test_worker_completion_requires_final_token_ownership(monkeypatch):
+    completions = []
+
+    class _ExpiredLock(_FakeLock):
+        async def extend(self):
+            return False
+
+    async def _current_delivery(**kwargs):
+        return True
+
+    async def _complete(*args, **kwargs):
+        completions.append((args, kwargs))
+
+    from thor.execution import dispatch_outbox as outbox_mod
+
+    monkeypatch.setattr(worker, "Runner", _CompletedRunner)
+    monkeypatch.setattr(worker, "DistributedLock",
+                        lambda *args, **kwargs: _ExpiredLock())
+    monkeypatch.setattr(worker.RunQueue, "complete", _complete)
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxService,
+        "is_current_run_delivery", _current_delivery)
+
+    await worker.handle("expired-before-ack", {
+        "tenant_id": "t1", "run_id": "expired-run",
+        "workspace_id": "w1", "application_id": "app1",
+        "kind": "run", "resume": False,
+        "manual_resume": False, "dispatch_generation": 0,
+    }, __import__("asyncio").Semaphore(1))
+
+    assert completions == []
+
+
+async def test_worker_run_commit_guard_rolls_back_after_lease_loss(
+        monkeypatch):
+    asyncio = __import__("asyncio")
+    rolled_back = []
+    committed = []
+
+    class _ExpiredLock(_FakeLock):
+        async def extend(self):
+            return False
+
+    class _Db:
+        async def commit(self):
+            committed.append(True)
+
+        async def rollback(self):
+            rolled_back.append(True)
+
+    class _CommitRunner:
+        def __init__(self, *args, discipline=None, **kwargs):
+            assert discipline is not None
+            self.discipline = discipline
+
+        async def execute(self, **kwargs):
+            await self.discipline.commit(_Db())
+            return worker.RunOutcome.COMPLETED
+
+    async def _current_delivery(**kwargs):
+        return True
+
+    from thor.execution import dispatch_outbox as outbox_mod
+
+    monkeypatch.setattr(worker, "Runner", _CommitRunner)
+    monkeypatch.setattr(worker, "DistributedLock",
+                        lambda *args, **kwargs: _ExpiredLock())
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxService,
+        "is_current_run_delivery", _current_delivery)
+
+    with pytest.raises(asyncio.CancelledError):
+        await worker.handle("lost-before-commit", {
+            "tenant_id": "t1", "run_id": "commit-fenced-run",
+            "workspace_id": "w1", "application_id": "app1",
+            "kind": "run", "resume": False,
+            "manual_resume": False, "dispatch_generation": 0,
+        }, asyncio.Semaphore(1))
+
+    assert rolled_back == [True]
+    assert committed == []
 
 
 async def test_worker_periodically_reclaims_pending_stream_entries(

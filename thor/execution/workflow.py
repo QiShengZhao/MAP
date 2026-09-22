@@ -1891,7 +1891,8 @@ class WorkflowEngine:
         turn_runner = Runner(
             self.tenant_id, self.run_id,
             discipline=SessionDiscipline(
-                lock_factory=lambda: self._db_lock, commit_fn=_no_commit),
+                lock_factory=lambda: self._db_lock, commit_fn=_no_commit,
+                commits_transaction=False),
             context_strategy=context_strategy)
         try:
             content = await turn_runner.run_agent_turns(

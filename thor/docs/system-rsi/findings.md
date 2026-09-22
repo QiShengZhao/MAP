@@ -178,3 +178,12 @@
 - Workspace 成员资格不等于可以续写其他成员的 Session。`check_session_access` 后仍需比较 session.user_id；入口提前返回不透明 404/错误，避免底层一致性校验升级成 HTTP 500 或 WebSocket 断线。
 - 跨 AGENT_CONTROL 与 PLATFORM 的应用校验和运行创建无法组成单数据库事务；当前顺序是先只读验证控制面、立即关闭控制面会话，再进行平台原子写。应用状态在两步间改变的竞态仍需后续版本/策略快照或执行时复核治理，不在 Task 3 伪装为跨库原子性。
 - 规格列出的六文件范围因 fail-closed 行为使既有 Invocation 邻接测试前置条件过期而扩展；该测试只补注册 active application，保留原 Invocation 断言。后续质量修复又最小扩展 AgentRegistry 与 Runner，使身份哈希和实际执行一致；未接入 outbox、wait、child Run 或 Task 4 行为。
+
+## M2 A2A Run durable dispatch 实施审计（2026-09-22）
+
+- 仅让 outbox 可重试仍不够：root Run 若先提交、再直接 Redis enqueue，Redis 故障会向客户端返回失败并诱发重复创建。generation-0 intent 必须进入 root 创建事务，提交后的 relay 只能是 best effort。
+- legacy scanner 若先 `LIMIT 100` 再逐行排除 outbox，会被较老的 outbox-backed Run 永久占满窗口；anti-join 必须进入 SQL 并位于 limit 之前。
+- Redis marker 不是 Run 独占布尔值，而是具体 stream entry 的所有权。旧 entry 完成时只有 marker 仍指向自己才能删除，否则会抹掉新补投 entry 的去重事实。
+- 失去 Redis 锁后只“不 ACK”仍不足够：Runner 的 finally 可能继续提交。Run worker 现在把 token-safe extend 放进 SessionDiscipline commit，并在 ACK 前最终验证所有权；这是提交/消息确认栅栏，不承诺外部工具副作用 exactly-once。
+- 事件在 commit 前发布会形成不可撤回的幽灵终态。Runner 现先写 RunEvent 并缓冲，fenced commit 成功后才 relay；commit/取消失败清空缓冲。dead dispatch 同样以 Run 状态与 RunEvent 同事务写入，WS/SSE 通过数据库回放补偿 Pub/Sub 丢失。
+- dead intent 不能无条件失败 Run：条件更新同时重查 tenant、execution/invocation/application、当前 generation、resume 模式与状态，避免覆盖已运行、已终止或已推进代数的执行。

@@ -1,4 +1,4 @@
-import asyncio, json
+import asyncio, json, logging
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
@@ -7,18 +7,77 @@ from thor_platform.redis_client import redis_client
 from thor.api.deps import AuthContext, check_run_access, check_session_access
 from thor.security.access_denial import is_platform_admin_denied, is_user_denied
 from thor.security.jwt_keys import verify
-from thor.domain.models import TenantMember, Workspace, WorkspaceMember, Session, Message, Run, ApprovalRequest, ApprovalStatus
+from thor.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
+                                RunEvent, RunStatus, Session, TenantMember,
+                                Workspace, WorkspaceMember)
 from thor.execution.run_creation import (
     RunCreationError,
     create_root_run,
     resolve_active_application,
 )
+from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
 from thor.runtime.agents import AgentRegistry
-from thor.scheduling.queue import RunQueue
 from thor.llm_runtime.approval import ApprovalService
 from thor_platform.config import settings
 
 router = APIRouter()
+log = logging.getLogger(__name__)
+
+
+async def _terminal_run_event(db, *, tenant_id: str,
+                              run_id: str) -> dict | None:
+    run = await db.scalar(select(Run).where(
+        Run.id == run_id,
+        Run.tenant_id == tenant_id,
+    ))
+    if not run:
+        return None
+    status = getattr(run.status, "value", str(run.status))
+    if status not in {"completed", "failed", "cancelled"}:
+        return None
+    event_type = f"run.{status}"
+    event = await db.scalar(select(RunEvent).where(
+        RunEvent.tenant_id == tenant_id,
+        RunEvent.run_id == run_id,
+        RunEvent.type == event_type,
+    ).order_by(RunEvent.seq.desc()).limit(1))
+    if event is None:
+        return None
+    return {"seq": event.seq, "type": event.type, "payload": event.payload}
+
+
+async def forward_run_events(ws, *, tenant_id: str, run_id: str) -> None:
+    """Forward live events and recover terminal events missed by Pub/Sub."""
+    channel = f"tenant:{tenant_id}:run:{run_id}:events"
+    pubsub = redis_client.pubsub()
+    await pubsub.subscribe(channel)
+    try:
+        while True:
+            message = await pubsub.get_message(
+                ignore_subscribe_messages=True, timeout=30)
+            if message is None:
+                async with SessionLocal() as db:
+                    await set_tenant_context(db, tenant_id)
+                    event = await _terminal_run_event(
+                        db, tenant_id=tenant_id, run_id=run_id)
+                if event is None:
+                    continue
+            else:
+                event = json.loads(message["data"])
+            await ws.send_json({
+                "type": "run.event",
+                "run_id": run_id,
+                "seq": event["seq"],
+                "event": event["type"],
+                "data": event.get("payload", {}),
+            })
+            if event["type"] in {
+                "run.completed", "run.failed", "run.cancelled",
+            }:
+                return
+    finally:
+        await pubsub.unsubscribe(channel)
+        await pubsub.close()
 
 
 async def authenticate_websocket(token, requested_tenant_id, db):
@@ -133,10 +192,12 @@ async def handle_message_create(frame, *, auth, db, send_json):
         agent_config=agent_config,
         input_text=frame["content"],
     )
-    await RunQueue.enqueue(
-        result.tenant_id, result.run_id, result.workspace_id,
-        application_id=result.application_id,
-    )
+    try:
+        await ExecutionDispatchOutboxRelay.dispatch_due(
+            limit=1, execution_id=result.run_id)
+    except Exception:
+        log.warning(
+            "root run dispatch relay unavailable; run_id=%s", result.run_id)
     await send_json({"type": "run.created", "run_id": result.run_id,
                      "session_id": result.session_id})
     return result
@@ -157,23 +218,6 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.send_json({"type": "auth.ok"})
 
     subscriptions = {}
-
-    async def forward_events(run_id):
-        channel = f"tenant:{tenant_id}:run:{run_id}:events"
-        pubsub = redis_client.pubsub()
-        await pubsub.subscribe(channel)
-        try:
-            while True:
-                m = await pubsub.get_message(ignore_subscribe_messages=True,
-                                             timeout=30)
-                if m is None: continue
-                event = json.loads(m["data"])
-                await ws.send_json({"type": "run.event", "run_id": run_id, **event})
-                if event["type"] in ("run.completed", "run.failed", "run.cancelled"):
-                    return
-        finally:
-            await pubsub.unsubscribe(channel)
-            await pubsub.close()
 
     try:
         while True:
@@ -197,7 +241,8 @@ async def websocket_endpoint(ws: WebSocket):
                 if result is None:
                     continue
                 subscriptions[result.run_id] = asyncio.create_task(
-                    forward_events(result.run_id))
+                    forward_run_events(
+                        ws, tenant_id=tenant_id, run_id=result.run_id))
             elif t == "run.subscribe":
                 rid = frame["run_id"]
                 if rid not in subscriptions:
@@ -209,7 +254,9 @@ async def websocket_endpoint(ws: WebSocket):
                             await ws.send_json({"type": "error",
                                                 "error": "run not found"})
                             continue
-                    subscriptions[rid] = asyncio.create_task(forward_events(rid))
+                    subscriptions[rid] = asyncio.create_task(
+                        forward_run_events(
+                            ws, tenant_id=tenant_id, run_id=rid))
             elif t == "approval.decide" and auth.is_admin:
                 async with SessionLocal() as db:
                     await set_tenant_context(db, tenant_id)

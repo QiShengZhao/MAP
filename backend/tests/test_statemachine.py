@@ -34,6 +34,7 @@ async def test_legal_delegation_wait_transitions(db_session, frm, to):
 
 
 @pytest.mark.parametrize("frm,to", [
+    ("queued", "failed"),
     ("queued", "paused"),
     ("paused", "running"),
     ("completed", "queued"),
