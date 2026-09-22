@@ -1,5 +1,15 @@
 # 文档编写与校验记录
 
+## 2026-09-22：A2A 实施 Task 1
+
+- 在已存在的隔离 worktree `codex/thor-m2-a2a-design` 上按 subagent-driven-development 执行，未在 main 直接开发。
+- 基线测试首次因根目录未发现 `thor/pytest.ini` 而让 pytest-asyncio 使用 strict mode，出现 6 个 async fixture setup errors；加 `--asyncio-mode=auto` 后 `test_statemachine.py` 8/8 通过，确认是测试入口配置而非产品失败。后续红绿测试均显式使用该参数。
+- TDD RED 首轮为 27 failed/37 passed，失败来自缺失 0214、Run 字段/枚举、设置、状态转换和配额状态；后续审查发现的 adversarial shape、大小写、额外约束、类型、schema shadow、ownership、数据保留和默认值尾随 SQL 都先新增失败测试再修复。
+- 实现提交 `926abaa`：新增 0214、`waiting_children`、Run execution mode/generation/payload、正整数委派配置、活动配额、迁移/T17 gate 和 README 状态。运行时 delegation/checkpoint 尚未实现。
+- 规格审查经过四轮修复后通过；代码质量审查修复 PostgreSQL `runs.status` enum OID/schema 绑定、全限定 DDL、精确物理类型、全旧状态数据保留、upgrade re-entry ownership、状态顺序和 scalar default full-match，终审无 Critical/Important/Minor 问题。
+- 主会话最终复验：`python3 thor/scripts/check_alembic_revisions.py` 报单一 head 0214、206 个迁移；Task 1 五文件套件 101 passed、3 个依赖弃用告警；`git diff --check` 与 post-commit check 通过，工作树 clean。
+- 完整 PostgreSQL T17 已实际尝试，但 `127.0.0.1:55439` connection refused，Docker 已安装但 daemon 不可用；没有宣称 PostgreSQL 实库 rehearsal 通过，该证据留到 Task 12/可用基础设施后补齐。
+
 ## 2026-09-22：A2A 规格批准与实施规划
 
 - 用户明确回复“批准规格”，A2A durable delegation 的实现级设计已通过审阅门禁。

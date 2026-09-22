@@ -79,7 +79,7 @@
 - [x] 移除 Redis Stream 盲裁剪，以原子完成协议清理 handled delivery，并从数据库事实补偿丢失投递。
 - [x] 以显式 `manual_resume` 隔离管理员 generation-0 恢复与系统正代数恢复。
 
-## 2026-09-21：M2 Agent→Agent 独立委派（规划完成）
+## 2026-09-21：M2 Agent→Agent 独立委派（实施中）
 
 - [x] 核对 `ask_agent_*`、`transfer_to_*`、Run checkpoint、Invocation、wait 与 outbox 的当前边界。
 - [x] 确认本切片只持久化 delegation，handoff 保持同一 Run 的产品语义；用户于 2026-09-22 选择方案 A。
@@ -87,4 +87,7 @@
 - [x] 编写实现级设计并完成占位符、矛盾、范围和歧义自审。
 - [x] 用户于 2026-09-22 明确回复“批准规格”，完成书面规格审阅。
 - [x] 按已批准规格编写 12 个任务的 TDD 实施计划，并完成路径、类型、范围、占位符和规格覆盖自审。
-- [ ] 用户选择执行方式后再开始运行时代码；当前分支仍只有设计、计划与过程文档变更。
+- [x] 用户的持续目标为“按文档开发”，采用 subagent-driven-development 与 TDD 开始按 12 个任务连续实施。
+- [x] Task 1：完成 0214 Run schema/state/settings/quota、PostgreSQL enum fail-closed 迁移、T17 扩展和 README 同步；规格与质量双审通过。
+- [ ] Task 2：升级 checkpoint envelope 至 schema 4，并实现版本化 `pending_tool_batch` 的验证、往返与 schema 1–3 兼容。
+- [ ] Task 3–12：按批准实施计划继续完成 root creation、Run outbox/wait、A2A transaction、child isolation、batch resume、generation fence、cancel/recovery、E2E 和 release gates。

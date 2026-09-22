@@ -1,5 +1,13 @@
 # 文档依据与设计决策
 
+## 2026-09-22：A2A Task 1 实施发现
+
+- PostgreSQL enum 兼容不能只按 `current_schema()+type name` 判断；0214 现在从真实 `runs.status` attribute 追到 enum OID/schema，并对 table/type DDL 全限定，避免 search_path/同名 shadow 对象误改。
+- migration 的“兼容预存对象”必须验证完整物理契约：`INTEGER`、`VARCHAR(11)`、`JSON` 精确类型；JSONB、BIGINT/SMALLINT、CHAR、错误大小写/附加约束和尾随 SQL default 全部 fail closed。
+- ownership marker 需要支持同一 upgrade 的安全重入：已有 owned marker 保持 owned，只有无 owned 事实的对象才标 preexisting；owned/preexisting 冲突拒绝。
+- downgrade 测试不能只看列被删除；SQLite 与 T17 路径都要覆盖所有旧 RunStatus 和代表性字段的数据保留。PostgreSQL 实库 gate 代码已补，但本机服务不可用，尚缺实际 rehearsal 证据。
+- 批准计划的 enum 顺序是 `queued, running, awaiting_approval, paused, waiting_children, completed, failed, cancelled`；模型、迁移和 T17 已统一，避免 PostgreSQL enum 比较/排序发生隐式语义漂移。
+
 ## 2026-09-22：A2A 规划门禁
 
 - 用户已批准 `plans/2026-09-22-m2-a2a-durable-delegation-design.md`；可以编写 TDD 实施计划，但尚未授权跳过计划直接修改运行时代码。
