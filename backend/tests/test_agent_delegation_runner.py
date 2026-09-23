@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -20,10 +21,16 @@ from thor.domain.models import (
     Skill,
 )
 from thor.execution import runner as runner_mod
+from thor.execution.delegation import (
+    AgentDelegationResult,
+    AgentDelegationService,
+)
 from thor.execution.runner import Runner, RunOutcome
+from thor.execution.session_discipline import SessionDiscipline
 from thor.runtime.agents import ResolvedAgent
 from thor.runtime.agents import AgentRegistry
 from thor.llm_runtime.guardrails import GuardrailBlocked
+from thor.llm_runtime.model_provider import ModelResult, ToolCall
 
 
 def _child_payload(question: str = "Research safely.") -> dict:
@@ -303,6 +310,1017 @@ async def test_delegation_execute_settles_wait_when_runtime_resolution_fails(
     }
     assert persisted_wait.status == "ready"
     assert persisted_wait.result == persisted_child.output_payload
+
+
+@pytest.mark.asyncio
+async def test_parent_batch_starts_durable_delegation_and_stops_at_wait(
+        db_session, monkeypatch) -> None:
+    calls = [
+        ToolCall("call-before", "before", {"value": 1}),
+        ToolCall(
+            "call-handoff", "transfer_to_planner",
+            {"reason": "planning needed"}),
+        ToolCall(
+            "call-child", "ask_agent_researcher",
+            {"question": "Research safely."}),
+        ToolCall("call-after", "after", {"value": 2}),
+    ]
+    result = ModelResult(
+        content="",
+        tool_calls=calls,
+        usage={"prompt": 1, "completion": 1},
+        provider="test",
+        cost_usd=0.01,
+    )
+
+    class _Router:
+        @staticmethod
+        def estimate_tokens(_history):
+            return 1, 1
+
+        @staticmethod
+        def estimate_cost_usd(*_args):
+            return 0.01
+
+        async def chat(self, *_args, **_kwargs):
+            return result
+
+    class _Usage:
+        cost_usd = 0.0
+
+        def add_tokens(self, *_args, **_kwargs):
+            pass
+
+        async def check_token_quota(self, _policy):
+            pass
+
+        def snapshot(self):
+            return {"total_tokens": 2}
+
+    target = ResolvedAgent(
+        name="researcher",
+        instructions="Research.",
+        model="test-model",
+        definition_id="researcher-id",
+    )
+    current = ResolvedAgent(
+        name="caller",
+        instructions="Delegate.",
+        model="test-model",
+        definition_id="caller-id",
+    )
+    planner = ResolvedAgent(
+        name="planner",
+        instructions="Plan.",
+        model="test-model",
+        definition_id="planner-id",
+    )
+    agents = AgentRegistry(
+        {
+            "caller": current,
+            "planner": planner,
+            "researcher": target,
+        },
+        ["researcher"],
+    )
+    agents.default_name = "caller"
+    run = Run(
+        id="parent-batch-run",
+        tenant_id="tenant-1",
+        session_id="session-1",
+        user_id="user-1",
+        application_id="application-1",
+        invocation_id="parent-invocation",
+        status=RunStatus.running,
+        agent_config={"agent": "caller"},
+    )
+    history = [{"role": "user", "content": "do the work"}]
+    tools = SimpleNamespace(
+        schemas=lambda only=None: [],
+        requires_approval=lambda name, policy: False,
+    )
+    runner = Runner(
+        "tenant-1", run.id, "workspace-1",
+        application_id="application-1",
+        discipline=SessionDiscipline(
+            commit_fn=AsyncMock(return_value=None),
+            commits_transaction=True,
+        ))
+    runner.pause_ctl = SimpleNamespace(
+        pause_requested=AsyncMock(return_value=None))
+    emitted = []
+    runner.emit = AsyncMock(
+        side_effect=lambda _db, event_type, payload:
+        emitted.append((event_type, payload)))
+    runner._run_sub_agent = AsyncMock(
+        side_effect=AssertionError("inline sub-agent path is forbidden"))
+    executed = []
+
+    async def _execute(
+            _db, _run, _tools, _policy, _usage, call, *, evidence=None):
+        executed.append(call.id)
+        if evidence is not None:
+            evidence.tool_calls.append(runner_mod.ToolCallEvidence(
+                name=call.name,
+                version=1,
+                args=dict(call.args),
+                result={"raw": f"result-{call.id}"},
+                approval_required=False,
+                approval_obtained=False,
+            ))
+        return f"result-{call.id}"
+
+    runner._execute_tool = AsyncMock(side_effect=_execute)
+    versions = iter(range(1, 20))
+    monkeypatch.setattr(
+        runner_mod.StateService,
+        "checkpoint",
+        AsyncMock(side_effect=lambda *_args, **_kwargs:
+                  SimpleNamespace(version=next(versions))),
+    )
+    monkeypatch.setattr(
+        runner_mod.ModelRouter,
+        "get",
+        lambda: _Router(),
+    )
+    monkeypatch.setattr(
+        runner_mod.BillingService,
+        "get_tenant_newapi_token",
+        AsyncMock(return_value=""),
+    )
+    monkeypatch.setattr(
+        runner_mod.BillingService,
+        "check_monthly_quota",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        runner_mod.BudgetGuard,
+        "reserve",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        runner_mod.BudgetGuard,
+        "settle",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        runner_mod.CostTimeseries,
+        "record",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        runner_mod.redis_client,
+        "get",
+        AsyncMock(return_value=None),
+    )
+    start = AsyncMock(return_value=AgentDelegationResult(
+        parent_run_id=run.id,
+        child_run_id="child-run",
+        child_invocation_id="child-invocation",
+        wait_id="child-wait",
+        outbox_id="child-outbox",
+        resume_generation=1,
+        checkpoint_version=5,
+    ))
+    monkeypatch.setattr(AgentDelegationService, "start", start)
+
+    outcome = await runner._agent_loop(
+        db_session, run, agents, current, tools, {}, _Usage(), history, 0)
+
+    assert outcome == RunOutcome.WAITING
+    assert executed == ["call-before"]
+    runner._run_sub_agent.assert_not_awaited()
+    start.assert_awaited_once()
+    kwargs = start.await_args.kwargs
+    assert kwargs["assistant_message"] == result.as_message()
+    assert kwargs["ordered_calls"] == [
+        {"id": call.id, "name": call.name, "args": call.args}
+        for call in calls
+    ]
+    assert kwargs["caller_agent_name"] == "planner"
+    assert kwargs["commit_transaction"] is False
+    assert kwargs["cursor"] == 2
+    assert kwargs["prior_results"] == {
+        "call-before": {
+            "role": "tool",
+            "tool_call_id": "call-before",
+            "content": "result-call-before",
+        },
+        "call-handoff": {
+            "role": "tool",
+            "tool_call_id": "call-handoff",
+            "content": json.dumps({"handoff": "planner", "ok": True}),
+        },
+    }
+    assert runner._pending_tool_batch["cursor"] == 2
+    assert runner._pending_tool_batch["calls"][2]["state"] == "waiting"
+    assert [event for event, _payload in emitted
+            if event.startswith("agent.delegation.")] == [
+                "agent.delegation.created",
+                "agent.delegation.waiting",
+            ]
+    compat_start = [payload for event, payload in emitted
+                    if event == "agent.tool.start"]
+    assert compat_start == [{
+        "agent": "researcher",
+        "question": "[delegated]",
+        "call_id": "call-child",
+        "child_run_id": "child-run",
+    }]
+    assert "Research safely." not in str(emitted)
+
+
+@pytest.mark.asyncio
+async def test_parent_resume_with_pending_wait_does_not_requery_model_or_advance(
+        db_session, monkeypatch) -> None:
+    parent, _child, wait = await _seed_child_graph(db_session)
+    assistant_message = ModelResult(
+        content="",
+        tool_calls=[
+            ToolCall("call-before", "before", {"value": 1}),
+            ToolCall(
+                "call-child", "ask_agent_researcher",
+                {"question": "Research safely."}),
+        ],
+    ).as_message()
+    completed_message = {
+        "role": "tool",
+        "tool_call_id": "call-before",
+        "content": "before-result",
+    }
+    batch = {
+        "schema_version": 1,
+        "turn": 2,
+        "assistant_message": assistant_message,
+        "calls": [
+            {
+                "id": "call-before",
+                "name": "before",
+                "args": {"value": 1},
+                "state": "completed",
+                "result": completed_message,
+            },
+            {
+                "id": "call-child",
+                "name": "ask_agent_researcher",
+                "args": {"question": "Research safely."},
+                "state": "waiting",
+                "result": None,
+            },
+        ],
+        "cursor": 1,
+        "evidence": [],
+    }
+    caller = ResolvedAgent(
+        name="caller",
+        instructions="Delegate.",
+        model="test-model",
+        definition_id="caller-id",
+    )
+    researcher = ResolvedAgent(
+        name="researcher",
+        instructions="Research.",
+        model="test-model",
+        definition_id="researcher-id",
+    )
+    agents = AgentRegistry(
+        {"caller": caller, "researcher": researcher}, ["researcher"])
+    agents.default_name = "caller"
+    runner = Runner(
+        "tenant-1", parent.id, "workspace-1",
+        application_id="application-1")
+    runner._pending_tool_batch = batch
+    runner._execute_tool = AsyncMock(
+        side_effect=AssertionError(
+            "completed calls must not repeat after restart"))
+    runner.pause_ctl = SimpleNamespace(
+        pause_requested=AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        runner_mod.ModelRouter,
+        "get",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("pending wait must not requery the model")),
+    )
+    monkeypatch.setattr(
+        runner_mod.redis_client,
+        "get",
+        AsyncMock(return_value=None),
+    )
+    tools = SimpleNamespace(
+        schemas=lambda only=None: [],
+        requires_approval=lambda name, policy: False,
+    )
+    usage = SimpleNamespace(
+        snapshot=lambda: {},
+        cost_usd=0.0,
+    )
+    history = [
+        {"role": "user", "content": "do the work"},
+        assistant_message,
+        completed_message,
+    ]
+
+    outcome = await runner._agent_loop(
+        db_session, parent, agents, caller, tools, {}, usage, history, 2)
+
+    assert outcome == RunOutcome.WAITING
+    assert wait.status == "pending"
+    assert runner._pending_tool_batch == batch
+    runner._execute_tool.assert_not_awaited()
+    assert await db_session.scalar(select(func.count(Run.id)).where(
+        Run.execution_mode == RunExecutionMode.delegation,
+    )) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result_status,content,error",
+    [
+        ("completed", "delegated answer", {}),
+        (
+            "failed",
+            "",
+            {"code": "delegation_failed", "message": "child failed"},
+        ),
+        (
+            "cancelled",
+            "",
+            {"code": "delegation_cancelled", "message": "child cancelled"},
+        ),
+        (
+            "timed_out",
+            "",
+            {"code": "delegation_timed_out", "message": "child timed out"},
+        ),
+    ],
+)
+async def test_parent_resume_consumes_ready_result_then_finishes_saved_batch(
+        db_session, monkeypatch, result_status, content, error) -> None:
+    parent, _child, wait = await _seed_child_graph(db_session)
+    calls = [
+        ToolCall(
+            "call-child", "ask_agent_researcher",
+            {"question": "Research safely."}),
+        ToolCall(
+            "call-handoff", "transfer_to_planner",
+            {"reason": "plan the result"}),
+        ToolCall("call-after", "after", {"value": 2}),
+    ]
+    assistant_message = ModelResult(
+        content="", tool_calls=calls).as_message()
+    batch = {
+        "schema_version": 1,
+        "turn": 2,
+        "assistant_message": assistant_message,
+        "calls": [
+            {
+                "id": "call-child",
+                "name": "ask_agent_researcher",
+                "args": {"question": "Research safely."},
+                "state": "waiting",
+                "result": None,
+            },
+            {
+                "id": "call-handoff",
+                "name": "transfer_to_planner",
+                "args": {"reason": "plan the result"},
+                "state": "pending",
+                "result": None,
+            },
+            {
+                "id": "call-after",
+                "name": "after",
+                "args": {"value": 2},
+                "state": "pending",
+                "result": None,
+            },
+        ],
+        "cursor": 0,
+        "evidence": [],
+    }
+    history = [
+        {"role": "user", "content": "do the work"},
+        assistant_message,
+    ]
+    checkpoint = await runner_mod.StateService.checkpoint(
+        db_session,
+        "tenant-1",
+        parent.id,
+        current_agent="caller",
+        turn=2,
+        history=history,
+        pending_tool_batch=batch,
+    )
+    wait.status = "ready"
+    wait.result_status = result_status
+    wait.result = {
+        "schema_version": 1,
+        "status": result_status,
+        "content": content,
+        "error": error,
+    }
+    await db_session.commit()
+
+    caller = ResolvedAgent(
+        name="caller",
+        instructions="Delegate.",
+        model="test-model",
+        definition_id="caller-id",
+    )
+    researcher = ResolvedAgent(
+        name="researcher",
+        instructions="Research.",
+        model="test-model",
+        definition_id="researcher-id",
+    )
+    planner = ResolvedAgent(
+        name="planner",
+        instructions="Plan.",
+        model="test-model",
+        definition_id="planner-id",
+    )
+    agents = AgentRegistry(
+        {
+            "caller": caller,
+            "planner": planner,
+            "researcher": researcher,
+        },
+        ["researcher"],
+    )
+    agents.default_name = "caller"
+    model_calls = []
+
+    class _Router:
+        @staticmethod
+        def estimate_tokens(_history):
+            return 1, 1
+
+        @staticmethod
+        def estimate_cost_usd(*_args):
+            return 0.01
+
+        async def chat(self, _model, messages, *_args, **_kwargs):
+            model_calls.append(list(messages))
+            return ModelResult(
+                content="parent done",
+                tool_calls=[],
+                usage={"prompt": 1, "completion": 1},
+                provider="test",
+                cost_usd=0.01,
+            )
+
+    class _Usage:
+        cost_usd = 0.0
+
+        def add_tokens(self, *_args, **_kwargs):
+            pass
+
+        async def check_token_quota(self, _policy):
+            pass
+
+        def snapshot(self):
+            return {"total_tokens": 3}
+
+    runner = Runner(
+        "tenant-1", parent.id, "workspace-1",
+        application_id="application-1")
+    runner._pending_tool_batch = batch
+    runner._checkpoint_version = checkpoint.version
+    runner.pause_ctl = SimpleNamespace(
+        pause_requested=AsyncMock(return_value=None))
+    runner._finish = AsyncMock(return_value=None)
+    emitted = []
+    runner.emit = AsyncMock(
+        side_effect=lambda _db, event_type, payload:
+        emitted.append((event_type, payload)))
+    executed = []
+
+    async def _execute(
+            _db, _run, _tools, _policy, _usage, call, *, evidence=None):
+        assert runner._loop_ctx["current"].name == "planner"
+        assert runner._loop_ctx["turn"] == 2
+        executed.append(call.id)
+        if evidence is not None:
+            evidence.tool_calls.append(runner_mod.ToolCallEvidence(
+                name=call.name,
+                version=1,
+                args=dict(call.args),
+                result={"raw": "after-result"},
+                approval_required=False,
+                approval_obtained=False,
+            ))
+        return "after-result"
+
+    runner._execute_tool = AsyncMock(side_effect=_execute)
+    runner._record_evidence = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        runner_mod.settings, "LOOP_ENGINE_EVIDENCE_ENABLED", True)
+    monkeypatch.setattr(runner_mod.ModelRouter, "get", lambda: _Router())
+    monkeypatch.setattr(
+        runner_mod.BillingService,
+        "get_tenant_newapi_token",
+        AsyncMock(return_value=""),
+    )
+    monkeypatch.setattr(
+        runner_mod.BillingService,
+        "check_monthly_quota",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        runner_mod.BudgetGuard,
+        "reserve",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        runner_mod.BudgetGuard,
+        "settle",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        runner_mod.CostTimeseries,
+        "record",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        runner_mod.redis_client,
+        "get",
+        AsyncMock(return_value=None),
+    )
+    tools = SimpleNamespace(
+        schemas=lambda only=None: [],
+        requires_approval=lambda name, policy: False,
+    )
+
+    outcome = await runner._agent_loop(
+        db_session, parent, agents, caller, tools, {}, _Usage(), history, 2)
+
+    assert outcome == RunOutcome.COMPLETED
+    assert executed == ["call-after"]
+    assert len(model_calls) == 1
+    assert runner._loop_ctx["turn"] == 3
+    tool_messages = [
+        message for message in model_calls[0]
+        if message.get("role") == "tool"
+    ]
+    assert [message["tool_call_id"] for message in tool_messages] == [
+        "call-child", "call-handoff", "call-after"]
+    assert json.loads(tool_messages[0]["content"]) == wait.result
+    assert json.loads(tool_messages[1]["content"]) == {
+        "handoff": "planner", "ok": True}
+    assert tool_messages[2]["content"] == "after-result"
+    refreshed_wait = await db_session.get(ExecutionWait, wait.id)
+    assert refreshed_wait.status == "consumed"
+    assert refreshed_wait.consumed_at is not None
+    assert runner._pending_tool_batch is None
+    assert runner._completed_tool_batch_receipt is None
+    persisted_state = await runner_mod.StateService.load(
+        db_session, "tenant-1", parent.id)
+    assert persisted_state.state.get("pending_tool_batch") is None
+    assert persisted_state.state.get("completed_tool_batch_receipt") is None
+    assert [event for event, _payload in emitted
+            if event.startswith("agent.delegation.")] == [
+                "agent.delegation.resumed",
+                "agent.delegation.result",
+            ]
+    compat_end = [payload for event, payload in emitted
+                  if event == "agent.tool.end"]
+    assert compat_end == [{
+        "agent": "researcher",
+        "answer": result_status,
+        "call_id": "call-child",
+        "child_run_id": "child-run",
+    }]
+    if content:
+        assert content not in str(emitted)
+    assert runner._record_evidence.await_count == 2
+    resumed_record = runner._record_evidence.await_args_list[0]
+    resumed_collector = resumed_record.args[4]
+    assert [item.name for item in resumed_collector.tool_calls] == [
+        "ask_agent_researcher", "transfer_to_planner", "after"]
+
+
+async def _seed_completed_batch_receipt(db_session):
+    parent, _child, _wait = await _seed_child_graph(db_session)
+    parent.status = RunStatus.running
+    assistant_message = ModelResult(
+        content="batch reasoning",
+        tool_calls=[ToolCall("call-done", "done", {"value": 1})],
+    ).as_message()
+    tool_message = {
+        "role": "tool",
+        "tool_call_id": "call-done",
+        "content": "done-result",
+    }
+    completed_batch = {
+        "schema_version": 1,
+        "turn": 2,
+        "assistant_message": assistant_message,
+        "calls": [{
+            "id": "call-done",
+            "name": "done",
+            "args": {"value": 1},
+            "state": "completed",
+            "result": tool_message,
+        }],
+        "cursor": 1,
+        "evidence": [],
+    }
+    receipt = {"schema_version": 1, "batch": completed_batch}
+    history = [
+        {"role": "user", "content": "do the work"},
+        assistant_message,
+        tool_message,
+    ]
+    checkpoint = await runner_mod.StateService.checkpoint(
+        db_session,
+        "tenant-1",
+        parent.id,
+        current_agent="caller",
+        turn=2,
+        history=history,
+        completed_tool_batch_receipt=receipt,
+    )
+    return parent, receipt, history, checkpoint
+
+
+@pytest.mark.asyncio
+async def test_completed_receipt_clear_persists_next_turn_before_model_setup(
+        db_session, monkeypatch) -> None:
+    parent, receipt, history, checkpoint = await _seed_completed_batch_receipt(
+        db_session)
+    caller = ResolvedAgent(
+        name="caller",
+        instructions="Continue.",
+        model="test-model",
+        definition_id="caller-id",
+    )
+    agents = AgentRegistry({"caller": caller}, [])
+    agents.default_name = "caller"
+    runner = Runner("tenant-1", parent.id, "workspace-1")
+    runner._completed_tool_batch_receipt = receipt
+    runner._checkpoint_version = checkpoint.version
+    monkeypatch.setattr(
+        runner_mod.settings, "LOOP_ENGINE_EVIDENCE_ENABLED", False)
+    monkeypatch.setattr(
+        runner_mod.settings, "LOOP_ENGINE_TERMINATION_ENABLED", False)
+    monkeypatch.setattr(
+        runner_mod.ModelRouter,
+        "get",
+        lambda: (_ for _ in ()).throw(RuntimeError("model setup crash")),
+    )
+    tools = SimpleNamespace(schemas=lambda only=None: [])
+    usage = SimpleNamespace(snapshot=lambda: {}, cost_usd=0.0)
+
+    with pytest.raises(RuntimeError, match="model setup crash"):
+        await runner._agent_loop(
+            db_session, parent, agents, caller, tools, {}, usage, history, 2)
+
+    persisted = await runner_mod.StateService.load(
+        db_session, "tenant-1", parent.id)
+    assert persisted.turn == 3
+    assert persisted.state.get("completed_tool_batch_receipt") is None
+
+
+@pytest.mark.asyncio
+async def test_completed_resumed_batch_applies_termination_before_next_model(
+        db_session, monkeypatch) -> None:
+    parent, receipt, history, checkpoint = await _seed_completed_batch_receipt(
+        db_session)
+    caller = ResolvedAgent(
+        name="caller",
+        instructions="Continue.",
+        model="test-model",
+        definition_id="caller-id",
+    )
+    agents = AgentRegistry({"caller": caller}, [])
+    agents.default_name = "caller"
+    runner = Runner("tenant-1", parent.id, "workspace-1")
+    runner._completed_tool_batch_receipt = receipt
+    runner._checkpoint_version = checkpoint.version
+    runner._finish = AsyncMock(return_value=None)
+    runner.emit = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        runner_mod.settings, "LOOP_ENGINE_EVIDENCE_ENABLED", False)
+    monkeypatch.setattr(
+        runner_mod.settings, "LOOP_ENGINE_TERMINATION_ENABLED", True)
+    monkeypatch.setattr(
+        runner_mod.settings, "LOOP_ENGINE_MAX_COST_USD", 0.5)
+    monkeypatch.setattr(
+        runner_mod.ModelRouter,
+        "get",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("termination must precede the next model call")),
+    )
+    tools = SimpleNamespace(schemas=lambda only=None: [])
+    usage = SimpleNamespace(snapshot=lambda: {}, cost_usd=1.0)
+
+    outcome = await runner._agent_loop(
+        db_session, parent, agents, caller, tools, {}, usage, history, 2)
+
+    assert outcome == RunOutcome.COMPLETED
+    runner._finish.assert_awaited_once_with(
+        db_session, parent, "batch reasoning", usage)
+    assert any(
+        call.args[1] == "loop.terminated"
+        for call in runner.emit.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_execute_accepts_only_exact_system_resume_generation_and_batch(
+        db_session, monkeypatch) -> None:
+    parent, _child, wait = await _seed_child_graph(db_session)
+    assistant_message = ModelResult(
+        content="",
+        tool_calls=[
+            ToolCall(
+                "call-child", "ask_agent_researcher",
+                {"question": "Research safely."}),
+            ToolCall("call-after", "after", {"value": 2}),
+        ],
+    ).as_message()
+    batch = {
+        "schema_version": 1,
+        "turn": 2,
+        "assistant_message": assistant_message,
+        "calls": [
+            {
+                "id": "call-child",
+                "name": "ask_agent_researcher",
+                "args": {"question": "Research safely."},
+                "state": "waiting",
+                "result": None,
+            },
+            {
+                "id": "call-after",
+                "name": "after",
+                "args": {"value": 2},
+                "state": "pending",
+                "result": None,
+            },
+        ],
+        "cursor": 0,
+        "evidence": [],
+    }
+    await runner_mod.StateService.checkpoint(
+        db_session,
+        "tenant-1",
+        parent.id,
+        current_agent="caller",
+        turn=2,
+        history=[
+            {"role": "user", "content": "do the work"},
+            assistant_message,
+        ],
+        pending_tool_batch=batch,
+    )
+    wait.status = "ready"
+    wait.result_status = "completed"
+    wait.result = {
+        "schema_version": 1,
+        "status": "completed",
+        "content": "delegated answer",
+        "error": {},
+    }
+    db_session.add(RunEvent(
+        tenant_id="tenant-1",
+        run_id=parent.id,
+        seq=1,
+        type="agent.delegation.waiting",
+        payload={
+            "child_run_id": "child-run",
+            "wait_id": "child-wait",
+            "generation": 1,
+        },
+    ))
+    await db_session.commit()
+
+    @asynccontextmanager
+    async def _tenant_session(_tenant_id):
+        yield db_session
+
+    class _PauseController:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    class _Usage:
+        def __init__(self, *_args, **_kwargs):
+            self.restored = None
+
+        def restore(self, value):
+            self.restored = dict(value)
+
+        def snapshot(self):
+            return {}
+
+        async def flush(self, _db):
+            pass
+
+    caller = ResolvedAgent(
+        name="caller",
+        instructions="Delegate.",
+        model="test-model",
+        definition_id="caller-id",
+    )
+    researcher = ResolvedAgent(
+        name="researcher",
+        instructions="Research.",
+        model="test-model",
+        definition_id="researcher-id",
+    )
+    agents = AgentRegistry(
+        {"caller": caller, "researcher": researcher}, ["researcher"])
+    agents.default_name = "caller"
+    observed = []
+
+    async def _loop(_db, run, _agents, _current, _tools, _policy,
+                    _usage, _history, _turn):
+        observed.append((run.status, runner._pending_tool_batch))
+        run.status = RunStatus.completed
+        return RunOutcome.COMPLETED
+
+    monkeypatch.setattr(runner_mod, "tenant_session", _tenant_session)
+    monkeypatch.setattr(runner_mod, "PauseController", _PauseController)
+    monkeypatch.setattr(runner_mod, "UsageMeter", _Usage)
+    monkeypatch.setattr(
+        runner_mod.PolicyService, "get", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        runner_mod, "resolve_tool_registry",
+        AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(
+        runner_mod.SandboxManager,
+        "release_for_run",
+        AsyncMock(return_value=None),
+    )
+    runner = Runner(
+        "tenant-1", parent.id, "workspace-1",
+        application_id="application-1")
+    runner._load_agent_registry = AsyncMock(return_value=agents)
+    runner._agent_loop = AsyncMock(side_effect=_loop)
+
+    stale = await runner.execute(
+        resume=True,
+        manual_resume=False,
+        dispatch_generation=2,
+    )
+    assert stale == RunOutcome.STALE
+    runner._agent_loop.assert_not_awaited()
+
+    outcome = await runner.execute(
+        resume=True,
+        manual_resume=False,
+        dispatch_generation=1,
+    )
+
+    assert outcome == RunOutcome.COMPLETED
+    assert observed == [(RunStatus.running, batch)]
+
+    child_tool_message = {
+        "role": "tool",
+        "tool_call_id": "call-child",
+        "content": json.dumps(wait.result, ensure_ascii=False, sort_keys=True),
+    }
+    advanced_batch = {
+        **batch,
+        "calls": [
+            {
+                **batch["calls"][0],
+                "state": "completed",
+                "result": child_tool_message,
+            },
+            batch["calls"][1],
+        ],
+        "cursor": 1,
+        "evidence": [{
+            "tool_call_id": "call-child",
+            "kind": "agent_delegation_result",
+        }],
+    }
+    parent.status = RunStatus.running
+    parent.finished_at = None
+    wait.status = "consumed"
+    wait.consumed_at = runner_mod.datetime.utcnow()
+    await db_session.commit()
+    await runner_mod.StateService.checkpoint(
+        db_session,
+        "tenant-1",
+        parent.id,
+        current_agent="caller",
+        turn=2,
+        history=[
+            {"role": "user", "content": "do the work"},
+            assistant_message,
+            child_tool_message,
+        ],
+        pending_tool_batch=advanced_batch,
+    )
+
+    crash_retry = await runner.execute(
+        resume=True,
+        manual_resume=False,
+        dispatch_generation=1,
+    )
+
+    assert crash_retry == RunOutcome.COMPLETED
+    assert observed[-1] == (RunStatus.running, advanced_batch)
+
+
+@pytest.mark.asyncio
+async def test_execute_waiting_preserves_checkpoint_and_has_no_finished_at(
+        db_session, monkeypatch) -> None:
+    parent, _child, _wait = await _seed_child_graph(db_session)
+    parent.status = RunStatus.running
+    parent.dispatch_generation = 0
+    parent.finished_at = None
+    await db_session.commit()
+    await runner_mod.StateService.checkpoint(
+        db_session,
+        "tenant-1",
+        parent.id,
+        current_agent="caller",
+        turn=1,
+        history=[{"role": "user", "content": "delegate"}],
+    )
+
+    @asynccontextmanager
+    async def _tenant_session(_tenant_id):
+        yield db_session
+
+    class _PauseController:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    class _Usage:
+        flushed = 0
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def restore(self, _value):
+            pass
+
+        def snapshot(self):
+            return {}
+
+        async def flush(self, _db):
+            type(self).flushed += 1
+
+    caller = ResolvedAgent(
+        name="caller",
+        instructions="Delegate.",
+        model="test-model",
+        definition_id="caller-id",
+    )
+    agents = AgentRegistry({"caller": caller}, [])
+    agents.default_name = "caller"
+
+    async def _wait(_db, run, *_args, **_kwargs):
+        run.status = RunStatus.waiting_children
+        await _db.flush()
+        return RunOutcome.WAITING
+
+    release = AsyncMock(return_value=None)
+    monkeypatch.setattr(runner_mod, "tenant_session", _tenant_session)
+    monkeypatch.setattr(runner_mod, "PauseController", _PauseController)
+    monkeypatch.setattr(runner_mod, "UsageMeter", _Usage)
+    monkeypatch.setattr(
+        runner_mod.PolicyService, "get", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        runner_mod, "resolve_tool_registry",
+        AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(
+        runner_mod.SandboxManager, "release_for_run", release)
+    runner = Runner(
+        "tenant-1", parent.id, "workspace-1",
+        application_id="application-1")
+    runner._load_agent_registry = AsyncMock(return_value=agents)
+    runner._agent_loop = AsyncMock(side_effect=_wait)
+
+    outcome = await runner.execute()
+
+    assert outcome == RunOutcome.WAITING
+    persisted_parent = await db_session.get(Run, parent.id)
+    persisted_state = await runner_mod.StateService.load(
+        db_session, "tenant-1", parent.id)
+    assert persisted_parent.status == RunStatus.waiting_children
+    assert persisted_parent.finished_at is None
+    assert persisted_state is not None
+    assert persisted_state.history == [
+        {"role": "user", "content": "delegate"}]
+    release.assert_awaited_once()
+    assert _Usage.flushed == 1
 
 
 @pytest.mark.asyncio

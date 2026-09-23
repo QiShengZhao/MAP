@@ -198,3 +198,14 @@
 - child completion 不创建 Message，不更新 Session summary，不捕获 memory candidate；timed-out/cancelled wait 和非精确父状态不会被迟到 child 复活。
 - 新增专项 13 passed、2 warnings；与 Runner memory/session discipline/signal events/evidence 合并回归 43 passed、4 warnings；修改模块 `py_compile` 与 `git diff --check` 通过。最终独立复审 Critical 0、Important 0，Ready: Yes。
 - 本任务尚未替换父 Runner 的 `_run_sub_agent`；Task 8 负责 durable start、WAITING 返回和 exact batch resume，当前仍不能声明完整 A2A 已可用。
+
+## 2026-09-23：M2 A2A Task 8 父 tool batch 精确挂起/恢复（定向切片完成）
+
+- 父 Runner 对含 `ask_agent_*` 的模型响应先保存完整有序批次；普通工具和 `transfer_to_*` 保持原路径并逐项持久推进，delegation 调用 `AgentDelegationService.start` 后立即返回非终态 `WAITING`，不会执行后续调用或再次请求模型。
+- 恢复路径只消费与父 Run、原 `tool_call_id`、当前正 generation 精确匹配的 ready wait。child completed/failed/cancelled/timed_out 公共结果均写回原 tool result；wait 消费、cursor/checkpoint 推进与安全 resumed/result 事件在同一事务提交。
+- pending wait 重放保持 WAITING，不创建重复 child；已完成普通工具和 handoff 不重复。整个保存批次结束并消费 `completed_tool_batch_receipt` 后，Runner 才允许下一次模型调用。
+- 系统恢复拒绝错误代数和不匹配 batch；checkpoint 恢复不再把 `RunEvent.seq` 回退到早于数据库已提交事件的位置。wait 消费和 cursor 推进提交后若 Worker 崩溃，同 generation 重投可凭 consumed wait 与 checkpoint 中已完成原调用的证明从 `running` 继续。`WAITING` 保留 RunState、pending batch 和空 `finished_at`，并释放沙箱、刷新 UsageMeter。
+- delegation 创建支持外部事务 owner：Runner 在 lease-guarded discipline 的锁内统一提交 child/wait/checkpoint、created/waiting 和兼容 start 事件，避免服务裸 commit 绕过 Worker fencing。恢复结果同时写安全 resumed/result 与脱敏兼容 end 事件。
+- tool/handoff/delegation 的规范化 evidence 随 cursor 持久化；完成回执恢复为一次完整 turn evidence 后清除，并把下一次模型调用推进到原 turn + 1。
+- TDD 覆盖普通工具→handoff→delegation→普通工具顺序、pending/ready 重启、四种 child 结果、exact generation、消费后崩溃重投、外部提交、下一 turn 耐久化和恢复 termination。最终专项与相邻组合回归为 169 passed、4 warnings；修改模块 py_compile 和 `git diff --check` 通过。
+- Task 9 尚需把 generation、resume 与 manual-resume 事实完整贯通 Queue、Worker、scheduler 和管理员恢复入口；本地 Task 8 证据不代表端到端生产 A2A 已完成或部署。

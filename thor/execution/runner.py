@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -27,6 +28,7 @@ from thor.domain.models import (ApprovalRequest, ApprovalStatus,
                                ExecutionInvocation, Message, Run, RunEvent,
                                RunExecutionMode, RunStatus, Session, Skill)
 from thor.execution.pause import PauseController
+from thor.execution.delegation import AgentDelegationService
 from thor.execution.invocations import (
     InvocationIdentityError,
     invocation_depth,
@@ -539,7 +541,9 @@ class Runner:
             raise GuardrailBlocked(
                 "delegation invocation depth is invalid")
 
-    async def execute(self, *, resume: bool = False) -> str:
+    async def execute(self, *, resume: bool = False,
+                      dispatch_generation: int = 0,
+                      manual_resume: bool = False) -> str:
         outcome = RunOutcome.FAILED
         self.pause_ctl = PauseController(self.tenant_id, self.run_id)
         await self.pause_ctl.start()
@@ -560,11 +564,109 @@ class Runner:
                         versions=self.run_context.versions,
                         effect_signals=self.run_context.effect_signals)
                     self.seq = await self._load_event_seq(db)
-                    if run.status not in (RunStatus.queued, RunStatus.running,
-                                          RunStatus.paused):
+                    if (isinstance(dispatch_generation, bool)
+                            or not isinstance(dispatch_generation, int)
+                            or dispatch_generation < 0):
+                        return RunOutcome.STALE
+                    system_resume = bool(
+                        resume and not manual_resume
+                        and dispatch_generation > 0)
+                    if system_resume:
+                        checkpoint = await load_checkpoint(db, self.run_id)
+                        if (dispatch_generation != int(
+                                    run.dispatch_generation or 0)
+                                or checkpoint is None
+                                or checkpoint.data.get("_schema") != 4):
+                            return RunOutcome.STALE
+                        try:
+                            pending_batch = normalize_pending_tool_batch(
+                                checkpoint.data.get("pending_tool_batch"))
+                            completed_receipt = (
+                                normalize_completed_tool_batch_receipt(
+                                    checkpoint.data.get(
+                                        "completed_tool_batch_receipt")))
+                        except (TypeError, ValueError):
+                            return RunOutcome.STALE
+                        if run.status == RunStatus.waiting_children:
+                            if pending_batch is None:
+                                return RunOutcome.STALE
+                            pending_call = pending_batch["calls"][
+                                pending_batch["cursor"]]
+                            resume_wait = await db.scalar(select(
+                                ExecutionWait).where(
+                                    ExecutionWait.tenant_id == self.tenant_id,
+                                    ExecutionWait.parent_execution_kind == "run",
+                                    ExecutionWait.parent_execution_id == run.id,
+                                    ExecutionWait.parent_node_id
+                                    == pending_call["id"],
+                                    ExecutionWait.child_execution_kind == "run",
+                                    ExecutionWait.resume_generation
+                                    == dispatch_generation,
+                                    ExecutionWait.status == "ready",
+                                ))
+                            if (pending_call["state"] != "waiting"
+                                    or resume_wait is None):
+                                return RunOutcome.STALE
+                            async with self._discipline.lock():
+                                try:
+                                    await transition(
+                                        db, self.run_id,
+                                        "waiting_children", "queued",
+                                        reason="delegation result ready",
+                                        commit=False)
+                                    await transition(
+                                        db, self.run_id, "queued", "running",
+                                        reason="system resume", commit=False)
+                                except StaleTransition:
+                                    await db.rollback()
+                                    return RunOutcome.STALE
+                                run.trace_id = format(
+                                    span.get_span_context().trace_id, "032x")
+                        elif run.status == RunStatus.running:
+                            consumed_wait = await db.scalar(select(
+                                ExecutionWait).where(
+                                    ExecutionWait.tenant_id == self.tenant_id,
+                                    ExecutionWait.parent_execution_kind == "run",
+                                    ExecutionWait.parent_execution_id == run.id,
+                                    ExecutionWait.child_execution_kind == "run",
+                                    ExecutionWait.resume_generation
+                                    == dispatch_generation,
+                                    ExecutionWait.status == "consumed",
+                                ))
+                            if consumed_wait is None:
+                                return RunOutcome.STALE
+                            batch_for_proof = pending_batch
+                            if (batch_for_proof is None
+                                    and completed_receipt is not None):
+                                batch_for_proof = completed_receipt["batch"]
+                            consumed_call_completed = False
+                            if batch_for_proof is not None:
+                                consumed_call_completed = any(
+                                    item["id"]
+                                    == consumed_wait.parent_node_id
+                                    and item["state"] == "completed"
+                                    for item in batch_for_proof["calls"]
+                                )
+                            if not consumed_call_completed:
+                                history_for_proof = (
+                                    checkpoint.data.get("messages")
+                                    or checkpoint.data.get("history") or [])
+                                consumed_call_completed = (
+                                    self._history_has_tool_result(
+                                        history_for_proof,
+                                        consumed_wait.parent_node_id))
+                            if not consumed_call_completed:
+                                return RunOutcome.STALE
+                            run.trace_id = format(
+                                span.get_span_context().trace_id, "032x")
+                        else:
+                            return RunOutcome.STALE
+                    elif run.status not in (
+                            RunStatus.queued, RunStatus.running,
+                            RunStatus.paused):
                         return run.status.value
 
-                    if run.status == RunStatus.queued:
+                    if not system_resume and run.status == RunStatus.queued:
                         async with self._discipline.lock():
                             try:
                                 await transition(db, self.run_id, "queued", "running",
@@ -629,8 +731,9 @@ class Runner:
 
                         loop_outcome = await self._agent_loop(
                             db, run, agents, current, tools, policy, usage, history, turn)
-                        if loop_outcome == RunOutcome.PAUSED:
-                            outcome = RunOutcome.PAUSED
+                        if loop_outcome in {
+                                RunOutcome.PAUSED, RunOutcome.WAITING}:
+                            outcome = loop_outcome
                         else:
                             await StateService.clear(db, self.tenant_id, self.run_id)
                             outcome = loop_outcome or RunOutcome.COMPLETED
@@ -658,7 +761,8 @@ class Runner:
                         await self._fail(db, run, str(e), usage)
                         outcome = RunOutcome.FAILED
                     finally:
-                        if outcome != RunOutcome.PAUSED:
+                        if outcome not in {
+                                RunOutcome.PAUSED, RunOutcome.WAITING}:
                             await SandboxManager.release_for_run(
                                 self.tenant_id, run.session_id, usage)
                             async with self._discipline.lock():
@@ -682,6 +786,59 @@ class Runner:
 
     async def _agent_loop(self, db, run, agents, current, tools,
                           policy, usage, history, start_turn=0) -> str:
+        self._loop_ctx = {
+            "current": current,
+            "turn": start_turn,
+            "history": history,
+            "usage": usage,
+        }
+        pending_outcome, current = await self._resume_pending_delegation(
+            db, run, agents, current, tools, policy, usage, history)
+        self._loop_ctx["current"] = current
+        if pending_outcome is not None:
+            return pending_outcome
+        if self._completed_tool_batch_receipt is not None:
+            receipt = normalize_completed_tool_batch_receipt(
+                self._completed_tool_batch_receipt)
+            completed_batch = receipt["batch"]
+            next_turn = completed_batch["turn"] + 1
+            completed_reasoning = str(
+                completed_batch["assistant_message"].get("content") or "")
+            if settings.LOOP_ENGINE_EVIDENCE_ENABLED:
+                schemas = tools.schemas(only=current.tool_names) \
+                    + agents.virtual_tool_schemas(current)
+                await self._record_evidence(
+                    db,
+                    current,
+                    schemas,
+                    completed_reasoning,
+                    self._restore_batch_evidence(completed_batch),
+                )
+            if settings.LOOP_ENGINE_TERMINATION_ENABLED:
+                decision = _evaluate_termination(
+                    turn=completed_batch["turn"],
+                    cost_usd_spent=usage.cost_usd,
+                    max_turns=settings.MAX_AGENT_TURNS,
+                    max_cost_usd_setting=(
+                        settings.LOOP_ENGINE_MAX_COST_USD),
+                )
+                if decision.should_stop:
+                    await self.emit(db, "loop.terminated", {
+                        "reason": decision.reason,
+                        "turn": completed_batch["turn"],
+                        "cost_usd": usage.cost_usd,
+                    })
+                    await self._finish(
+                        db, run, completed_reasoning, usage)
+                    return RunOutcome.COMPLETED
+            await self._save_pending_tool_batch(
+                db, None,
+                current_agent=current.name,
+                turn=next_turn,
+                history=history,
+                usage_partial=usage.snapshot(),
+            )
+            start_turn = max(start_turn, next_turn)
         # 范式选路点（批次F 收口任务二，docs/phase2/plan.md §6 指标）：
         # 默认（run.agent_config 未配置 paradigm，或配置成非法值）解析为
         # LoopParadigm.REACT，直接落到下面这条现有硬编码循环——逐字节不
@@ -813,6 +970,31 @@ class Runner:
 
             history.append(result.as_message())
 
+            delegated_batch = None
+            if any(agents.parse_agent_tool(call.name)
+                   for call in result.tool_calls):
+                delegated_batch = normalize_pending_tool_batch({
+                    "schema_version": 1,
+                    "turn": turn,
+                    "assistant_message": result.as_message(),
+                    "calls": [{
+                        "id": call.id,
+                        "name": call.name,
+                        "args": dict(call.args),
+                        "state": "pending",
+                        "result": None,
+                    } for call in result.tool_calls],
+                    "cursor": 0,
+                    "evidence": [],
+                })
+                await self._save_pending_tool_batch(
+                    db, delegated_batch,
+                    current_agent=current.name,
+                    turn=turn,
+                    history=history,
+                    usage_partial=usage.snapshot(),
+                )
+
             # LOOP_ENGINE_PARALLEL_TOOLS（默认关闭，关闭时下面这段永远不执行，
             # 走的是原有的串行 for-call 路径）：只有当这一轮的全部 tool_calls
             # 都是「无需审批的普通工具调用」（没有缓存命中、没有 handoff、
@@ -842,7 +1024,8 @@ class Runner:
             # 证据收集分支整体跳过，本轮不产生任何 evidence 相关的额外
             # 状态或事件。
             turn_evidence = _TurnEvidenceCollector() \
-                if settings.LOOP_ENGINE_EVIDENCE_ENABLED else None
+                if (settings.LOOP_ENGINE_EVIDENCE_ENABLED
+                    or delegated_batch is not None) else None
             if use_parallel:
                 await self._check_cancel()
                 # evidence kwarg 只在开关打开时才传——关闭时完全不碰这个
@@ -860,7 +1043,7 @@ class Runner:
                 for call, output in zip(result.tool_calls, outputs):
                     history.append({"role": "tool", "tool_call_id": call.id, "content": output})
             else:
-                for call in result.tool_calls:
+                for call_index, call in enumerate(result.tool_calls):
                     await self._check_cancel()
                     if self._history_has_tool_result(history, call.id):
                         continue
@@ -870,8 +1053,12 @@ class Runner:
                         await self.emit(db, "agent.handoff",
                                         {"to": target, "reason": call.args.get("reason", "")})
                         handoff_output = json.dumps({"handoff": target, "ok": True})
-                        history.append({"role": "tool", "tool_call_id": call.id,
-                                        "content": handoff_output})
+                        handoff_message = {
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "content": handoff_output,
+                        }
+                        history.append(handoff_message)
                         if turn_evidence is not None:
                             # handoff 不经过工具注册表，也没有审批概念——
                             # approval_required/obtained 如实记 False。
@@ -880,29 +1067,132 @@ class Runner:
                                 args=dict(call.args),
                                 result=_evidence_result_dict(handoff_output),
                                 approval_required=False, approval_obtained=False))
+                        if delegated_batch is not None:
+                            handoff_record = turn_evidence.tool_calls[-1]
+                            await self._save_pending_tool_batch(
+                                db, self._pending_tool_batch,
+                                current_agent=current.name,
+                                turn=turn,
+                                history=history,
+                                usage_partial=usage.snapshot(),
+                                completed_call_id=call.id,
+                                result=handoff_message,
+                                evidence=[self._pending_batch_evidence(
+                                    tool_call_id=call.id,
+                                    kind="agent_handoff",
+                                    record=handoff_record,
+                                    collector=turn_evidence,
+                                    target=target,
+                                )],
+                            )
                         continue
                     sub = agents.parse_agent_tool(call.name)
                     if sub:
-                        output = await self._run_sub_agent(
-                            db, agents.get(sub), tools, policy, usage,
-                            call.args.get("question", ""))
-                        history.append({"role": "tool", "tool_call_id": call.id, "content": output})
-                        if turn_evidence is not None:
-                            # 子agent 调用同样不走本轮的工具审批流（它自己
-                            # 内部的工具调用有自己独立的、这里不追踪的审批/
-                            # 执行过程，见 _TurnEvidenceCollector docstring）。
-                            turn_evidence.tool_calls.append(ToolCallEvidence(
-                                name=call.name, version=_EVIDENCE_TOOL_VERSION,
-                                args={"question": call.args.get("question", "")},
-                                result=_evidence_result_dict(output),
-                                approval_required=False, approval_obtained=False))
-                        continue
+                        batch = normalize_pending_tool_batch(
+                            self._pending_tool_batch)
+                        if (batch is None
+                                or batch["cursor"] != call_index
+                                or batch["calls"][call_index]["id"] != call.id):
+                            raise ValueError(
+                                "delegation batch cursor is inconsistent")
+                        prior_results = {
+                            item["id"]: copy.deepcopy(item["result"])
+                            for item in batch["calls"][:call_index]
+                        }
+                        async with self._discipline.lock():
+                            delegation = await AgentDelegationService.start(
+                                db,
+                                tenant_id=self.tenant_id,
+                                workspace_id=self.workspace_id,
+                                parent_run_id=run.id,
+                                caller_invocation_id=run.invocation_id,
+                                caller_agent_name=current.name,
+                                target_agent_name=sub,
+                                question=str(
+                                    call.args.get("question") or "").strip(),
+                                tool_call_id=call.id,
+                                turn=turn,
+                                assistant_message=batch["assistant_message"],
+                                ordered_calls=[{
+                                    "id": item.id,
+                                    "name": item.name,
+                                    "args": dict(item.args),
+                                } for item in result.tool_calls],
+                                cursor=call_index,
+                                prior_results=prior_results,
+                                prior_evidence=copy.deepcopy(batch["evidence"]),
+                                history=history,
+                                seq=self.seq,
+                                usage_partial=usage.snapshot(),
+                                tool_results=self._tool_results,
+                                commit_transaction=False,
+                            )
+                            waiting_batch = copy.deepcopy(batch)
+                            waiting_batch["calls"][call_index]["state"] = (
+                                "waiting")
+                            waiting_batch = normalize_pending_tool_batch(
+                                waiting_batch)
+                            await self.emit(db, "agent.tool.start", {
+                                "agent": sub,
+                                "question": "[delegated]",
+                                "call_id": call.id,
+                                "child_run_id": delegation.child_run_id,
+                            })
+                            await self.emit(db, "agent.delegation.created", {
+                                "child_run_id": delegation.child_run_id,
+                                "child_invocation_id": (
+                                    delegation.child_invocation_id),
+                                "wait_id": delegation.wait_id,
+                                "target": sub,
+                                "generation": delegation.resume_generation,
+                            })
+                            await self.emit(db, "agent.delegation.waiting", {
+                                "child_run_id": delegation.child_run_id,
+                                "wait_id": delegation.wait_id,
+                                "target": sub,
+                                "generation": delegation.resume_generation,
+                            })
+                            await self._commit(db)
+                            self._publish_pending_tool_batch({
+                                "schema_version": 1,
+                                "checkpoint_version": (
+                                    delegation.checkpoint_version),
+                                "pending_tool_batch": waiting_batch,
+                                "completed_tool_batch_receipt": None,
+                            })
+                        return RunOutcome.WAITING
                     if turn_evidence is not None:
+                        evidence_count = len(turn_evidence.tool_calls)
                         output = await self._execute_tool(
                             db, run, tools, policy, usage, call, evidence=turn_evidence)
                     else:
+                        evidence_count = 0
                         output = await self._execute_tool(db, run, tools, policy, usage, call)
-                    history.append({"role": "tool", "tool_call_id": call.id, "content": output})
+                    tool_message = {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": output,
+                    }
+                    history.append(tool_message)
+                    if delegated_batch is not None:
+                        if len(turn_evidence.tool_calls) != evidence_count + 1:
+                            raise ValueError(
+                                "tool execution produced invalid batch evidence")
+                        await self._save_pending_tool_batch(
+                            db, self._pending_tool_batch,
+                            current_agent=current.name,
+                            turn=turn,
+                            history=history,
+                            usage_partial=usage.snapshot(),
+                            completed_call_id=call.id,
+                            result=tool_message,
+                            evidence=[self._pending_batch_evidence(
+                                tool_call_id=call.id,
+                                kind="tool_result",
+                                record=turn_evidence.tool_calls[-1],
+                                collector=turn_evidence,
+                            )],
+                        )
 
             if settings.LOOP_ENGINE_EVIDENCE_ENABLED:
                 await self._record_evidence(
@@ -940,6 +1230,240 @@ class Runner:
 
         await self._fail(db, run, "max agent turns exceeded", usage)
         return RunOutcome.FAILED
+
+    async def _resume_pending_delegation(
+            self, db, run, agents, current, tools, policy, usage,
+            history) -> tuple[str | None, object]:
+        batch = normalize_pending_tool_batch(self._pending_tool_batch)
+        if batch is None:
+            return None, current
+
+        while batch is not None:
+            self._loop_ctx.update({
+                "current": current,
+                "turn": batch["turn"],
+                "history": history,
+                "usage": usage,
+            })
+            cursor = batch["cursor"]
+            call_data = batch["calls"][cursor]
+            call = ToolCall(
+                call_data["id"], call_data["name"],
+                copy.deepcopy(call_data["args"]))
+            if call_data["state"] == "waiting":
+                wait_query = select(ExecutionWait).where(
+                    ExecutionWait.tenant_id == self.tenant_id,
+                    ExecutionWait.parent_execution_kind == "run",
+                    ExecutionWait.parent_execution_id == run.id,
+                    ExecutionWait.parent_node_id == call.id,
+                    ExecutionWait.child_execution_kind == "run",
+                )
+                if db.get_bind().dialect.name == "postgresql":
+                    wait_query = wait_query.with_for_update()
+                wait = await db.scalar(wait_query)
+                if wait is None:
+                    raise ValueError("delegation wait is missing")
+                generation = int(run.dispatch_generation or 0)
+                if (generation < 1
+                        or wait.resume_generation != generation
+                        or wait.status not in {"pending", "ready"}):
+                    raise ValueError(
+                        "delegation wait identity is inconsistent")
+                if wait.status == "pending":
+                    return RunOutcome.WAITING, current
+                result = copy.deepcopy(wait.result)
+                if (not isinstance(result, dict)
+                        or result.get("schema_version") != 1
+                        or result.get("status") != wait.result_status
+                        or result.get("status") not in {
+                            "completed", "failed", "cancelled", "timed_out"}
+                        or not isinstance(result.get("content"), str)
+                        or not isinstance(result.get("error"), dict)):
+                    raise ValueError("delegation wait result is invalid")
+                tool_message = {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": json.dumps(
+                        result, ensure_ascii=False, sort_keys=True),
+                }
+                if not self._history_has_tool_result(history, call.id):
+                    history.append(tool_message)
+                result_collector = _TurnEvidenceCollector()
+                result_record = ToolCallEvidence(
+                    name=call.name,
+                    version=_EVIDENCE_TOOL_VERSION,
+                    args=dict(call.args),
+                    result=copy.deepcopy(result),
+                    approval_required=False,
+                    approval_obtained=False,
+                )
+                result_collector.tool_calls.append(result_record)
+                evidence = [self._pending_batch_evidence(
+                    tool_call_id=call.id,
+                    kind="agent_delegation_result",
+                    record=result_record,
+                    collector=result_collector,
+                    child_run_id=wait.child_execution_id,
+                    wait_id=wait.id,
+                    status=wait.result_status,
+                )]
+                async with self._discipline.lock():
+                    publication = await self._save_pending_tool_batch(
+                        db, batch,
+                        current_agent=current.name,
+                        turn=batch["turn"],
+                        history=history,
+                        usage_partial=usage.snapshot(),
+                        completed_call_id=call.id,
+                        result=tool_message,
+                        evidence=evidence,
+                        commit=False,
+                    )
+                    wait.status = "consumed"
+                    wait.consumed_at = datetime.utcnow()
+                    await self.emit(db, "agent.tool.end", {
+                        "agent": agents.parse_agent_tool(call.name),
+                        "answer": wait.result_status,
+                        "call_id": call.id,
+                        "child_run_id": wait.child_execution_id,
+                    })
+                    await self.emit(db, "agent.delegation.resumed", {
+                        "child_run_id": wait.child_execution_id,
+                        "wait_id": wait.id,
+                        "target": agents.parse_agent_tool(call.name),
+                        "generation": generation,
+                    })
+                    await self.emit(db, "agent.delegation.result", {
+                        "child_run_id": wait.child_execution_id,
+                        "wait_id": wait.id,
+                        "target": agents.parse_agent_tool(call.name),
+                        "status": wait.result_status,
+                        "generation": generation,
+                    })
+                    await self._commit(db)
+                    self._publish_pending_tool_batch(publication)
+                batch = normalize_pending_tool_batch(
+                    self._pending_tool_batch)
+                continue
+
+            await self._check_cancel()
+            call_collector = _TurnEvidenceCollector()
+            target = agents.parse_handoff(call.name)
+            if target:
+                current = agents.get(target)
+                self._loop_ctx["current"] = current
+                await self.emit(db, "agent.handoff", {
+                    "to": target,
+                    "reason": call.args.get("reason", ""),
+                })
+                output = json.dumps({"handoff": target, "ok": True})
+                call_collector.tool_calls.append(ToolCallEvidence(
+                    name=call.name,
+                    version=_EVIDENCE_TOOL_VERSION,
+                    args=dict(call.args),
+                    result=_evidence_result_dict(output),
+                    approval_required=False,
+                    approval_obtained=False,
+                ))
+                evidence_kind = "agent_handoff"
+                evidence_metadata = {"target": target}
+            else:
+                sub = agents.parse_agent_tool(call.name)
+                if sub:
+                    prior_results = {
+                        item["id"]: copy.deepcopy(item["result"])
+                        for item in batch["calls"][:cursor]
+                    }
+                    async with self._discipline.lock():
+                        delegation = await AgentDelegationService.start(
+                            db,
+                            tenant_id=self.tenant_id,
+                            workspace_id=self.workspace_id,
+                            parent_run_id=run.id,
+                            caller_invocation_id=run.invocation_id,
+                            caller_agent_name=current.name,
+                            target_agent_name=sub,
+                            question=str(
+                                call.args.get("question") or "").strip(),
+                            tool_call_id=call.id,
+                            turn=batch["turn"],
+                            assistant_message=batch["assistant_message"],
+                            ordered_calls=[{
+                                "id": item["id"],
+                                "name": item["name"],
+                                "args": copy.deepcopy(item["args"]),
+                            } for item in batch["calls"]],
+                            cursor=cursor,
+                            prior_results=prior_results,
+                            prior_evidence=copy.deepcopy(batch["evidence"]),
+                            history=history,
+                            seq=self.seq,
+                            usage_partial=usage.snapshot(),
+                            tool_results=self._tool_results,
+                            commit_transaction=False,
+                        )
+                        waiting_batch = copy.deepcopy(batch)
+                        waiting_batch["calls"][cursor]["state"] = "waiting"
+                        await self.emit(db, "agent.tool.start", {
+                            "agent": sub,
+                            "question": "[delegated]",
+                            "call_id": call.id,
+                            "child_run_id": delegation.child_run_id,
+                        })
+                        await self.emit(db, "agent.delegation.created", {
+                            "child_run_id": delegation.child_run_id,
+                            "child_invocation_id": (
+                                delegation.child_invocation_id),
+                            "wait_id": delegation.wait_id,
+                            "target": sub,
+                            "generation": delegation.resume_generation,
+                        })
+                        await self.emit(db, "agent.delegation.waiting", {
+                            "child_run_id": delegation.child_run_id,
+                            "wait_id": delegation.wait_id,
+                            "target": sub,
+                            "generation": delegation.resume_generation,
+                        })
+                        await self._commit(db)
+                        self._publish_pending_tool_batch({
+                            "schema_version": 1,
+                            "checkpoint_version": (
+                                delegation.checkpoint_version),
+                            "pending_tool_batch": waiting_batch,
+                            "completed_tool_batch_receipt": None,
+                        })
+                    return RunOutcome.WAITING, current
+                output = await self._execute_tool(
+                    db, run, tools, policy, usage, call,
+                    evidence=call_collector)
+                evidence_kind = "tool_result"
+                evidence_metadata = {}
+
+            tool_message = {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": output,
+            }
+            if not self._history_has_tool_result(history, call.id):
+                history.append(tool_message)
+            await self._save_pending_tool_batch(
+                db, batch,
+                current_agent=current.name,
+                turn=batch["turn"],
+                history=history,
+                usage_partial=usage.snapshot(),
+                completed_call_id=call.id,
+                result=tool_message,
+                evidence=[self._pending_batch_evidence(
+                    tool_call_id=call.id,
+                    kind=evidence_kind,
+                    record=call_collector.tool_calls[-1],
+                    collector=call_collector,
+                    **evidence_metadata,
+                )],
+            )
+            batch = normalize_pending_tool_batch(self._pending_tool_batch)
+        return None, current
 
     def _resolve_paradigm(self, run) -> LoopParadigm:
         """范式选路点（批次F 收口任务二）：读取 per-run 配置字段
@@ -1224,7 +1748,7 @@ class Runner:
         state transition; this helper intentionally performs no Run state
         transition or delegation itself.
         """
-        if commit and self._discipline != SessionDiscipline.exclusive():
+        if commit and not self._discipline.commits_transaction:
             raise RuntimeError(
                 "shared session requires explicit external commit and publication"
             )
@@ -1409,7 +1933,16 @@ class Runner:
         d = cp.data
         history = d.get("messages") or d.get("history") or []
         turn = d.get("iteration", d.get("turn", 0))
-        self.seq = d.get("seq", 0)
+        checkpoint_seq = d.get("seq", 0)
+        if (isinstance(checkpoint_seq, bool)
+                or not isinstance(checkpoint_seq, int)
+                or checkpoint_seq < 0):
+            checkpoint_seq = 0
+        # A checkpoint can precede committed lifecycle events (for example the
+        # delegation waiting event).  Restoring must never move the allocator
+        # behind the database maximum or the next emit can reuse an existing
+        # ``(run_id, seq)`` pair.
+        self.seq = max(self.seq, checkpoint_seq)
         agent_name = d.get("current_agent", agents.default_name)
         current = self._select_agent(agents, run, agent_name)
         partial = d.get("usage_partial") or {}
@@ -1434,6 +1967,42 @@ class Runner:
             if msg.get("role") == "tool" and msg.get("tool_call_id") == tool_call_id:
                 return True
         return False
+
+    @staticmethod
+    def _pending_batch_evidence(
+            *, tool_call_id: str, kind: str,
+            record: ToolCallEvidence,
+            collector: _TurnEvidenceCollector,
+            **metadata) -> dict:
+        entry = {
+            "tool_call_id": tool_call_id,
+            "kind": kind,
+            "record": record.to_dict(),
+            "critic_ran": collector.critic_ran,
+            "critic_objection": (
+                collector.critic_objection.to_dict()
+                if collector.critic_objection is not None else None
+            ),
+        }
+        entry.update(metadata)
+        return entry
+
+    @staticmethod
+    def _restore_batch_evidence(batch: dict) -> _TurnEvidenceCollector:
+        collector = _TurnEvidenceCollector()
+        for entry in batch["evidence"]:
+            record = entry.get("record")
+            if not isinstance(record, dict):
+                continue
+            collector.tool_calls.append(ToolCallEvidence.from_dict(record))
+            if entry.get("critic_ran") is True:
+                collector.critic_ran = True
+            objection = entry.get("critic_objection")
+            if (collector.critic_objection is None
+                    and isinstance(objection, dict)):
+                collector.critic_objection = CriticObjection.from_dict(
+                    objection)
+        return collector
 
     async def _emit_retrieval_result(self, db, call, output: str, *,
                                      cached: bool) -> None:

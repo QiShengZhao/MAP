@@ -305,7 +305,8 @@ class AgentDelegationService:
             prior_results: dict, prior_evidence: list,
             history: list, seq: int = 0,
             usage_partial: dict | None = None,
-            tool_results: dict | None = None) -> AgentDelegationResult:
+            tool_results: dict | None = None,
+            commit_transaction: bool = True) -> AgentDelegationResult:
         tenant_id = _required_text("tenant id", tenant_id)
         workspace_id = _required_text("workspace id", workspace_id)
         parent_run_id = _required_text("parent run id", parent_run_id)
@@ -419,7 +420,8 @@ class AgentDelegationService:
                 batch=batch,
             )
             if existing is not None:
-                await db.commit()
+                if commit_transaction:
+                    await db.commit()
                 return existing
 
             if _status_value(parent.status) != RunStatus.running.value:
@@ -505,7 +507,8 @@ class AgentDelegationService:
             )
             parent.status = RunStatus.waiting_children
             await db.flush()
-            await db.commit()
+            if commit_transaction:
+                await db.commit()
         except asyncio.CancelledError:
             try:
                 await asyncio.shield(db.rollback())

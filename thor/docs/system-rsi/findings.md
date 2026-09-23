@@ -214,3 +214,16 @@
 - output 与 Run 终态、wait settlement、父 resume intent 必须在同一 child 事务；只先提交终态会留下父永远等待窗口，只先结算 wait 又会交付不存在的 child 结果。
 - terminal output 是否不可变不能只靠 Python 调用约定。每次终态写入先锁 child 并检查既有 output/终态；完全相同重放为空操作，任何不同内容或状态 fail closed。
 - child failure 不应持久化原始异常；通用稳定 code/message 足够让父 Agent 决策，原始连接串、秘密、堆栈和完整 child output 不进入 wait error 或事件。
+
+## M2 A2A 父批次恢复实施审计（2026-09-23）
+
+- 只在 `ask_agent_*` 位置保存 checkpoint 不够：同一模型响应中更早的普通工具或 handoff 已产生结果。父侧必须先保存完整有序批次，并在每个调用完成时把结果、evidence 和 cursor 一起提交，恢复才能从精确位置继续。
+- ready child 结果不能先标记 wait consumed、后推进 checkpoint；两者必须与 resumed/result 事件在同一事务，否则崩溃会造成结果丢失或重复消费。内存中的批次快照只在提交后发布。
+- child failed/cancelled/timed_out 是父 Agent 可判断的工具结果，不等同于父 Run 终态。父执行应继续剩余原批次，再由下一次模型推理决定如何处理。
+- `WAITING` 是可恢复的非终态：必须保留 RunState、pending batch 和 `finished_at=None`，同时释放本次 Worker 持有的沙箱资源并落 UsageMeter 增量。
+- checkpoint 中的事件序号可能早于 delegation created/waiting 等已提交事件。恢复时若直接覆盖 Runner 从数据库读取的最大序号，会复用 `(run_id, seq)`；正确做法是取数据库序号与 checkpoint 序号的最大值。
+- handoff 仍只切换当前 Agent 并写原 tool result，不创建 child Run、wait 或 outbox；它在 delegation 前完成时，新的 current Agent 是 child 委派的 caller，但根 Invocation 谱系不变。
+- `SessionDiscipline` 是否允许 helper 自行提交应按 `commits_transaction` 能力判断，不能与默认 discipline 实例做对象相等比较；生产 Worker 注入的 lease-guarded discipline 也是合法的真实提交 owner。
+- delegation service 在 Runner 内必须支持 deferred commit。child/wait/checkpoint 和父等待态若由 service 裸 `db.commit()`，会绕过 Worker 的分布式锁 token 栅栏；把提交交回 Runner 后还能让 created/waiting 与兼容 start 事件进入同一耐久边界。
+- wait 消费后的 parent `running` 不是天然 stale：若同 generation 队列消息在消费提交后因进程崩溃重投，必须用 consumed wait、checkpoint 中原调用已完成以及精确 generation 共同证明这是合法接管；否则父 Run 会永久卡住。没有这些证明的 running resume 仍 fail closed。
+- 恢复完成批次后下一次模型循环应从 `batch.turn + 1` 开始；重用原 turn 会多执行一个模型轮次并破坏最大轮次语义。

@@ -656,6 +656,32 @@ async def test_child_outbox_is_invisible_to_another_transaction_before_commit(
 
 
 @pytest.mark.asyncio
+async def test_start_can_defer_commit_to_runner_fencing(
+        db_session, db_engine) -> None:
+    from thor.execution.delegation import AgentDelegationService
+
+    _, _, _, parent, invocation = await _seed_parent(db_session)
+    observer_factory = async_sessionmaker(
+        db_engine, expire_on_commit=False)
+
+    result = await AgentDelegationService.start(
+        db_session,
+        **_start_kwargs(
+            parent, invocation, commit_transaction=False),
+    )
+
+    async with observer_factory() as observer:
+        assert await observer.get(
+            ExecutionDispatchOutbox, result.outbox_id) is None
+
+    await db_session.commit()
+
+    async with observer_factory() as observer:
+        assert await observer.get(
+            ExecutionDispatchOutbox, result.outbox_id) is not None
+
+
+@pytest.mark.asyncio
 async def test_concurrent_identical_start_converges_on_one_child(
         db_session, db_engine) -> None:
     from thor.execution.delegation import AgentDelegationService
