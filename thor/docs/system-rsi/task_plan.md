@@ -98,4 +98,5 @@
 - [x] Task 8：父 Runner 持久化原 tool batch，`ask_agent_*` 启动 durable child 后真实 WAITING，并按精确 generation/wait 从原 cursor 恢复；普通工具和 handoff 不重复，失败/取消/超时 child 结果作为工具结果继续父执行。
 - [x] Task 9：RunQueue 三类模式、outbox claim-time 身份校验与管理员 manual resume 复用既有单一路径；Agent Worker 将 resume/manual-resume/generation 完整传入 Runner，旧代 stale ACK、同代接管和失锁 pending 语义已验证。
 - [x] Task 10：完成 waiting parent 持久取消、active waits 同事务取消、提交后 child 信号，以及一个扫描内独立 W2W/A2A 终态/超时/漏唤醒恢复；最终五文件组合回归 159 passed、1 个 PostgreSQL 行锁并发用例跳过，最终独立复审 Ready: Yes。
-- [ ] Task 11–12：按批准实施计划继续完成完整 A2A E2E、兼容边界和 release gates。
+- [x] Task 11：完成真实 outbox→Redis→Worker→Runner A2A 生命周期、多级委派、丢投/漏唤醒/重投、上下文隔离和 W2W/Agent-Workflow/transfer 兼容验收；计划套件 105 passed、广泛 Agent 回归 169 passed，最终独立复审 Ready: Yes。
+- [ ] Task 12：运行静态、迁移和完整聚焦 release gates，记录可审计证据；生产部署仍不在本计划授权范围。

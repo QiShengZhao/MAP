@@ -13,11 +13,11 @@ Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数�
 - [分阶段开发与验收路线](docs/system-rsi/delivery-roadmap.md)：M0–M7 依赖、前后端交付、故障恢复及验收矩阵。
 - [W2W 持久等待实现设计](docs/system-rsi/plans/2026-09-21-m2-w2w-durable-wait-design.md)：ExecutionWait、恢复代数、挂起/唤醒与故障语义。
 - [A2A 持久委派设计](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation-design.md)：`ask_agent_*` 独立 child Run、handoff 保持同一 Run 的书面规格已批准；Task 1–8 已实现 durable 创建、child 隔离和父 Runner 原批次恢复。
-- [A2A 持久委派实施计划](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation.md)：12 个测试先行任务，覆盖 0214、schema-4 checkpoint、Run outbox/wait、child 隔离、恢复代数、取消和故障补偿；Task 1–10 已完成本地实现与定向验证，Task 11–12 尚未执行。
+- [A2A 持久委派实施计划](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation.md)：12 个测试先行任务，覆盖 0214、schema-4 checkpoint、Run outbox/wait、child 隔离、恢复代数、取消和故障补偿；Task 1–11 已完成本地实现与生命周期验收，Task 12 release gates 尚未执行。
 
-最新进度以 Task 1–10 为准：Task 5 已提供 run→run wait/result/timeout 原语，Task 6 已提供原子 child delegation start，Task 7 已提供隔离 child 执行与终态结算，Task 8 已完成父 Runner durable start、WAITING 与原工具批次恢复，Task 9 已贯通 Queue/Worker/manual resume 的完整派发事实，Task 10 已完成 waiting parent 持久取消、提交后 child 取消信号，以及分类型 W2W/A2A 恢复扫描；后续长段落中较早任务时点的未接线描述是阶段快照。
+最新进度以 Task 1–11 为准：Task 5–10 已提供 run→run wait/result/timeout、原子 child start、隔离执行、父原批次恢复、完整派发代数和持久取消/恢复；Task 11 已验证真实 outbox/Redis/Worker/Runner 生命周期、多级委派、丢 marker 重发、漏唤醒恢复、终态重投和兼容边界。后续长段落中较早任务时点的未接线描述是阶段快照。
 
-上述文档仍以设计和后续验收为主。当前已落地 M0 调用身份基础、M2 W2W 持久派发/等待切片，以及 A2A Task 1–10：Run/Invocation/outbox/wait、schema-4 完整 tool batch、原子 child delegation、隔离 child 执行、父 Runner 精确挂起/恢复、Queue→Worker 派发事实、等待态取消和数据库事实恢复均已有本地实现。`ask_agent_*` 现在创建独立 child Run，父执行以 `WAITING` 释放资源，并在对应 ready wait 到达后从原 `tool_call_id` 和 cursor 继续；`transfer_to_*` 仍为同一 Run handoff。Worker 持锁核对 durable identity/mode/generation，并把完整 resume 事实传给 Runner。Task 11–12 的完整生命周期与 release gates 尚未完成，因此不能声明完整端到端 A2A 或生产上线。其余调用方向、根预算、完整跨类型取消/等待环、稳定公共 Workflow 输出 Schema、经历记忆、动态团队、前端拓扑和 RSI 发布仍待后续任务。
+当前已落地 M0 调用身份基础、M2 W2W 持久派发/等待切片，以及 A2A Task 1–11：Run/Invocation/outbox/wait、schema-4 完整 tool batch、原子 child delegation、隔离 child 执行、父 Runner 精确挂起/恢复、Queue→Worker 派发、等待态取消、数据库事实恢复和真实生命周期验收均已完成。`ask_agent_*` 创建独立 child Run，父执行以 `WAITING` 释放资源，并在对应 ready wait 到达后从原 `tool_call_id` 和 cursor 继续；child 还可在深度限制内继续委派。`transfer_to_*` 仍为同一 Run handoff。Task 12 release gates 尚未完成，因此不声明生产上线。其余调用方向、根预算、完整跨类型取消/等待环、稳定公共 Workflow 输出 Schema、经历记忆、动态团队、前端拓扑和 RSI 发布仍待后续任务。
 
 Task 3 已完成根交互 Run 创建收敛：HTTP `/v1/messages` 与 WebSocket `message.create` 共用同一异步服务；两条入口在 Session 创建或复用前，均通过 AGENT_CONTROL 逻辑库按调用者租户与 `settings.ENV` 精确解析应用并要求状态为 `active`，同时拒绝复用其他成员的 Session。Agent 注册表按 tenant/application 解析同名定义，Runner 也用同一 application 作用域加载 Agent，避免 Invocation 记录的定义与实际执行定义分叉。未注册、跨租户、错环境、inactive 或 retired 应用使用不泄露存在性的统一错误 fail closed，且不会创建 Session/Run/Invocation/Message 或入队。通过校验后，在一次平台数据库事务中写入 interactive Run、不可变根 ExecutionInvocation 和输入 Message；只有提交成功后才使用精确 workspace/application 身份入队。该服务与路由已通过分库测试夹具及本地定向验证，但不代表生产分库或 A2A durable delegation runtime 已完成验证或部署，也不修复历史缺少 Invocation 的 Run。
 

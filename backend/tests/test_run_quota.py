@@ -53,9 +53,12 @@ async def test_policy_concurrency_counts_waiting_children_as_active(
     monkeypatch.setattr(routes_run, "check_workspace", _noop)
     monkeypatch.setattr(routes_run, "check_risk_gates", _noop)
     monkeypatch.setattr(routes_run.PolicyService, "get", _policy)
+    monkeypatch.setattr(
+        routes_run, "resolve_active_application", _noop)
 
     request = routes_run.CreateMessageReq(
-        workspace_id="workspace-1", content="delegate this task")
+        workspace_id="workspace-1", content="delegate this task",
+        application_id="application-1")
     auth = SimpleNamespace(tenant_id=tenant_id, user_id="user-1")
 
     with pytest.raises(HTTPException) as exc:

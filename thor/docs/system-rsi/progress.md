@@ -225,3 +225,11 @@
 - `ExecutionWaitRecovery` 保持一个 scheduler 扫描入口，但拆成 W2W 与 A2A 两个恢复函数。A2A 从持久 child Run/output/wait 判断终态、到期和 ready 漏 intent，复用 exact generation outbox 幂等键；timeout 先提交 schema-1 tool result，再 best-effort 发 child cancel，不伪造 child terminal/output。actionable 条件在 SQL `LIMIT` 前过滤；ready receipt 在恢复和 Runner 消费前都重验完整身份、child output 与 timeout deadline/settlement 次序，毒化记录会 fail closed 并一次关闭同一失败父 Run 的全部 active waits。
 - TDD RED 为 7 failures，分别由缺少 cancellation service、Redis-only cancel 和 W2W-only recovery 触发；审查补充的消费绕过与提前 timeout 用例也先红后绿。最终 `test_agent_delegation_service.py`、`test_agent_delegation_e2e.py`、`test_execution_waits.py`、`test_agent_delegation_runner.py`、`test_workflow.py` 组合回归为 159 passed、1 skipped、5 warnings（736.34 秒），聚焦审查修复为 8 passed、2 warnings。skip 是只在 PostgreSQL 执行的 finalize/timeout/cancel 行锁并发用例，SQLite 不被当作行锁证据；相关 Python 文件 `py_compile`、`git diff --check` 与最终独立复审 Ready: Yes 均通过。
 - 现有 scheduler job 已调用统一 `ExecutionWaitRecovery`，因此无需新建或复制第二个定时任务。Task 11–12 的完整生命周期、故障注入、兼容边界和 release gates 仍待完成；没有生产 PostgreSQL 或部署声明。
+
+## 2026-09-23：M2 A2A Task 11 完整生命周期与兼容验收
+
+- 验收从共享 root creation service 开始，真实经过 generation-0 outbox、Redis Stream、Worker 当前投递校验、父 Runner durable delegation、child 与 grandchild Worker 执行、exact-generation system resume，最终父 Run completed；没有通过直接改状态或调用私有终态方法绕过派发链。
+- 在 child marker 与 Stream entry 同时丢失后，统一 rearm/relay 重发同一 generation；另模拟 child 完成后 Worker 未 relay，随后从 durable resume outbox 唤醒。相同 delegation start、child terminal settlement、terminal child initial delivery 和 completed parent resume 均重放，Message IDs、完整父 RunEvent 序列、模型调用次数、记忆副作用与 immutable child output 保持不变。
+- 父 Session 预置 summary 与 memory secret；实际 child/grandchild 模型 history 只含目标 instructions 和结构化 question，child 执行不会创建可见 Message 或触发 summary/memory 更新。真实 researcher child 再委派 reviewer，Invocation root/parent/callsite 正确；`AGENT_DELEGATION_MAX_DEPTH=2` 允许两级并拒绝第三级。
+- 父事件精确包含一次 `agent.delegation.created/waiting/resumed/result` 与兼容 `agent.tool.start/end`，payload 只含允许的 ID、target、generation、status 和脱敏占位。四种 child outcome、waiting-parent risk/policy quota、W2W、Agent→Workflow、Workflow Agent node 与同 Run handoff 由计划组合套件覆盖。
+- 最终生命周期/兼容/配额组合为 105 passed、5 warnings（626.43 秒）；广泛 Agent 回归为 169 passed、4 warnings（556.91 秒）；聚焦审查修复 2 passed、4 warnings，最终独立复审 Critical 0、Important 0、Ready: Yes。证据基于本地 SQLite 与 fakeredis，不是生产 PostgreSQL/Redis 或部署验证；Task 12 release gates 尚待执行。
