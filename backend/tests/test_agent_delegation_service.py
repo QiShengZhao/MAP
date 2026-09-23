@@ -318,6 +318,141 @@ async def test_start_rejects_unexposed_target_without_child_facts(
 
 
 @pytest.mark.asyncio
+async def test_cancel_waiting_parent_cancels_every_wait_before_late_result(
+        db_session) -> None:
+    from thor.execution.delegation import AgentDelegationService
+    from thor.execution.waits import ExecutionWaitService
+
+    session, _, _, parent, invocation = await _seed_parent(db_session)
+    first = await AgentDelegationService.start(
+        db_session, **_start_kwargs(parent, invocation))
+    second_child = Run(
+        id="second-delegated-run", tenant_id=parent.tenant_id,
+        session_id=session.id, user_id=parent.user_id,
+        application_id=parent.application_id, status=RunStatus.queued,
+        execution_mode=RunExecutionMode.delegation,
+        invocation_id="second-delegated-invocation",
+        agent_config={"agent": "researcher"})
+    second_invocation = ExecutionInvocation(
+        id="second-delegated-invocation", tenant_id=parent.tenant_id,
+        root_invocation_id=invocation.id,
+        parent_invocation_id=invocation.id,
+        execution_kind="run", execution_id=second_child.id,
+        application_id=parent.application_id,
+        environment=invocation.environment,
+        task_revision=invocation.task_revision,
+        target_kind="agent", target_id="target-agent-id",
+        target_version="legacy:unversioned",
+        definition_digest="sha256:researcher",
+        callsite_id="agent-tool:call-second")
+    db_session.add_all([second_child, second_invocation])
+    await db_session.flush()
+    second_wait = await ExecutionWaitService.create_run_wait(
+        db_session, parent_run=parent,
+        parent_tool_call_id="call-second", child_run=second_child,
+        child_invocation=second_invocation, deadline_at=None,
+        resume_generation=first.resume_generation)
+
+    child_ids = await AgentDelegationService.cancel_waiting_parent(
+        db_session, tenant_id=parent.tenant_id,
+        parent_run_id=parent.id)
+    await db_session.commit()
+
+    await db_session.refresh(parent)
+    waits = list((await db_session.scalars(select(ExecutionWait).where(
+        ExecutionWait.parent_execution_id == parent.id,
+    ).order_by(ExecutionWait.id))).all())
+    assert parent.status == RunStatus.cancelled
+    assert parent.finished_at is not None
+    assert {wait.id for wait in waits} == {first.wait_id, second_wait.id}
+    assert {wait.status for wait in waits} == {"cancelled"}
+    assert set(child_ids) == {first.child_run_id, second_child.id}
+
+    child = await db_session.get(Run, first.child_run_id)
+    child.status = RunStatus.completed
+    child.output_payload = {
+        "schema_version": 1, "status": "completed",
+        "content": "too late", "error": {},
+    }
+    assert await ExecutionWaitService.settle_run_child(
+        db_session, child_run=child) == 0
+    assert await db_session.scalar(select(ExecutionDispatchOutbox).where(
+        ExecutionDispatchOutbox.execution_kind == "run",
+        ExecutionDispatchOutbox.execution_id == parent.id,
+        ExecutionDispatchOutbox.resume.is_(True),
+    )) is None
+    assert await AgentDelegationService.cancel_waiting_parent(
+        db_session, tenant_id=parent.tenant_id,
+        parent_run_id=parent.id) == sorted(child_ids)
+
+
+@pytest.mark.asyncio
+async def test_cancel_waiting_parent_rejects_cross_tenant_child_fact(
+        db_session) -> None:
+    from thor.execution.delegation import (
+        AgentDelegationError,
+        AgentDelegationService,
+    )
+
+    _, _, _, parent, invocation = await _seed_parent(db_session)
+    result = await AgentDelegationService.start(
+        db_session, **_start_kwargs(parent, invocation))
+    parent_id = parent.id
+    child = await db_session.get(Run, result.child_run_id)
+    child.tenant_id = "tenant-2"
+    await db_session.flush()
+
+    with pytest.raises(AgentDelegationError, match="child identity"):
+        await AgentDelegationService.cancel_waiting_parent(
+            db_session, tenant_id="tenant-1",
+            parent_run_id=parent_id)
+    await db_session.rollback()
+
+    parent = await db_session.get(Run, parent_id)
+    wait = await db_session.get(ExecutionWait, result.wait_id)
+    assert parent.status == RunStatus.waiting_children
+    assert wait.status == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drift", [
+    "missing_session",
+    "parent_application",
+    "child_root",
+    "child_target_kind",
+    "child_callsite",
+])
+async def test_cancel_waiting_parent_revalidates_complete_durable_identity(
+        db_session, drift) -> None:
+    from thor.execution.delegation import (
+        AgentDelegationError,
+        AgentDelegationService,
+    )
+
+    session, _, _, parent, invocation = await _seed_parent(db_session)
+    result = await AgentDelegationService.start(
+        db_session, **_start_kwargs(parent, invocation))
+    child_invocation = await db_session.get(
+        ExecutionInvocation, result.child_invocation_id)
+    if drift == "missing_session":
+        await db_session.delete(session)
+    elif drift == "parent_application":
+        invocation.application_id = "different-application"
+    elif drift == "child_root":
+        child_invocation.root_invocation_id = "different-root"
+    elif drift == "child_target_kind":
+        child_invocation.target_kind = "workflow"
+    else:
+        child_invocation.callsite_id = "agent-tool:different-call"
+    await db_session.flush()
+
+    with pytest.raises(AgentDelegationError, match="child identity"):
+        await AgentDelegationService.cancel_waiting_parent(
+            db_session, tenant_id=parent.tenant_id,
+            parent_run_id=parent.id)
+
+
+@pytest.mark.asyncio
 async def test_start_rejects_depth_limit_before_creating_child(
         db_session, monkeypatch) -> None:
     from thor.execution.delegation import (

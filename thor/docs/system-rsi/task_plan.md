@@ -97,4 +97,5 @@
 - [x] Task 7：完成 delegation child 输入/history 隔离、exact target 重解析，以及 completed/failed/cancelled 不可变输出与 wait 原子结算；主会话 Message/summary/memory 无副作用。
 - [x] Task 8：父 Runner 持久化原 tool batch，`ask_agent_*` 启动 durable child 后真实 WAITING，并按精确 generation/wait 从原 cursor 恢复；普通工具和 handoff 不重复，失败/取消/超时 child 结果作为工具结果继续父执行。
 - [x] Task 9：RunQueue 三类模式、outbox claim-time 身份校验与管理员 manual resume 复用既有单一路径；Agent Worker 将 resume/manual-resume/generation 完整传入 Runner，旧代 stale ACK、同代接管和失锁 pending 语义已验证。
-- [ ] Task 10–12：按批准实施计划继续完成 cancel/recovery、E2E 和 release gates。
+- [x] Task 10：完成 waiting parent 持久取消、active waits 同事务取消、提交后 child 信号，以及一个扫描内独立 W2W/A2A 终态/超时/漏唤醒恢复；最终五文件组合回归 159 passed、1 个 PostgreSQL 行锁并发用例跳过，最终独立复审 Ready: Yes。
+- [ ] Task 11–12：按批准实施计划继续完成完整 A2A E2E、兼容边界和 release gates。

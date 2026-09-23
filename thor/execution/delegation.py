@@ -27,7 +27,7 @@ from thor.execution.invocations import (
     invocation_depth,
 )
 from thor.execution.run_creation import _agent_invocation_facts
-from thor.execution.waits import ExecutionWaitService
+from thor.execution.waits import ExecutionWaitError, ExecutionWaitService
 from thor.runtime.agents import AGENT_TOOL_PREFIX, AgentRegistry
 from thor.runtime.state import StateService, normalize_pending_tool_batch
 from thor_platform.config import settings
@@ -173,6 +173,83 @@ class AgentDelegationService:
     Agent that produced ``assistant_message``; the full assistant tool-call
     batch is compared with ``ordered_calls`` before any database write.
     """
+
+    @classmethod
+    async def cancel_waiting_parent(
+            cls, db, *, tenant_id: str,
+            parent_run_id: str) -> list[str]:
+        """Persist one waiting parent's cancellation before Redis signalling.
+
+        The caller owns commit and must not signal returned child IDs until
+        that commit succeeds. Non-waiting Runs retain the historical
+        Redis-cooperative cancellation behavior and therefore return no child
+        IDs without changing their durable state.
+        """
+        tenant_id = _required_text("tenant id", tenant_id)
+        parent_run_id = _required_text("parent run id", parent_run_id)
+        parent, waits = (
+            await ExecutionWaitService._lock_run_parent_and_active_waits(
+                db, tenant_id=tenant_id,
+                parent_execution_id=parent_run_id))
+        if parent is None:
+            raise AgentDelegationError("parent run is missing")
+        status = _status_value(parent.status)
+        if status == RunStatus.cancelled.value:
+            cancelled_query = (select(ExecutionWait).where(
+                ExecutionWait.tenant_id == tenant_id,
+                ExecutionWait.parent_execution_kind == "run",
+                ExecutionWait.parent_execution_id == parent.id,
+                ExecutionWait.status == "cancelled",
+                ExecutionWait.result_status == "cancelled",
+            ).order_by(ExecutionWait.id))
+            waits = list((await db.scalars(
+                ExecutionWaitService._lock_if_postgresql(
+                    db, cancelled_query))).all())
+        elif status != RunStatus.waiting_children.value:
+            return []
+        if not waits:
+            if status == RunStatus.cancelled.value:
+                return []
+            raise AgentDelegationError(
+                "waiting parent has no active delegation")
+
+        child_ids = []
+        for wait in waits:
+            try:
+                child = await ExecutionWaitService.resolve_run_wait_child(
+                    db, parent=parent, wait=wait)
+            except ExecutionWaitError as exc:
+                raise AgentDelegationError(
+                    "delegation child identity does not match parent") from exc
+            if wait.resume_generation != int(
+                    parent.dispatch_generation or 0):
+                raise AgentDelegationError(
+                    "delegation child identity does not match parent")
+            child_ids.append(child.id)
+
+        if status == RunStatus.cancelled.value:
+            return sorted(set(child_ids))
+
+        cancelled_at = datetime.utcnow()
+        parent.status = RunStatus.cancelled
+        parent.status_reason = "user_cancelled"
+        parent.finished_at = cancelled_at
+        for wait in waits:
+            wait.status = "cancelled"
+            wait.result_status = "cancelled"
+            wait.result = {
+                "schema_version": 1,
+                "status": "cancelled",
+                "content": "",
+                "error": {
+                    "code": "parent_cancelled",
+                    "message": "parent run cancelled",
+                },
+            }
+            wait.error = "parent run cancelled"
+            wait.settled_at = cancelled_at
+        await db.flush()
+        return sorted(set(child_ids))
 
     @staticmethod
     def _lock_parent_query(query, db):

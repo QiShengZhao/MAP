@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -633,6 +634,67 @@ async def test_parent_resume_with_pending_wait_does_not_requery_model_or_advance
 
 
 @pytest.mark.asyncio
+async def test_parent_resume_revalidates_ready_result_even_with_outbox(
+        db_session) -> None:
+    from thor.execution.waits import (
+        ExecutionWaitError,
+        ExecutionWaitService,
+    )
+
+    parent, child, wait = await _seed_child_graph(
+        db_session, child_status=RunStatus.completed)
+    child.output_payload = {
+        "schema_version": 1,
+        "status": "completed",
+        "content": "trusted child output",
+        "error": {},
+    }
+    wait.status = "ready"
+    wait.result_status = "completed"
+    wait.result = {
+        "schema_version": 1,
+        "status": "completed",
+        "content": "poisoned wait output",
+        "error": {},
+    }
+    wait.settled_at = datetime.utcnow()
+    await ExecutionWaitService._enqueue_run_parent_resume(
+        db_session, parent)
+    await db_session.commit()
+
+    call = ToolCall(
+        "call-child", "ask_agent_researcher",
+        {"question": "Research safely."})
+    runner = Runner(
+        "tenant-1", parent.id, "workspace-1",
+        application_id="application-1")
+    runner._pending_tool_batch = {
+        "schema_version": 1,
+        "turn": 2,
+        "assistant_message": ModelResult(
+            content="", tool_calls=[call]).as_message(),
+        "calls": [{
+            "id": call.id,
+            "name": call.name,
+            "args": dict(call.args),
+            "state": "waiting",
+            "result": None,
+        }],
+        "cursor": 0,
+        "evidence": [],
+    }
+    caller = ResolvedAgent(
+        name="caller", instructions="Delegate.", model="test-model",
+        definition_id="caller-id")
+    agents = AgentRegistry({"caller": caller}, [])
+
+    with pytest.raises(ExecutionWaitError, match="ready wait result"):
+        await runner._resume_pending_delegation(
+            db_session, parent, agents, caller, SimpleNamespace(), {},
+            SimpleNamespace(), [])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "result_status,content,error",
     [
@@ -650,13 +712,16 @@ async def test_parent_resume_with_pending_wait_does_not_requery_model_or_advance
         (
             "timed_out",
             "",
-            {"code": "delegation_timed_out", "message": "child timed out"},
+            {
+                "code": "agent_delegation_timeout",
+                "message": "delegated agent timed out",
+            },
         ),
     ],
 )
 async def test_parent_resume_consumes_ready_result_then_finishes_saved_batch(
         db_session, monkeypatch, result_status, content, error) -> None:
-    parent, _child, wait = await _seed_child_graph(db_session)
+    parent, child, wait = await _seed_child_graph(db_session)
     calls = [
         ToolCall(
             "call-child", "ask_agent_researcher",
@@ -719,6 +784,13 @@ async def test_parent_resume_consumes_ready_result_then_finishes_saved_batch(
         "content": content,
         "error": error,
     }
+    wait.error = str(error.get("message", ""))
+    wait.settled_at = datetime.utcnow()
+    if result_status == "timed_out":
+        wait.deadline_at = wait.settled_at - timedelta(seconds=1)
+    else:
+        child.status = RunStatus(result_status)
+        child.output_payload = dict(wait.result)
     await db_session.commit()
 
     caller = ResolvedAgent(

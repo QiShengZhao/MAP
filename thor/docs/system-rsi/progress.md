@@ -217,3 +217,11 @@
 - Worker 仍在获取 Run 分布式锁后验证 durable delivery；锁竞争或 lease 丢失不 ACK，合法/明确 stale 才处理，释放执行锁后统一 relay outbox。管理员恢复继续只调用 tenant-scoped `_requeue_paused_run`，由它解析 Session/Invocation 与 workspace/application 并创建 durable manual intent。
 - 新增三类 Run 消息参数传播和 Run 锁竞争回归；Queue 单套件 46 passed、2 warnings，Queue + pause/resume + dispatch outbox 组合为 174 passed、4 warnings。
 - Task 10 尚未完成 waiting parent 取消、child 尽力取消、timeout 交付和 W2W/A2A 恢复扫描；没有生产部署声明。
+
+## 2026-09-23：M2 A2A Task 10 持久取消与恢复扫描（定向切片完成）
+
+- `POST /v1/runs/{run_id}/cancel` 对 `waiting_children` 父 Run 先调用 tenant-scoped cancellation service；服务按 parent Run→active waits(id) 加锁，重验 child Run/Invocation 与 session/user/application/delegation/generation 身份，在一个事务中把父 Run 与全部 active waits 标记 cancelled。路由提交后才发送父子 Redis cancel key；其他历史非等待状态仍保持 Redis cooperative cancel。
+- cancelled wait 不再属于 settlement active set，晚到 child completion 不会创建父 resume outbox；重复取消幂等返回已核验 child ID，使提交后 Redis 信号失败可以重试，跨租户或矛盾 child 身份 fail closed。
+- `ExecutionWaitRecovery` 保持一个 scheduler 扫描入口，但拆成 W2W 与 A2A 两个恢复函数。A2A 从持久 child Run/output/wait 判断终态、到期和 ready 漏 intent，复用 exact generation outbox 幂等键；timeout 先提交 schema-1 tool result，再 best-effort 发 child cancel，不伪造 child terminal/output。actionable 条件在 SQL `LIMIT` 前过滤；ready receipt 在恢复和 Runner 消费前都重验完整身份、child output 与 timeout deadline/settlement 次序，毒化记录会 fail closed 并一次关闭同一失败父 Run 的全部 active waits。
+- TDD RED 为 7 failures，分别由缺少 cancellation service、Redis-only cancel 和 W2W-only recovery 触发；审查补充的消费绕过与提前 timeout 用例也先红后绿。最终 `test_agent_delegation_service.py`、`test_agent_delegation_e2e.py`、`test_execution_waits.py`、`test_agent_delegation_runner.py`、`test_workflow.py` 组合回归为 159 passed、1 skipped、5 warnings（736.34 秒），聚焦审查修复为 8 passed、2 warnings。skip 是只在 PostgreSQL 执行的 finalize/timeout/cancel 行锁并发用例，SQLite 不被当作行锁证据；相关 Python 文件 `py_compile`、`git diff --check` 与最终独立复审 Ready: Yes 均通过。
+- 现有 scheduler job 已调用统一 `ExecutionWaitRecovery`，因此无需新建或复制第二个定时任务。Task 11–12 的完整生命周期、故障注入、兼容边界和 release gates 仍待完成；没有生产 PostgreSQL 或部署声明。

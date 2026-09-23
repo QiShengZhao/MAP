@@ -229,3 +229,15 @@
 - 恢复完成批次后下一次模型循环应从 `batch.turn + 1` 开始；重用原 turn 会多执行一个模型轮次并破坏最大轮次语义。
 - durable outbox/Queue 已保存完整 resume mode 与 generation 并在 Worker 锁内重验，但如果 Agent Worker 调 Runner 时只传布尔 `resume`，manual 与 system 两类恢复仍会在最后一跳退化成同一种请求。Worker→Runner 参数边界必须完整携带 `manual_resume` 和 `dispatch_generation`。
 - 锁竞争不是 stale：未获得 Run 锁的 initial/manual/system 消息都必须留在 PEL 等待接管；只有获得锁并核对 durable facts 后确认的错身份、错模式或旧代消息才可作为 stale 完成。
+
+## M2 A2A 持久取消与恢复扫描审计（2026-09-23）
+
+- 只写 Redis cancel key 无法终止已经释放 Worker 槽位的 `waiting_children` 父 Run；父状态与 active waits 必须先在数据库同事务变为 cancelled，child 信号只能在提交后发送。
+- parent cancellation 不能信任 wait 中的 child ID。发送 child 信号前要重读并核验 child Run、child Invocation、tenant、Session、user、application、delegation mode 和 parent lineage；任何矛盾都应回滚父取消而不是向不相关 Run 发信号。
+- late child settlement 的安全边界来自持久 wait status，而不是 Redis 时序。settlement 只选择 pending/ready；父取消把 wait 变为 cancelled 后，迟到完成天然无法创建 resume intent。
+- W2W 与 A2A 可以共享一个有界 scheduler scan 和同一 wait 表，但不能共享结果 mapper。Workflow 结果是 node outputs 集合；Agent 结果是净化后的 schema-1 content/error。扫描必须按 execution kind 显式分派，避免跨类型输出污染。
+- timeout 的父级结果与 child 控制是两个不同事实：先提交 wait `ready/timed_out` 和 exact-generation resume outbox，再 best-effort 发 child cancel；不能为了信号方便把 child Run 伪装成 cancelled，也不能在事务提交前产生外部可见控制效果。
+- PostgreSQL 的 finalize、timeout、cancel 和 repair 都遵循 parent Run→active waits(id) 锁序。SQLite 没有 `FOR UPDATE` 行锁语义，因此并发无死锁用例只在 PostgreSQL 执行；本地 SQLite skip 不能被描述为生产并发验证通过。
+- ready wait 已有 resume outbox 不代表 receipt 可信。恢复扫描可以只修漏 intent，但父 Runner 在消费前仍必须重新核验 Session、Invocation lineage、child Run、规范化 output 与原 callsite；否则 poison receipt 会绕过恢复扫描。
+- timed-out receipt 除固定 schema-1 载荷外，还必须有 `deadline_at`、`settled_at` 且满足 `deadline_at <= settled_at`。提前或无期限的 timeout 必须 fail closed，不能驱动父执行。
+- 有界扫描只选择 actionable 行，并且 poison recovery 一次关闭失败父 Run 的全部 active waits；否则同父 sibling wait 会永久悬挂，或坏行会反复占满批次。已有 resume intent 不计为新的 repair。

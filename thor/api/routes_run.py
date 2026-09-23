@@ -15,6 +15,10 @@ from thor.execution.run_creation import (
     resolve_active_application,
 )
 from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
+from thor.execution.delegation import (
+    AgentDelegationError,
+    AgentDelegationService,
+)
 from thor.runtime.agents import AgentRegistry
 from thor.platform_services.policy import PolicyService
 from thor_platform.config import settings
@@ -123,7 +127,17 @@ async def get_run(run_id: str, auth=Depends(get_auth), db=Depends(get_db)):
 @router.post("/runs/{run_id}/cancel")
 async def cancel_run(run_id: str, auth=Depends(get_auth), db=Depends(get_db)):
     await check_run_access(run_id, auth, db)
+    try:
+        child_run_ids = await AgentDelegationService.cancel_waiting_parent(
+            db, tenant_id=auth.tenant_id, parent_run_id=run_id)
+        await db.commit()
+    except AgentDelegationError as exc:
+        await db.rollback()
+        raise HTTPException(409, str(exc)) from exc
     await redis_client.set(f"cancel:run:{run_id}", "1", ex=3600)
+    for child_run_id in child_run_ids:
+        await redis_client.set(
+            f"cancel:run:{child_run_id}", "1", ex=3600)
     return {"ok": True}
 
 @router.get("/runs/{run_id}/events")

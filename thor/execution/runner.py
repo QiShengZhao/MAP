@@ -1271,6 +1271,8 @@ class Runner:
                         "delegation wait identity is inconsistent")
                 if wait.status == "pending":
                     return RunOutcome.WAITING, current
+                await ExecutionWaitService.validate_ready_run_wait(
+                    db, parent=run, wait=wait)
                 result = copy.deepcopy(wait.result)
                 if (not isinstance(result, dict)
                         or result.get("schema_version") != 1
