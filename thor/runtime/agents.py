@@ -24,10 +24,15 @@ class AgentRegistry:
         self.agents, self.agent_tools = agents, agent_tools
 
     @classmethod
-    async def load(cls, db, tenant_id):
-        rows = (await db.execute(select(AgentDef).where(
+    async def load(cls, db, tenant_id, *, application_id: str | None = None):
+        statement = select(AgentDef).where(
             AgentDef.tenant_id == tenant_id,
-            AgentDef.enabled == True))).scalars().all()
+            AgentDef.enabled == True,
+        )
+        if application_id is not None:
+            statement = statement.where(
+                AgentDef.application_id == str(application_id).strip())
+        rows = (await db.execute(statement)).scalars().all()
         agents, agent_tools, default_name = {}, [], None
         for a in rows:
             agents[a.name] = ResolvedAgent(
@@ -47,6 +52,10 @@ class AgentRegistry:
 
     def get(self, name):
         return self.agents.get(name) or self.agents[self.default_name]
+
+    def get_exact(self, name):
+        """Return only the explicitly named Agent, never the default fallback."""
+        return self.agents.get(name)
 
     def virtual_tool_schemas(self, current):
         schemas = []

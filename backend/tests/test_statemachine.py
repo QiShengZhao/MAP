@@ -23,6 +23,18 @@ async def test_legal_pause_and_resume_cycle(db_session):
 
 
 @pytest.mark.parametrize("frm,to", [
+    ("running", "waiting_children"),
+    ("waiting_children", "queued"),
+    ("waiting_children", "cancelled"),
+    ("waiting_children", "failed"),
+])
+async def test_legal_delegation_wait_transitions(db_session, frm, to):
+    rid = await _mk_run(db_session, frm)
+    await transition(db_session, rid, frm, to)
+
+
+@pytest.mark.parametrize("frm,to", [
+    ("queued", "failed"),
     ("queued", "paused"),
     ("paused", "running"),
     ("completed", "queued"),
@@ -34,6 +46,15 @@ async def test_illegal_transitions(db_session, frm, to):
         await transition(db_session, rid, frm, to)
 
 
+@pytest.mark.parametrize("to", [
+    "running", "awaiting_approval", "paused", "completed",
+])
+async def test_waiting_children_rejects_unrelated_transitions(db_session, to):
+    rid = await _mk_run(db_session, "waiting_children")
+    with pytest.raises(InvalidTransition):
+        await transition(db_session, rid, "waiting_children", to)
+
+
 async def test_cas_detects_concurrent_change(db_session):
     rid = await _mk_run(db_session, "running")
     await transition(db_session, rid, "running", "cancelled")
@@ -43,7 +64,8 @@ async def test_cas_detects_concurrent_change(db_session):
 
 def test_every_status_has_transition_entry():
     assert set(ALLOWED) == {"queued", "running", "awaiting_approval",
-                            "paused", "completed", "failed", "cancelled"}
+                            "waiting_children", "paused", "completed",
+                            "failed", "cancelled"}
 
 
 def test_transition_timestamps_match_model_timezone():

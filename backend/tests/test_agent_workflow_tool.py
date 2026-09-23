@@ -17,10 +17,11 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from thor.domain.models import WorkflowDef, WorkflowRun
+from thor.domain.execution_wait_models import ExecutionWait
+from thor.domain.models import Run, WorkflowDef, WorkflowRun
 
 TENANT_A = "wf-tool-tenant-a"
 TENANT_B = "wf-tool-tenant-b"
@@ -97,6 +98,10 @@ async def test_trigger_workflow_returns_run_id(wf_tool_env):
         assert run.tenant_id == TENANT_A
         assert run.trigger_payload["foo"] == "bar"
         assert run.trigger_payload["__trigger_depth__"] == 1
+        assert await db.scalar(select(func.count()).select_from(Run)) == 0
+        assert await db.scalar(select(func.count()).select_from(
+            ExecutionWait).where(
+                ExecutionWait.parent_execution_kind == "run")) == 0
 
 
 # ---------------------------------------------------------------- 跨租户拒绝

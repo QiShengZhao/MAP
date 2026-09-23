@@ -151,10 +151,22 @@ class RunStatus(str, enum.Enum):
     queued = "queued"; running = "running"
     awaiting_approval = "awaiting_approval"
     paused = "paused"
+    waiting_children = "waiting_children"
     completed = "completed"; failed = "failed"; cancelled = "cancelled"
+
+
+class RunExecutionMode(str, enum.Enum):
+    interactive = "interactive"
+    delegation = "delegation"
+
 
 class Run(Base):
     __tablename__ = "runs"
+    __table_args__ = (
+        CheckConstraint(
+            "execution_mode IN ('interactive', 'delegation')",
+            name="ck_runs_execution_mode"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     session_id: Mapped[str] = mapped_column(ForeignKey("sessions.id"), index=True)
@@ -164,6 +176,15 @@ class Run(Base):
     # Historical rows intentionally remain NULL after the additive migration.
     invocation_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True)
+    dispatch_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0")
+    execution_mode: Mapped[RunExecutionMode] = mapped_column(
+        Enum(RunExecutionMode, native_enum=False), nullable=False,
+        default=RunExecutionMode.interactive, server_default="interactive")
+    input_payload: Mapped[dict] = mapped_column(
+        JSON, nullable=False, default=dict, server_default="{}")
+    output_payload: Mapped[dict] = mapped_column(
+        JSON, nullable=False, default=dict, server_default="{}")
     status: Mapped[RunStatus] = mapped_column(Enum(RunStatus), default=RunStatus.queued)
     status_reason: Mapped[str] = mapped_column(Text, default="")
     agent_config: Mapped[dict] = mapped_column(JSON, default=dict)

@@ -388,6 +388,8 @@ async def test_runner_emit_passes_env_prod_to_build_run_event(
 
     runner = Runner("t1", "run-env-1", "ws1")
     await runner.emit(db_session, "tool.call", {"name": "echo"})
+    assert captured == {}
+    await runner._commit(db_session)
 
     assert captured.get("env") == "prod"
 

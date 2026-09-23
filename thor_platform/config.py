@@ -439,6 +439,8 @@ class Settings(BaseSettings):
     # ——轮换期新旧并存）。未配置时管理端拒绝录入通道密钥，绝不降级存明文。
     SECRET_ENCRYPTION_KEYS: str = ""
     RUN_LOCK_TTL: int = 900
+    AGENT_DELEGATION_MAX_DEPTH: int = 8
+    AGENT_DELEGATION_TIMEOUT_SECONDS: int = 900
     PAUSED_RUN_MAX_DAYS: int = 7
     CHECKPOINT_S3_THRESHOLD_MESSAGES: int = 150
     CHECKPOINT_INLINE_TAIL_MESSAGES: int = 20
@@ -622,6 +624,29 @@ class Settings(BaseSettings):
                     "STOREFRONT_PREVIEW_FRAME_ANCESTORS entries must be 'self' or an absolute origin")
             normalized.append(f"{parsed.scheme}://{parsed.netloc}")
         return list(dict.fromkeys(normalized))
+
+    @field_validator(
+        "AGENT_DELEGATION_MAX_DEPTH",
+        "AGENT_DELEGATION_TIMEOUT_SECONDS",
+        mode="before",
+    )
+    @classmethod
+    def _validate_positive_agent_delegation_integer(cls, value: Any) -> int:
+        if isinstance(value, bool):
+            raise ValueError("Agent delegation limits must be positive integers")
+        if isinstance(value, str):
+            try:
+                parsed = int(value.strip())
+            except ValueError as exc:
+                raise ValueError(
+                    "Agent delegation limits must be positive integers") from exc
+        elif isinstance(value, int):
+            parsed = value
+        else:
+            raise ValueError("Agent delegation limits must be positive integers")
+        if parsed <= 0:
+            raise ValueError("Agent delegation limits must be positive integers")
+        return parsed
 
     @model_validator(mode="after")
     def _production_hardening(self):

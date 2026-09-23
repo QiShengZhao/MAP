@@ -16,6 +16,9 @@ flush 变更混在一起。
 - ``commit(db)``：执行一次「本轮工作完成，可以让外部看到」的动作。默认
   实现就是现在的 ``await db.commit()``。未来共享 session 场景下可以替换成
   「不提交，只 flush，交给外层统一 commit」的策略。
+- ``commits_transaction``：声明 ``commit(db)`` 是否真的提交事务。Runner
+  只会在该值为 true 且提交成功后发布事务内缓冲的运行事件；共享 session
+  的 no-op/deferred discipline 必须显式设为 false。
 
 ``SessionDiscipline.exclusive()`` 是默认值，对应现行为：无锁、直接
 commit。Runner 不显式传入 discipline 时用的就是这个实例，所以现在的调用方
@@ -58,11 +61,14 @@ class SessionDiscipline:
     一次性获取/释放）。
 
     ``commit_fn``：替代裸 ``await db.commit()`` 的提交动作。
+
+    ``commits_transaction``：commit_fn 返回时是否已形成可见事务边界。
     """
 
     lock_factory: Callable[[], contextlib.AbstractAsyncContextManager] = field(
         default=_default_lock)
     commit_fn: Callable[[object], Awaitable[None]] = field(default=_default_commit)
+    commits_transaction: bool = True
 
     def lock(self) -> contextlib.AbstractAsyncContextManager:
         return self.lock_factory()

@@ -49,6 +49,56 @@ def _validate_execution_identity(*, execution_kind: str, execution_id: str,
     )
 
 
+async def invocation_depth(
+        db, *, tenant_id: str, invocation_id: str,
+        max_nodes: int = 1024) -> int:
+    """Return parent-edge depth after validating one tenant-scoped root.
+
+    Invocation rows are immutable in normal operation. This traversal still
+    treats the database as untrusted durable input so corrupted historical
+    chains cannot authorize a new delegation.
+    """
+    tenant_id = _required_text("tenant id", tenant_id)
+    current_id = _required_text("invocation id", invocation_id)
+    if (isinstance(max_nodes, bool) or not isinstance(max_nodes, int)
+            or max_nodes < 1):
+        raise InvocationIdentityError(
+            "invocation traversal limit must be a positive integer")
+
+    expected_root = None
+    visited: set[str] = set()
+    depth = 0
+    while True:
+        if current_id in visited:
+            raise InvocationIdentityError("invocation lineage contains a cycle")
+        if len(visited) >= max_nodes:
+            raise InvocationIdentityError(
+                "invocation lineage exceeds traversal limit")
+        visited.add(current_id)
+        row = await db.scalar(select(ExecutionInvocation).where(
+            ExecutionInvocation.id == current_id,
+            ExecutionInvocation.tenant_id == tenant_id,
+        ))
+        if row is None:
+            raise InvocationIdentityError(
+                "invocation lineage parent is missing")
+        if expected_root is None:
+            expected_root = _required_text(
+                "root invocation id", row.root_invocation_id)
+        elif row.root_invocation_id != expected_root:
+            raise InvocationIdentityError(
+                "invocation lineage has inconsistent roots")
+
+        if row.parent_invocation_id is None:
+            if row.id != expected_root or row.root_invocation_id != row.id:
+                raise InvocationIdentityError(
+                    "invocation lineage does not terminate at its root")
+            return depth
+        current_id = _required_text(
+            "parent invocation id", row.parent_invocation_id)
+        depth += 1
+
+
 class InvocationService:
     """Creates immutable Invocation rows without taking over execution state."""
 

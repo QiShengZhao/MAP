@@ -16,11 +16,13 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from thor.domain.execution_wait_models import ExecutionWait
 from thor.runtime.tools import ToolDef, ToolRegistry
 from thor_platform.config import settings
-from thor.domain.models import AgentDef, Skill, WorkflowDef
+from thor.domain.models import AgentDef, Run, Skill, WorkflowDef
 from thor.llm_runtime.model_provider import ModelResult, ToolCall
 
 TENANT = "wf-unified-tenant-1"
@@ -762,6 +764,11 @@ async def test_flag_on_really_delegates_to_runner_run_agent_turns(
     assert len(turn_calls) == 1
     assert turn_calls[0]["model"] == "gpt-4o-mini"
     assert turn_calls[0]["max_turns"] == 5
+    async with env.factory() as db:
+        assert await db.scalar(select(func.count()).select_from(Run)) == 0
+        assert await db.scalar(select(func.count()).select_from(
+            ExecutionWait).where(
+                ExecutionWait.parent_execution_kind == "run")) == 0
 
 
 async def test_flag_off_never_touches_runner(wf_env, monkeypatch):

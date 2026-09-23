@@ -79,9 +79,24 @@
 - [x] 移除 Redis Stream 盲裁剪，以原子完成协议清理 handled delivery，并从数据库事实补偿丢失投递。
 - [x] 以显式 `manual_resume` 隔离管理员 generation-0 恢复与系统正代数恢复。
 
-## 2026-09-21：M2 Agent→Agent 独立委派（设计中）
+## 2026-09-21：M2 Agent→Agent 独立委派（实施中）
 
 - [x] 核对 `ask_agent_*`、`transfer_to_*`、Run checkpoint、Invocation、wait 与 outbox 的当前边界。
-- [ ] 确认本切片只持久化 delegation，handoff 保持同一 Run 的产品语义。
-- [ ] 冻结 Agent child Run 的输入/输出、父 checkpoint、状态/代数和投递恢复契约。
-- [ ] 编写并审阅实现级设计与 TDD 计划后再修改运行时代码。
+- [x] 确认本切片只持久化 delegation，handoff 保持同一 Run 的产品语义；用户于 2026-09-22 选择方案 A。
+- [x] 冻结 Agent child Run 的输入/输出、父 checkpoint、状态/代数和投递恢复契约。
+- [x] 编写实现级设计并完成占位符、矛盾、范围和歧义自审。
+- [x] 用户于 2026-09-22 明确回复“批准规格”，完成书面规格审阅。
+- [x] 按已批准规格编写 12 个任务的 TDD 实施计划，并完成路径、类型、范围、占位符和规格覆盖自审。
+- [x] 用户的持续目标为“按文档开发”，采用 subagent-driven-development 与 TDD 开始按 12 个任务连续实施。
+- [x] Task 1：完成 0214 Run schema/state/settings/quota、PostgreSQL enum fail-closed 迁移、T17 扩展和 README 同步；规格与质量双审通过。
+- [x] Task 2：升级 checkpoint envelope 至 schema 4，实现版本化 `pending_tool_batch`、最终批次回执、提交后发布、CAS 与 schema 1–3 兼容；规格和质量复审通过，主代理最终验收为聚焦 101 passed、邻接 32 passed。
+- [x] Task 3：HTTP 与 WebSocket 共用根 Run 创建服务，原子写 Run/Invocation/Message；应用注册、Agent 定义和 Session 身份按租户/环境/应用/用户 fail closed，规格与质量复审通过。
+- [x] Task 4：完成 Run outbox、root Run 原子 intent、精确恢复、dead terminal event、lease/ACK 栅栏与提交后事件发布；规格和质量复审通过。
+- [x] Task 5：完成独立 run→run wait 创建、终态结算、超时与精确代数恢复原语；持久身份重解析、不可变公共结果、parent→wait 锁序和 exactly-one outbox 已覆盖。
+- [x] Task 6：完成精确 Agent 授权、tenant-scoped Invocation 深度校验，以及 child Run/Invocation/wait/outbox/父 checkpoint/等待态的原子创建与幂等回滚契约。
+- [x] Task 7：完成 delegation child 输入/history 隔离、exact target 重解析，以及 completed/failed/cancelled 不可变输出与 wait 原子结算；主会话 Message/summary/memory 无副作用。
+- [x] Task 8：父 Runner 持久化原 tool batch，`ask_agent_*` 启动 durable child 后真实 WAITING，并按精确 generation/wait 从原 cursor 恢复；普通工具和 handoff 不重复，失败/取消/超时 child 结果作为工具结果继续父执行。
+- [x] Task 9：RunQueue 三类模式、outbox claim-time 身份校验与管理员 manual resume 复用既有单一路径；Agent Worker 将 resume/manual-resume/generation 完整传入 Runner，旧代 stale ACK、同代接管和失锁 pending 语义已验证。
+- [x] Task 10：完成 waiting parent 持久取消、active waits 同事务取消、提交后 child 信号，以及一个扫描内独立 W2W/A2A 终态/超时/漏唤醒恢复；最终五文件组合回归 159 passed、1 个 PostgreSQL 行锁并发用例跳过，最终独立复审 Ready: Yes。
+- [x] Task 11：完成真实 outbox→Redis→Worker→Runner A2A 生命周期、多级委派、丢投/漏唤醒/重投、上下文隔离和 W2W/Agent-Workflow/transfer 兼容验收；计划套件 105 passed、广泛 Agent 回归 169 passed，最终独立复审 Ready: Yes。
+- [x] Task 12：运行静态、迁移和完整聚焦 release gates，记录可审计证据；生产部署仍不在本计划授权范围。
