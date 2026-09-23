@@ -11,6 +11,7 @@ Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数�
 - [已有 webfront 原型开发映射](docs/system-rsi/frontend-integration.md)：逐页承接现有页面，区分已挂载入口与可复用但未挂载的源码，不重新制作原型。
 - [前端标准化 V1 规格](docs/system-rsi/frontend-standardization-v1.md)：统一 Thor 工作上下文，不按用户等级分层；细化主对话页、记忆页、跨视图关联及分阶段接线，详细设计待审阅。
 - [分阶段开发与验收路线](docs/system-rsi/delivery-roadmap.md)：M0–M7 依赖、前后端交付、故障恢复及验收矩阵。
+- [Thor / Commerce 完全拆分设计](docs/app-separation/2026-09-23-thor-commerce-hard-split-design.md)：两套源码、身份、数据库、迁移、镜像和前端独立的目标与发布门禁；当前仅为待审设计，尚未实施。
 - [W2W 持久等待实现设计](docs/system-rsi/plans/2026-09-21-m2-w2w-durable-wait-design.md)：ExecutionWait、恢复代数、挂起/唤醒与故障语义。
 - [A2A 持久委派设计](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation-design.md)：`ask_agent_*` 独立 child Run、handoff 保持同一 Run 的书面规格已批准；Task 1–8 已实现 durable 创建、child 隔离和父 Runner 原批次恢复。
 - [A2A 持久委派实施计划](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation.md)：12 个测试先行任务，覆盖 0214、schema-4 checkpoint、Run outbox/wait、child 隔离、恢复代数、取消和故障补偿；Task 1–12 已完成本地实现、生命周期验收与 PostgreSQL 发布门禁。
