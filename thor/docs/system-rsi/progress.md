@@ -233,3 +233,11 @@
 - 父 Session 预置 summary 与 memory secret；实际 child/grandchild 模型 history 只含目标 instructions 和结构化 question，child 执行不会创建可见 Message 或触发 summary/memory 更新。真实 researcher child 再委派 reviewer，Invocation root/parent/callsite 正确；`AGENT_DELEGATION_MAX_DEPTH=2` 允许两级并拒绝第三级。
 - 父事件精确包含一次 `agent.delegation.created/waiting/resumed/result` 与兼容 `agent.tool.start/end`，payload 只含允许的 ID、target、generation、status 和脱敏占位。四种 child outcome、waiting-parent risk/policy quota、W2W、Agent→Workflow、Workflow Agent node 与同 Run handoff 由计划组合套件覆盖。
 - 最终生命周期/兼容/配额组合为 105 passed、5 warnings（626.43 秒）；广泛 Agent 回归为 169 passed、4 warnings（556.91 秒）；聚焦审查修复 2 passed、4 warnings，最终独立复审 Critical 0、Important 0、Ready: Yes。证据基于本地 SQLite 与 fakeredis，不是生产 PostgreSQL/Redis 或部署验证；Task 12 release gates 尚待执行。
+
+## 2026-09-23：M2 A2A Task 12 发布门禁与证据收口
+
+- 静态迁移扫描报告单 head `0214`、206 个 revision；使用隔离 pycache 的 `compileall` 与 `git diff --check` 均通过。完整聚焦回归覆盖迁移、配置、配额、root 创建、delegation service/Runner/E2E、outbox、wait、queue、checkpoint、memory、事件、session discipline、状态机和 Agent/Workflow 兼容边界，结果为 563 passed、1 skipped、5 warnings（1934.81 秒）。skip 是计划中只在特定 PostgreSQL 行锁配置下执行的并发用例，不被当作通过证据。
+- 首次真实 T17 回放在 0196 暴露 PostgreSQL 事务中毒：迁移用猜测的名称盲删不存在的唯一约束，虽然 Python 吞掉异常，事务仍为 aborted。0196 现按实际列集合识别历史 `(tenant_id, name)` 与目标 `(tenant_id, application_id, name)` 约束，只执行确定存在的 DDL，并使用 Alembic `create_unique_constraint`。独立本机 PostgreSQL 回归覆盖当前元数据 bootstrap 幂等，以及历史形态升级后再降级的精确往返，最终为 2 passed、2 warnings。
+- T17 的 0214 畸形默认值负向夹具原先生成 12 字符结果，先被 `VARCHAR(11)` 拒绝而没有进入迁移校验；现改为可存储的 11 字符拼接表达式，仍证明完整表达式必须 fail closed。delegation 行保留夹具补齐 `workspaces.tenant_id` 所需的 tenant 前置事实，避免在迁移断言前触发外键错误。
+- 最终代码在一次性本机 PostgreSQL 15 上重跑 T17，`gate_passed=true`、48 项检查无 failure；覆盖全链升级、三轮 custom-format dump/restore、固定版本升级/降级/重升级、0214 同名 schema 隔离、错误枚举绑定和畸形默认值拒绝、等待行降级拒绝、全部旧 Run 状态与代表性字段无损往返。门禁完成后临时数据库停止，不构成生产 PostgreSQL、Redis、S3 或部署验证。
+- 分支范围按创建基线审计，没有 A2A 分支提交修改 Commerce；相对 `origin/main` 显示的 Commerce 差异来自分支创建后主线新增提交。Task 1–12 至此完成；A2W/W2A、根预算、完整跨类型取消/等待、稳定公共 Workflow 输出、经历记忆、动态团队、前端拓扑和系统级 RSI 发布仍属于后续路线。

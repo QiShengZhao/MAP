@@ -41,6 +41,50 @@ def _idx_exists(bind, table: str, index_name: str) -> bool:
     return index_name in {i["name"] for i in insp.get_indexes(table)}
 
 
+def _replace_agent_defs_unique(bind, *, desired_name: str,
+                               desired_columns: tuple[str, ...],
+                               obsolete_columns: tuple[str, ...]) -> None:
+    """Replace the AgentDef identity constraint without poisoning PG txns.
+
+    Revision 0001 intentionally bootstraps from the current ORM metadata.  A
+    fresh database can therefore already have the target 0196 constraint,
+    under PostgreSQL's generated name, while an older database has the
+    predecessor constraint.  PostgreSQL marks the transaction failed after a
+    missing ``DROP CONSTRAINT`` even if Python catches the exception, so all
+    DDL decisions must be made from inspection before executing them.
+    """
+    constraints = sa.inspect(bind).get_unique_constraints("agent_defs")
+    by_columns = {
+        tuple(constraint.get("column_names") or ()): constraint.get("name")
+        for constraint in constraints
+    }
+    desired_constraint = by_columns.get(desired_columns)
+    conflicting_name = next(
+        (
+            constraint
+            for constraint in constraints
+            if constraint.get("name") == desired_name
+            and tuple(constraint.get("column_names") or ()) != desired_columns
+        ),
+        None,
+    )
+    if conflicting_name is not None:
+        raise RuntimeError(
+            f"agent_defs constraint {desired_name!r} has incompatible columns "
+            f"{conflicting_name.get('column_names')!r}"
+        )
+
+    obsolete_name = by_columns.get(obsolete_columns)
+    if obsolete_name:
+        op.drop_constraint(obsolete_name, "agent_defs", type_="unique")
+    if desired_constraint is None:
+        op.create_unique_constraint(
+            desired_name,
+            "agent_defs",
+            list(desired_columns),
+        )
+
+
 _SIMPLE_TABLES = [
     ("runs", "ix_runs_application_id"),
     ("sessions", "ix_sessions_application_id"),
@@ -62,18 +106,12 @@ def upgrade() -> None:
     if not _idx_exists(bind, "agent_defs", "ix_agent_defs_application_id"):
         op.create_index("ix_agent_defs_application_id", "agent_defs",
                         ["application_id"], unique=False)
-    for old_name in ("uq_agent_defs_tenant_name",
-                     "agent_defs_tenant_id_name_key"):
-        try:
-            op.drop_constraint(old_name, "agent_defs", type_="unique")
-        except Exception:
-            pass
-    try:
-        op.create_constraint(
-            "uq_agent_defs_tenant_app_name", "agent_defs", type_="unique",
-            columns=["tenant_id", "application_id", "name"])
-    except Exception:
-        pass
+    _replace_agent_defs_unique(
+        bind,
+        desired_name="uq_agent_defs_tenant_app_name",
+        desired_columns=("tenant_id", "application_id", "name"),
+        obsolete_columns=("tenant_id", "name"),
+    )
 
     # Simple tables: add column + index
     for table, index_name in _SIMPLE_TABLES:
@@ -86,20 +124,16 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
     for table, index_name in _SIMPLE_TABLES:
         op.drop_index(index_name, table_name=table)
         op.drop_column(table, "application_id")
 
-    try:
-        op.drop_constraint("uq_agent_defs_tenant_app_name", "agent_defs",
-                           type_="unique")
-    except Exception:
-        pass
-    try:
-        op.create_constraint(
-            "uq_agent_defs_tenant_name", "agent_defs", type_="unique",
-            columns=["tenant_id", "name"])
-    except Exception:
-        pass
+    _replace_agent_defs_unique(
+        bind,
+        desired_name="uq_agent_defs_tenant_name",
+        desired_columns=("tenant_id", "name"),
+        obsolete_columns=("tenant_id", "application_id", "name"),
+    )
     op.drop_index("ix_agent_defs_application_id", table_name="agent_defs")
     op.drop_column("agent_defs", "application_id")

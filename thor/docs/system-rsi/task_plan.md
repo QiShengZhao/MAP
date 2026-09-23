@@ -99,4 +99,4 @@
 - [x] Task 9：RunQueue 三类模式、outbox claim-time 身份校验与管理员 manual resume 复用既有单一路径；Agent Worker 将 resume/manual-resume/generation 完整传入 Runner，旧代 stale ACK、同代接管和失锁 pending 语义已验证。
 - [x] Task 10：完成 waiting parent 持久取消、active waits 同事务取消、提交后 child 信号，以及一个扫描内独立 W2W/A2A 终态/超时/漏唤醒恢复；最终五文件组合回归 159 passed、1 个 PostgreSQL 行锁并发用例跳过，最终独立复审 Ready: Yes。
 - [x] Task 11：完成真实 outbox→Redis→Worker→Runner A2A 生命周期、多级委派、丢投/漏唤醒/重投、上下文隔离和 W2W/Agent-Workflow/transfer 兼容验收；计划套件 105 passed、广泛 Agent 回归 169 passed，最终独立复审 Ready: Yes。
-- [ ] Task 12：运行静态、迁移和完整聚焦 release gates，记录可审计证据；生产部署仍不在本计划授权范围。
+- [x] Task 12：运行静态、迁移和完整聚焦 release gates，记录可审计证据；生产部署仍不在本计划授权范围。

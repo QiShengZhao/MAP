@@ -26,9 +26,9 @@ docker-compose.shop.yml
 
 ## 当前开发状态
 
-最新进度：A2A 已完成 Task 1–11 的本地实现与验收。Task 5–10 依次落地 run→run wait/result/timeout、原子 child 创建、隔离 child 执行、父原 tool batch 恢复、完整派发代数，以及持久取消/恢复扫描；Task 11 已用真实 outbox→Redis Stream→Worker→Runner 链验证 root→child→grandchild、marker 丢失重发、child 完成后漏唤醒、系统恢复和终态重投，父 Run 最终完成且没有重复 Message、事件、模型调用或记忆副作用。Task 12 release gates 尚未完成，因此当前结论是“本地 A2A 已实现并通过生命周期验收”，不是生产部署或上线声明。下方较早任务时点的未接线描述仅保留为阶段证据。
+最新进度：A2A 已完成 Task 1–12 的本地实现与发布门禁验收。Task 5–10 依次落地 run→run wait/result/timeout、原子 child 创建、隔离 child 执行、父原 tool batch 恢复、完整派发代数，以及持久取消/恢复扫描；Task 11 已用真实 outbox→Redis Stream→Worker→Runner 链验证 root→child→grandchild、marker 丢失重发、child 完成后漏唤醒、系统恢复和终态重投，父 Run 最终完成且没有重复 Message、事件、模型调用或记忆副作用。Task 12 在一次性本机 PostgreSQL 15 上完成 T17 全链升级、备份/恢复、固定版本往返和 0214 fail-closed 场景，并修复 0196 在当前元数据 bootstrap 下盲删不存在约束导致事务中毒的问题；这仍不是生产部署或上线声明。下方较早任务时点的未接线描述仅保留为阶段证据。
 
-Thor 已完成 M0 调用身份账本、M2 的 Workflow→Workflow 持久派发与等待/结果恢复切片，以及 A2A 持久委派计划 Task 1–11。0214 为 `Run` 增加委派模式、输入/输出载荷与派发代数，`waiting_children` 进入 Run 状态机和并发配额统计；schema-4 checkpoint 保存原 assistant 消息、完整有序 tool batch、cursor、结果、evidence 与完成回执，并以 CAS 和提交后发布避免 stale writer 覆盖。`ask_agent_*` 已通过真实本地派发链完成多级委派与原批次恢复；`transfer_to_*` 仍保持同一 Run，Agent→Workflow、Workflow Agent 节点与 W2W 兼容回归通过。0214 的 PostgreSQL T17 实库排练此前因本机 `127.0.0.1:55439/postgres` 拒绝连接而 fail closed；Task 12 release gates、A2W/W2A、根预算、稳定公共 Workflow 输出契约、经历记忆、动态团队、前端拓扑和 RSI 发布仍待完成，也没有生产部署声明。详细边界与验证证据见 [Thor README](thor/README.md) 和 [System RSI 路线](thor/docs/system-rsi/delivery-roadmap.md)。
+Thor 已完成 M0 调用身份账本、M2 的 Workflow→Workflow 持久派发与等待/结果恢复切片，以及 A2A 持久委派计划 Task 1–12。0214 为 `Run` 增加委派模式、输入/输出载荷与派发代数，`waiting_children` 进入 Run 状态机和并发配额统计；schema-4 checkpoint 保存原 assistant 消息、完整有序 tool batch、cursor、结果、evidence 与完成回执，并以 CAS 和提交后发布避免 stale writer 覆盖。`ask_agent_*` 已通过真实本地派发链完成多级委派与原批次恢复；`transfer_to_*` 仍保持同一 Run，Agent→Workflow、Workflow Agent 节点与 W2W 兼容回归通过。PostgreSQL T17 的 48 项检查已在临时本机实例通过，静态迁移图为单 head 0214/206 个 revision；A2W/W2A、根预算、稳定公共 Workflow 输出契约、经历记忆、动态团队、前端拓扑和 RSI 发布仍待完成，也没有生产部署声明。详细边界与验证证据见 [Thor README](thor/README.md) 和 [System RSI 路线](thor/docs/system-rsi/delivery-roadmap.md)。
 
 Task 2 本次收尾验证：checkpoint/Runner 聚焦套件 101 passed，Runner/S3 邻接回归 32 passed，均只有既有依赖弃用警告。`commit=False` 回滚不再推进调用方 checkpoint，direct save/load 会拒绝批次 turn 漂移，Runner 以已发布 checkpoint 版本拒绝逆序或冲突 publication；这是本地测试证据，不代表完整 A2A 运行时或生产部署。
 

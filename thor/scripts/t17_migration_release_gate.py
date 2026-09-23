@@ -852,6 +852,13 @@ def _delegation_row_snapshot(conn) -> list[dict]:
 
 def _seed_0213_delegation_rows(conn) -> list[dict]:
     conn.execute(text("""
+        INSERT INTO tenants (
+            id, name, slug, commerce_kind, plan, settings, created_at)
+        VALUES (
+            't17-delegation-tenant', 'T17 delegation',
+            't17-delegation-tenant', 'merchant', 'free', '{}'::json, NOW())
+    """))
+    conn.execute(text("""
         INSERT INTO workspaces (id, tenant_id, name, created_at)
         VALUES (
             't17-delegation-workspace', 't17-delegation-tenant',
@@ -1586,7 +1593,7 @@ def main() -> int:
             conn.execute(text(
                 f"ALTER TABLE {qmalformed_default}.runs "
                 "ADD COLUMN execution_mode VARCHAR(11) NOT NULL "
-                "DEFAULT ('interactive'::character varying || 'x'::text)"
+                "DEFAULT ('interactiv'::character varying || 'e'::text)"
             ))
         try:
             _alembic(malformed_default_url, "0214")
