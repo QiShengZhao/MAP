@@ -856,7 +856,11 @@ async def test_run_worker_reclaims_current_delivery_for_running_run(
         "manual_resume": False, "dispatch_generation": 0,
     }, __import__("asyncio").Semaphore(1))
 
-    assert executed == [{"resume": False}]
+    assert executed == [{
+        "resume": False,
+        "manual_resume": False,
+        "dispatch_generation": 0,
+    }]
 
 
 async def test_run_worker_acks_old_generation_for_running_run_without_execution(
@@ -953,6 +957,66 @@ async def test_workflow_worker_propagates_explicit_manual_resume(monkeypatch):
     }]
 
 
+@pytest.mark.parametrize(
+    "resume,manual_resume,generation",
+    [
+        (False, False, 0),
+        (True, True, 0),
+        (True, False, 3),
+    ],
+)
+async def test_run_worker_propagates_complete_dispatch_facts(
+        monkeypatch, resume, manual_resume, generation):
+    from thor.execution import dispatch_outbox as outbox_mod
+
+    constructed = []
+    execute_kwargs = []
+
+    class _Runner:
+        def __init__(self, *args, **kwargs):
+            constructed.append((args, kwargs))
+
+        async def execute(self, **kwargs):
+            execute_kwargs.append(kwargs)
+            return worker.RunOutcome.COMPLETED
+
+    async def _current_delivery(**kwargs):
+        return True
+
+    async def _done(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(worker, "Runner", _Runner)
+    monkeypatch.setattr(worker, "DistributedLock",
+                        lambda *args, **kwargs: _FakeLock())
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxService,
+        "is_current_run_delivery", _current_delivery)
+    monkeypatch.setattr(
+        outbox_mod.ExecutionDispatchOutboxRelay, "dispatch_due", _done)
+    monkeypatch.setattr(worker.RunQueue, "complete", _done)
+
+    await worker.handle("run-dispatch-entry", {
+        "tenant_id": "t1",
+        "run_id": "run-dispatch",
+        "workspace_id": "workspace-1",
+        "application_id": "application-1",
+        "kind": "run",
+        "resume": resume,
+        "manual_resume": manual_resume,
+        "dispatch_generation": generation,
+    }, __import__("asyncio").Semaphore(1))
+
+    assert constructed[0][0][:3] == (
+        "t1", "run-dispatch", "workspace-1")
+    assert constructed[0][1]["application_id"] == "application-1"
+    assert execute_kwargs == [{
+        "resume": resume,
+        "manual_resume": manual_resume,
+        "dispatch_generation": generation,
+    }]
+
+
 async def test_worker_lock_contention_keeps_stream_entries_pending(
         monkeypatch):
     completions = []
@@ -973,6 +1037,13 @@ async def test_worker_lock_contention_keeps_stream_entries_pending(
     await worker.handle("3-1", {
         "tenant_id": "t1", "run_id": "workflow-initial",
         "kind": "workflow", "resume": False, "dispatch_generation": 0,
+    }, sem)
+    await worker.handle("3-2", {
+        "tenant_id": "t1", "run_id": "run-parent",
+        "workspace_id": "workspace-1",
+        "application_id": "application-1",
+        "kind": "run", "resume": True, "manual_resume": False,
+        "dispatch_generation": 2,
     }, sem)
 
     assert completions == []

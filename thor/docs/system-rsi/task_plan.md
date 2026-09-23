@@ -96,4 +96,5 @@
 - [x] Task 6：完成精确 Agent 授权、tenant-scoped Invocation 深度校验，以及 child Run/Invocation/wait/outbox/父 checkpoint/等待态的原子创建与幂等回滚契约。
 - [x] Task 7：完成 delegation child 输入/history 隔离、exact target 重解析，以及 completed/failed/cancelled 不可变输出与 wait 原子结算；主会话 Message/summary/memory 无副作用。
 - [x] Task 8：父 Runner 持久化原 tool batch，`ask_agent_*` 启动 durable child 后真实 WAITING，并按精确 generation/wait 从原 cursor 恢复；普通工具和 handoff 不重复，失败/取消/超时 child 结果作为工具结果继续父执行。
-- [ ] Task 9–12：按批准实施计划继续完成 Queue/Worker generation fence、cancel/recovery、E2E 和 release gates。
+- [x] Task 9：RunQueue 三类模式、outbox claim-time 身份校验与管理员 manual resume 复用既有单一路径；Agent Worker 将 resume/manual-resume/generation 完整传入 Runner，旧代 stale ACK、同代接管和失锁 pending 语义已验证。
+- [ ] Task 10–12：按批准实施计划继续完成 cancel/recovery、E2E 和 release gates。

@@ -209,3 +209,11 @@
 - tool/handoff/delegation 的规范化 evidence 随 cursor 持久化；完成回执恢复为一次完整 turn evidence 后清除，并把下一次模型调用推进到原 turn + 1。
 - TDD 覆盖普通工具→handoff→delegation→普通工具顺序、pending/ready 重启、四种 child 结果、exact generation、消费后崩溃重投、外部提交、下一 turn 耐久化和恢复 termination。最终专项与相邻组合回归为 169 passed、4 warnings；修改模块 py_compile 和 `git diff --check` 通过。
 - Task 9 尚需把 generation、resume 与 manual-resume 事实完整贯通 Queue、Worker、scheduler 和管理员恢复入口；本地 Task 8 证据不代表端到端生产 A2A 已完成或部署。
+
+## 2026-09-23：M2 A2A Task 9 Agent 派发代数栅栏（定向切片完成）
+
+- RunQueue 和 durable outbox 在 Task 4 已实现 initial/manual/system 三态校验、mode+generation marker、claim-time tenant/workspace/application/Invocation 核对、旧代 stale 与同代 running PEL 接管；本任务复核后未建立第二套判断。
+- 修复 Agent Worker 只把 `resume` 传给 Runner 的事实丢失：现在与 WorkflowRun 一样传递 `resume`、`manual_resume` 和 `dispatch_generation`，使 Task 8 的 exact system resume 与 generation-0 manual resume 能获得完整输入。
+- Worker 仍在获取 Run 分布式锁后验证 durable delivery；锁竞争或 lease 丢失不 ACK，合法/明确 stale 才处理，释放执行锁后统一 relay outbox。管理员恢复继续只调用 tenant-scoped `_requeue_paused_run`，由它解析 Session/Invocation 与 workspace/application 并创建 durable manual intent。
+- 新增三类 Run 消息参数传播和 Run 锁竞争回归；Queue 单套件 46 passed、2 warnings，Queue + pause/resume + dispatch outbox 组合为 174 passed、4 warnings。
+- Task 10 尚未完成 waiting parent 取消、child 尽力取消、timeout 交付和 W2W/A2A 恢复扫描；没有生产部署声明。

@@ -67,7 +67,12 @@ async def handle(entry_id, task, sem):
                         context_strategy=context_strategy,
                         discipline=_lease_guarded_discipline(
                             lock, lease_lost)).execute(
-                            resume=bool(task.get("resume")))
+                            resume=bool(task.get("resume")),
+                            manual_resume=bool(
+                                task.get("manual_resume")),
+                            dispatch_generation=int(
+                                task.get("dispatch_generation") or 0),
+                        )
             handled = outcome in {
                 RunOutcome.COMPLETED, RunOutcome.FAILED,
                 RunOutcome.PAUSED, RunOutcome.CANCELLED,

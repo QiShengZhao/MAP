@@ -227,3 +227,5 @@
 - delegation service 在 Runner 内必须支持 deferred commit。child/wait/checkpoint 和父等待态若由 service 裸 `db.commit()`，会绕过 Worker 的分布式锁 token 栅栏；把提交交回 Runner 后还能让 created/waiting 与兼容 start 事件进入同一耐久边界。
 - wait 消费后的 parent `running` 不是天然 stale：若同 generation 队列消息在消费提交后因进程崩溃重投，必须用 consumed wait、checkpoint 中原调用已完成以及精确 generation 共同证明这是合法接管；否则父 Run 会永久卡住。没有这些证明的 running resume 仍 fail closed。
 - 恢复完成批次后下一次模型循环应从 `batch.turn + 1` 开始；重用原 turn 会多执行一个模型轮次并破坏最大轮次语义。
+- durable outbox/Queue 已保存完整 resume mode 与 generation 并在 Worker 锁内重验，但如果 Agent Worker 调 Runner 时只传布尔 `resume`，manual 与 system 两类恢复仍会在最后一跳退化成同一种请求。Worker→Runner 参数边界必须完整携带 `manual_resume` 和 `dispatch_generation`。
+- 锁竞争不是 stale：未获得 Run 锁的 initial/manual/system 消息都必须留在 PEL 等待接管；只有获得锁并核对 durable facts 后确认的错身份、错模式或旧代消息才可作为 stale 完成。
