@@ -154,7 +154,7 @@ async def test_real_http_authorization_pagination_and_cancel(client, db_session)
 
 
 def test_0196_upgrade_idempotence_and_downgrade_preserves_audit(tmp_path):
-    source = Path(__file__).resolve().parents[1] / "alembic/versions/20260910_0196_storefront_schedule_cancellation.py"
+    source = Path(__file__).resolve().parents[2] / "thor/alembic/versions/20260910_0196_storefront_schedule_cancellation.py"
     spec = importlib.util.spec_from_file_location("storefront_0196", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -174,7 +174,7 @@ def test_0196_upgrade_idempotence_and_downgrade_preserves_audit(tmp_path):
 
 
 def test_0205_upgrade_backfills_legacy_operation_keys_and_replays(tmp_path):
-    source = Path(__file__).resolve().parents[1] / "alembic/versions/20260911_0205_storefront_schedule_operation_key.py"
+    source = Path(__file__).resolve().parents[2] / "thor/alembic/versions/20260911_0205_storefront_schedule_operation_key.py"
     spec = importlib.util.spec_from_file_location("storefront_0205", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -288,9 +288,9 @@ async def test_wall_clock_tick_without_overriding_worker_time(db_session, manual
 async def test_owner_release_upgrades_legacy_schedule_columns(tmp_path):
     from sqlalchemy.ext.asyncio import create_async_engine
     from thor_platform.db_bindings import ERP
-    from thor.scripts import commerce_schema_release as release
+    from MAPstore.scripts import commerce_schema_release as release
 
-    source = Path(__file__).resolve().parents[1] / "alembic/versions/20260910_0193_storefront_publication.py"
+    source = Path(__file__).resolve().parents[2] / "thor/alembic/versions/20260910_0193_storefront_publication.py"
     spec = importlib.util.spec_from_file_location("storefront_0193", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

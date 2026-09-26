@@ -119,6 +119,8 @@ async def root_identity(db_session):
 async def test_shared_service_atomically_creates_consistent_root_facts(
     db_session, root_identity, monkeypatch,
 ):
+    monkeypatch.setattr(settings, "ENV", "dev")
+    monkeypatch.setattr(settings, "THOR_AGENT_ENV", "sim")
     identity = root_identity
     enqueue_calls = []
     real_enqueue = ExecutionDispatchOutboxService.enqueue_run
@@ -166,6 +168,7 @@ async def test_shared_service_atomically_creates_consistent_root_facts(
     assert invocation.execution_kind == "run"
     assert invocation.execution_id == run.id
     assert invocation.application_id == run.application_id
+    assert invocation.environment == "sim"
     assert invocation.target_kind == "agent"
     assert invocation.target_id == identity.agent.definition_id
     assert invocation.definition_digest == result.definition_digest
@@ -492,7 +495,8 @@ async def test_websocket_message_handler_delegates_to_shared_service(
     monkeypatch.setattr(
         ExecutionDispatchOutboxRelay, "dispatch_due", fake_relay,
     )
-    monkeypatch.setattr(settings, "ENV", "sim")
+    monkeypatch.setattr(settings, "ENV", "dev")
+    monkeypatch.setattr(settings, "THOR_AGENT_ENV", "sim")
     frames = []
 
     async def send_json(frame):
@@ -523,7 +527,7 @@ async def test_websocket_message_handler_delegates_to_shared_service(
     assert calls[0]["application_id"] == "app-root"
     assert calls[0]["input_text"] == "From WebSocket"
     assert resolved == [
-        ("app-root", identity.tenant.id, settings.ENV),
+        ("app-root", identity.tenant.id, "sim"),
         ("agent", identity.tenant.id, "app-root"),
     ]
     assert queued == []
@@ -591,7 +595,8 @@ async def test_http_message_route_delegates_to_same_shared_service(
     monkeypatch.setattr(
         ExecutionDispatchOutboxRelay, "dispatch_due", fake_relay,
     )
-    monkeypatch.setattr(settings, "ENV", "sim")
+    monkeypatch.setattr(settings, "ENV", "dev")
+    monkeypatch.setattr(settings, "THOR_AGENT_ENV", "sim")
     credentials = {"email": "route-run@example.com", "password": "Str0ng!Passw0rd"}
     registration = await client.post(
         "/v1/auth/register",

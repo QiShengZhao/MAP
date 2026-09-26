@@ -25,7 +25,7 @@ from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.d4_openapi_models import (WebhookDelivery,
                                           WebhookSubscription)
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor.security.secret_box import (SecretBox, SecretBoxError,
                                      require_secret_box)
 from MAPstore.services.shop_erp.audit import record_audit
@@ -502,7 +502,7 @@ async def dispatch_outbox_webhooks(db, *, limit: int = 100) -> int:
 async def webhook_dispatch_loop(interval: float = 15.0) -> None:
     """后台轮询 outbox；投递失败不终止后续轮询。"""
     from thor_platform.db import session_for
-    from thor_platform.db_bindings import ERP
+    from MAPstore.core.db_bindings import ERP
 
     while True:
         try:

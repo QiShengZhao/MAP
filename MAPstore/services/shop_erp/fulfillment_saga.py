@@ -17,7 +17,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from thor_platform.db import session_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpFulfillmentBatch, ErpFulfillmentItem
 from MAPstore.backend.domain.fulfillment_saga_models import (
     ErpFulfillmentSaga,

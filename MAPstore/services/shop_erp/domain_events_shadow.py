@@ -44,7 +44,7 @@ from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from thor.data.eventbus.avro_serde import avro_decode
 from thor.data.eventbus.kafka_client import _security_kwargs
 from thor_platform import db as db_mod
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 
 log = logging.getLogger("eventbus.domain_events_shadow")
 

@@ -6,8 +6,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import CreateTable
-from scripts.product_types_schema_release import COLUMNS, NEW_TABLES, Base, migrate, targets
-from thor.platform.infra.owned_schema import apply_owner_scoped_rls
+from MAPstore.scripts.product_types_schema_release import COLUMNS, NEW_TABLES, Base, migrate, targets
+from MAPstore.core.owned_schema import apply_owner_scoped_rls
 
 
 def test_release_rejects_platform_connections(monkeypatch):

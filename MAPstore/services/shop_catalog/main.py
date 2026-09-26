@@ -13,9 +13,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from thor_platform.config import settings
-from thor_platform.db_bindings import CATALOG
+from MAPstore.core.db_bindings import CATALOG
 from thor.governance.readiness import check_readiness
-from thor.platform.infra.ai_crawler import AICrawlerMiddleware
+from MAPstore.services.shop_catalog.ai_crawler import AICrawlerMiddleware
 from thor_platform.observability.tracing import setup_tracing
 from thor_platform.observability.http_contract import install_http_contract
 from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware

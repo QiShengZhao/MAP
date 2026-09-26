@@ -177,6 +177,8 @@ spec:
             - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_KEYS, optional: true } } }
             - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: REDIS_URL } } }
             - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-order-env, key: INTERNAL_TOKEN } } }
+            - { name: COMMERCE_AFTER_SALES_HMAC_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: COMMERCE_AFTER_SALES_HMAC_KEY } } }
+            - { name: COMMERCE_AFTER_SALES_REPLAY_REDIS_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: COMMERCE_AFTER_SALES_REPLAY_REDIS_URL } } }
             - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
             - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
             - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
@@ -316,7 +318,7 @@ spec:
         - name: commerce-schema-release
           image: ghcr.io/qishengzhao/shop-order:latest
           workingDir: /srv/backend
-          command: ["python", "scripts/commerce_schema_release.py", "apply-and-verify"]
+          command: ["python", "-m", "MAPstore.scripts.commerce_schema_release", "apply-and-verify"]
           env:
             - { name: ENV, value: "production" }
             - { name: SERVICE_ROLE, value: "commerce-schema-release" }
@@ -466,6 +468,7 @@ spec:
             - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_KEYS, optional: true } } }
             - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: REDIS_URL } } }
             - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-erp-env, key: INTERNAL_TOKEN } } }
+            - { name: COMMERCE_AFTER_SALES_HMAC_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: COMMERCE_AFTER_SALES_HMAC_KEY } } }
             - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
             - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }

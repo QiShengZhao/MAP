@@ -16,7 +16,7 @@ from MAPstore.backend.domain.commerce_order_models import (
 )
 from MAPstore.backend.domain.order_models import CheckoutSaga
 from thor_platform.db import session_for
-from thor_platform.db_bindings import ORDER
+from MAPstore.core.db_bindings import ORDER
 from thor.platform.infra.service_client import catalog_client
 from thor.platform.infra.erp_marketing_client import erp_marketing_client
 from MAPstore.services.shop_order import order_statemachine as osm

@@ -19,7 +19,7 @@ from MAPstore.services.shop_catalog.content_products_api import (
 from MAPstore.services.shop_catalog.content_governance_api import (
     next_platform_content_status)
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import CATALOG
+from MAPstore.core.db_bindings import CATALOG
 from thor.platform.infra.service_client import order_client
 
 

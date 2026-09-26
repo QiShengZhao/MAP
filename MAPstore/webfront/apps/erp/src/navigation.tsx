@@ -11,17 +11,17 @@ export interface ErpWorkspaceTab {
 }
 export const ERP_NAVIGATION: ErpNavItem[] = [
   { route: "/screen", label: "经营大屏", section: "经营", legacySection: "经营", permission: "erp.analytics", description: "经营指挥中心：销售趋势、库存、履约与风险监控", keywords: ["大屏", "指挥中心", "看板"], apiMethods: ["statsOverview", "statsTrend", "commerceOverview", "opsHealth", "channelConnections"], status: "ready", end: true },
-  { route: "/", label: "工作台", section: "经营", legacySection: "经营", permission: "erp.read", description: "今天要处理什么，下一步去哪里", apiMethods: [], status: "ready", end: true },
-  { route: "/exceptions", label: "异常待办", section: "经营", legacySection: "经营", permission: "erp.read", description: "跟进失败任务与经营异常", apiMethods: [], status: "ready", end: true },
-  { route: "/stock", label: "商品中心", section: "商品", legacySection: "商品", permission: "erp.inventory", description: "导入商品、维护规格与库存、审核上架", apiMethods: [], status: "ready", end: true },
-  { route: "/sourcing", label: "采购与供应", section: "商品", legacySection: "商品", permission: "erp.sourcing", description: "供应商、采购单与批发业务", apiMethods: [], status: "ready", end: true },
-  { route: "/orders", label: "订单中心", section: "履约", legacySection: "履约", permission: "erp.fulfillment", description: "查单、售后、拆单与补发", apiMethods: [], status: "ready", end: true },
-  { route: "/logistics", label: "发货与物流", section: "履约", legacySection: "履约", permission: "erp.fulfillment", description: "打单、跟踪包裹与生成贸易单据", apiMethods: [], status: "ready", end: true },
-  { route: "/customers", label: "客户与客服", section: "客户", legacySection: "客户", permission: "erp.customers", description: "客户档案、客服接待、会员与通知", apiMethods: [], status: "ready", end: true },
-  { route: "/marketing", label: "营销运营", section: "增长", legacySection: "增长", permission: "erp.store", description: "活动、客户触达与优惠券", apiMethods: [], status: "ready", end: true },
-  { route: "/store", label: "店铺与渠道", section: "增长", legacySection: "增长", permission: "erp.store", description: "入驻资料、销售渠道、结算与公共内容", apiMethods: [], status: "ready", end: true },
-  { route: "/stats", label: "经营分析", section: "经营", legacySection: "经营", permission: "erp.analytics", description: "销售趋势、经营报表与数据分析", apiMethods: [], status: "ready", end: true },
-  { route: "/tools", label: "系统工具", section: "自动化", legacySection: "自动化", permission: "erp.analytics", description: "系统对接、批量数据迁移与数据资产", apiMethods: [], status: "ready", end: true },
+  { route: "/", label: "工作台", section: "经营", legacySection: "经营", permission: "erp.read", description: "今天要处理什么，下一步去哪里", apiMethods: ["statsOverview"], status: "ready", end: true },
+  { route: "/exceptions", label: "异常待办", section: "经营", legacySection: "经营", permission: "erp.read", description: "跟进失败任务与经营异常", apiMethods: ["erpEvents"], status: "ready", end: true },
+  { route: "/stock", label: "商品中心", section: "商品", legacySection: "商品", permission: "erp.inventory", description: "导入商品、维护规格与库存、审核上架", apiMethods: ["products"], status: "ready", end: true },
+  { route: "/sourcing", label: "采购与供应", section: "商品", legacySection: "商品", permission: "erp.sourcing", description: "供应商、采购单与批发业务", apiMethods: ["suppliers"], status: "ready", end: true },
+  { route: "/orders", label: "订单中心", section: "履约", legacySection: "履约", permission: "erp.fulfillment", description: "查单、售后、拆单与补发", apiMethods: ["shopOrders"], status: "ready", end: true },
+  { route: "/logistics", label: "发货与物流", section: "履约", legacySection: "履约", permission: "erp.fulfillment", description: "打单、跟踪包裹与生成贸易单据", apiMethods: ["logisticsShipments"], status: "ready", end: true },
+  { route: "/customers", label: "客户与客服", section: "客户", legacySection: "客户", permission: "erp.customers", description: "客户档案、客服接待、会员与通知", apiMethods: ["crmContacts"], status: "ready", end: true },
+  { route: "/marketing", label: "营销运营", section: "增长", legacySection: "增长", permission: "erp.store", description: "活动、客户触达与优惠券", apiMethods: ["marketingOverview"], status: "ready", end: true },
+  { route: "/store", label: "店铺与渠道", section: "增长", legacySection: "增长", permission: "erp.store", description: "入驻资料、销售渠道、结算与公共内容", apiMethods: ["erpShopProfile"], status: "ready", end: true },
+  { route: "/stats", label: "经营分析", section: "经营", legacySection: "经营", permission: "erp.analytics", description: "销售趋势、经营报表与数据分析", apiMethods: ["statsOverview"], status: "ready", end: true },
+  { route: "/tools", label: "系统工具", section: "自动化", legacySection: "自动化", permission: "erp.analytics", description: "系统对接、批量数据迁移与数据资产", apiMethods: ["merchantApiKeys"], status: "ready", end: true },
 ];
 export const ERP_WORKSPACE_TABS: Record<string, ErpWorkspaceTab[]> = {
   "/stock": [

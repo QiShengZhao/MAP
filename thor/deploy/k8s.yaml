@@ -39,14 +39,15 @@ spec:
   template:
     metadata: { labels: { app: api } }
     spec:
-      serviceAccountName: agent-platform
+      serviceAccountName: thor
       containers:
         - name: api
           image: thor:latest
-          command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000"]
+          command: [uvicorn, "thor.platform.main:app", --host, 0.0.0.0, --port, "8000"]
           envFrom: [{ secretRef: { name: platform-env } }]
           env:
             - { name: KUBE_IN_CLUSTER, value: "true" }
+            - { name: THOR_AGENT_ENV, value: "prod" }
             - { name: CATALOG_DATABASE_URL, value: "" }
             - { name: ORDER_DATABASE_URL, value: "" }
             - { name: SUPPORT_DATABASE_URL, value: "" }
@@ -68,14 +69,15 @@ spec:
   template:
     metadata: { labels: { app: worker } }
     spec:
-      serviceAccountName: agent-platform
+      serviceAccountName: thor
       containers:
         - name: worker
           image: thor:latest
-          command: [python, -m, agent.execution.worker]
+          command: [python, -m, thor.execution.worker]
           envFrom: [{ secretRef: { name: platform-env } }]
           env:
             - { name: KUBE_IN_CLUSTER, value: "true" }
+            - { name: THOR_AGENT_ENV, value: "prod" }
             - { name: WORKER_CONCURRENCY, value: "4" }
 ---
 apiVersion: apps/v1
@@ -90,7 +92,7 @@ spec:
       containers:
         - name: scheduler
           image: thor:latest
-          command: [python, -m, app.scheduling.scheduler]
+          command: [python, -m, thor.scheduling.scheduler]
           envFrom: [{ secretRef: { name: platform-env } }]
           env:
             - { name: CATALOG_DATABASE_URL, value: "" }
@@ -110,11 +112,11 @@ spec:
   template:
     metadata: { labels: { app: sandbox-reaper } }
     spec:
-      serviceAccountName: agent-platform
+      serviceAccountName: thor
       containers:
         - name: reaper
           image: thor:latest
-          command: [python, -m, app.runtime.sandbox_reaper]
+          command: [python, -m, thor.llm_runtime.sandbox_reaper]
           envFrom: [{ secretRef: { name: platform-env } }]
           env: [{ name: KUBE_IN_CLUSTER, value: "true" }]
 ---
@@ -130,7 +132,7 @@ spec:
       containers:
         - name: reporter
           image: thor:latest
-          command: [python, -m, app.platform_services.billing_reporter]
+          command: [python, -m, thor.platform_services.billing_reporter]
           envFrom: [{ secretRef: { name: platform-env } }]
 ---
 apiVersion: apps/v1
@@ -145,7 +147,7 @@ spec:
       containers:
         - name: monitor
           image: thor:latest
-          command: [python, -m, app.platform_services.burn_monitor]
+          command: [python, -m, thor.platform_services.burn_monitor]
           envFrom: [{ secretRef: { name: platform-env } }]
 ---
 apiVersion: v1

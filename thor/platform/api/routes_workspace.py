@@ -39,7 +39,8 @@ async def list_workspace_sessions(workspace_id: str, auth=Depends(get_auth),
         .where(Session.tenant_id == auth.tenant_id,
                Session.workspace_id == workspace_id)
         .order_by(Session.created_at.desc()))).scalars().all()
-    return [{"id": s.id, "title": s.title, "created_at": s.created_at}
+    return [{"id": s.id, "title": s.title, "created_at": s.created_at,
+             "application_id": s.application_id}
             for s in rows]
 
 class AddMemberReq(BaseModel):

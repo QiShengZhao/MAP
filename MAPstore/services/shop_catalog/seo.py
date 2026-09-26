@@ -27,7 +27,7 @@ from sqlalchemy import func, select
 from thor_platform.config import settings
 from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopCategory
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import CATALOG
+from MAPstore.core.db_bindings import CATALOG
 from thor_platform.simple_cache import cached
 from thor.platform.infra.service_client import platform_client
 
@@ -51,13 +51,22 @@ STORE_EMAIL = "support@metaflowing.com"   # 与商城前台页面展示的客服
 # owned by MAPstore and must not read the removed backend/app/static/store tree.
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _MAPSTORE_STATIC = _REPO_ROOT / "MAPstore" / "static"
+_ROBOTS = _MAPSTORE_STATIC / "robots.txt"
 _JSONLD_HOOK = "<!--SEO_JSON_LD-->"       # 静态首页注入占位符
 _CACHE_TTL = 60.0                          # 商品/列表/分类只读数据缓存（秒）
 
-# AI 爬虫 UA 识别复用 app.infra.ai_crawler（单一事实源，含中间件/埋点）
+
+@router.get("/robots.txt", include_in_schema=False)
+@router.head("/robots.txt", include_in_schema=False)
+async def commerce_robots():
+    if not _ROBOTS.is_file():
+        raise HTTPException(404, "robots policy not found")
+    return FileResponse(_ROBOTS, media_type="text/plain")
+
+# AI 爬虫 UA 与 Catalog 中间件使用 Commerce 自有单一事实源。
 # 社交爬虫另册：要 SSR 壳，但不进 AI_CRAWLER_UAS / GA AI 指标
-from thor.platform.infra.ai_crawler import detect_ai_crawler
-from thor.platform.infra.social_crawler import detect_social_crawler
+from MAPstore.services.shop_catalog.ai_crawler import detect_ai_crawler
+from MAPstore.services.shop_catalog.social_crawler import detect_social_crawler
 
 _STORE_OG_TITLE = "MAP Shop · 青花瓷跨境商城"
 _STORE_OG_DESC = (

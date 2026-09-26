@@ -76,7 +76,7 @@ from MAPstore.backend.domain.marketing_models import (
     MarketingDelivery, MarketingEvent,
 )
 from thor_platform.db import get_db_for, session_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.order_client import erp_order_client
 from thor_platform.object_storage import object_storage
 from thor_platform.redis_client import redis_client
@@ -5837,7 +5837,8 @@ async def refund_shop_order(order_id: str, req: ShopOrderRefundIn | None = None,
             raise HTTPException(404, "order not found")
         return await erp_order_client.refund_order(
             order_id, auth.tenant_id,
-            (req.amount_cents or 0) if req else 0, db=db)
+            (req.amount_cents or 0) if req else 0,
+            actor_id=auth.user_id, db=db)
 
 
 def _shop_refund_public(rr: dict, order: dict, buyer) -> dict:

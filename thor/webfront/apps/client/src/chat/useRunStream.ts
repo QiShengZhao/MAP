@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subscribeRun, useAuth, type RunEvent, type RunStatus } from "@thor/shared";
 import { useI18n } from "../i18n";
+import { delegationStatus, reduceDelegationNotice } from "./delegationState";
 
 export type ChatItem =
   | { key: string; kind: "user"; text: string }
@@ -14,7 +15,7 @@ export type ChatItem =
       result?: unknown;
       failed?: boolean;
     }
-  | { key: string; kind: "event"; text: string };
+  | { key: string; kind: "event"; text: string; seq?: number };
 
 export interface PendingApproval {
   approval_id: string;
@@ -61,6 +62,18 @@ export function useRunStream() {
     (e: RunEvent) => {
       const data = (e.data ?? {}) as Record<string, unknown>;
       setItems((prev) => {
+        if (e.type.startsWith("agent.delegation.")) {
+          const target = String(data.target ?? "agent");
+          const state = String(data.status ?? "unknown");
+          const label = e.type === "agent.delegation.created"
+            ? t("chat.delegationCreated", { target })
+            : e.type === "agent.delegation.waiting"
+              ? t("chat.delegationWaiting", { target })
+              : e.type === "agent.delegation.resumed"
+                ? t("chat.delegationResumed", { target })
+                : t("chat.delegationResult", { target, state });
+          return reduceDelegationNotice(prev, e, label);
+        }
         const next = [...prev];
         switch (e.type) {
           case "model.delta": {
@@ -125,6 +138,8 @@ export function useRunStream() {
         setStatus("awaiting_approval");
       }
       if (e.type in STATUS_EVENT) setStatus(STATUS_EVENT[e.type]);
+      const delegatedStatus = delegationStatus(e.type);
+      if (delegatedStatus) setStatus(delegatedStatus);
       if (e.type === "run.resumed") setApproval(null);
     },
     [t],

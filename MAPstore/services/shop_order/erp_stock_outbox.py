@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 
 from thor_platform.db import session_for
-from thor_platform.db_bindings import ORDER
+from MAPstore.core.db_bindings import ORDER
 from MAPstore.backend.domain.order_models import OrderErpStockOutbox
 
 log = logging.getLogger("shop_order.erp_stock_outbox")

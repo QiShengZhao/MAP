@@ -15,7 +15,7 @@ from sqlalchemy import or_, select
 
 from thor_platform.config import settings
 from thor_platform.db import get_db_for, set_service_context
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor.platform.infra.trace import get_trace_id
 from MAPstore.runtime.auth import AuthContext
 from thor_platform.observability.shop_t15_signals import (

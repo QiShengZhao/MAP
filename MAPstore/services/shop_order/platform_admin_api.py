@@ -13,7 +13,7 @@ from thor_platform.config import settings
 from MAPstore.backend.domain.commerce_order_models import Order, RefundRequest, ShopFunnelEvent
 from MAPstore.backend.domain.order_models import OrderErpStockOutbox
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import ORDER
+from MAPstore.core.db_bindings import ORDER
 from MAPstore.contracts import order as order_contract
 
 
@@ -575,9 +575,9 @@ async def order_admin_dispatch(path: str, request: Request,
     """
     from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, RefundRequest, ReturnRequest, ShippingZone, TaxRule, PaymentChannel, ShopCoupon, Shipment, TrackingEvent, SellerLedgerEntry, SellerPayout
     from MAPstore.services.shop_order.erp_internal_api import (
-        CouponIn, OrderRefundIn, PaymentMethodUpsertIn, RefundApprovalIn, ShipmentCreateIn,
+        CouponIn, PaymentMethodUpsertIn, RefundApprovalIn, ShipmentCreateIn,
         ShipmentLineIn, TaxRuleUpsertIn, coupon_usages, create_coupon,
-        delete_coupon, list_coupons, list_payouts, refund_order,
+        delete_coupon, list_coupons, list_payouts,
         approve_refund_request, apply_payout_webhook, settle_payout, settlement_ledger,
         settlement_summary, tenant_orders,
         update_coupon, upsert_payment_method_internal)
@@ -668,8 +668,9 @@ async def order_admin_dispatch(path: str, request: Request,
                             media_type="text/csv",
                             headers={"Content-Disposition": "attachment; filename=orders_export.csv"})
         if len(parts) == 3 and parts[2] == "refund" and method == "POST":
-            return await refund_order(parts[1], OrderRefundIn(
-                amount_cents=int(body.get("amount_cents", 0))), tenant_id=tid, db=db)
+            # The old platform-admin adapter has only the shared service
+            # token. Money mutations must enter through the signed ERP route.
+            raise HTTPException(403, "store operations require a dedicated store account")
         if len(parts) == 3 and parts[2] == "ship" and method == "POST":
             from MAPstore.services.shop_order.erp_internal_api import create_shipment
             # Platform admin is globally authorized. Resolve the Order-owned

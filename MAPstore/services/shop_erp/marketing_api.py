@@ -11,7 +11,7 @@ from sqlalchemy import case, select, update, func, or_
 from sqlalchemy.exc import IntegrityError
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor_platform.config import settings
 from thor_platform.db_base import uid
 from MAPstore.backend.domain.marketing_models import MarketingSegment, MarketingTemplate, MarketingTemplateRevision, MarketingCampaign, MarketingFlow, FlowEnrollment, MarketingEvent, MarketingDelivery, MarketingConsent, MarketingConsentHistory, MarketingProviderFeedbackReceipt

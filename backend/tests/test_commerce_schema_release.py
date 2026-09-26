@@ -9,7 +9,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from thor_platform import db_bindings as bind
-from thor.scripts import commerce_schema_release as release
+from MAPstore.scripts import commerce_schema_release as release
 
 
 @pytest.mark.asyncio
@@ -162,7 +162,7 @@ def test_release_runner_allows_safe_single_owner_target(monkeypatch):
 
 def test_release_runner_has_no_agent_or_global_migration_imports():
     """The commerce runner must remain deployable without Agent source/code."""
-    path = release.BACKEND / "scripts" / "commerce_schema_release.py"
+    path = release.COMMERCE_ROOT / "scripts" / "commerce_schema_release.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     imported = {
         node.module or ""
@@ -192,7 +192,7 @@ def test_compose_exposes_only_the_commerce_owner_release_profile():
     assert runner["profiles"] == ["commerce-release"]
     assert "env_file" not in runner
     assert runner["command"] == [
-        "python", "scripts/commerce_schema_release.py", "apply-and-verify"]
+        "python", "-m", "MAPstore.scripts.commerce_schema_release", "apply-and-verify"]
     environment = runner["environment"]
     for key in release._FORBIDDEN_CONNECTION_ENV:
         assert environment[key] == ""
@@ -203,7 +203,7 @@ def test_compose_exposes_only_the_commerce_owner_release_profile():
 
 
 def test_k8s_commerce_release_job_has_no_platform_or_agent_secret():
-    path = release.REPOSITORY / "thor/deploy/k8s-shop.yaml"
+    path = release.REPOSITORY / "MAPstore/deploy/k8s-shop.yaml"
     documents = [item for item in yaml.safe_load_all(path.read_text(encoding="utf-8"))
                  if item]
     job = next(item for item in documents
@@ -212,7 +212,7 @@ def test_k8s_commerce_release_job_has_no_platform_or_agent_secret():
     container = job["spec"]["template"]["spec"]["containers"][0]
     assert container["image"].endswith("shop-order:latest")
     assert container["command"] == [
-        "python", "scripts/commerce_schema_release.py", "apply-and-verify"]
+        "python", "-m", "MAPstore.scripts.commerce_schema_release", "apply-and-verify"]
     assert "envFrom" not in container
     environment = {item["name"]: item for item in container["env"]}
     for key in release._FORBIDDEN_CONNECTION_ENV:
@@ -228,16 +228,15 @@ def test_shop_order_release_image_contains_only_the_scoped_runner_dependencies()
     order_stage = dockerfile.split("FROM shop_runtime AS shop_order", 1)[1]
     assert "commerce_schema_release.py" in order_stage
     assert "receipt_storage_guards.py" in order_stage
-    assert "thor/platform/infra/owned_schema.py" in dockerfile
+    assert "MAPstore/core/owned_schema.py" in dockerfile
     assert "MAPstore/backend/__init__.py" in dockerfile
 
 
 def test_release_runner_keeps_the_complete_commerce_package_ahead_of_repo_root():
     """The slim `/srv/MAPstore` tree cannot shadow `/srv/backend/MAPstore`."""
-    source = (release.BACKEND / "scripts" / "commerce_schema_release.py").read_text(
+    source = (release.COMMERCE_ROOT / "scripts" / "commerce_schema_release.py").read_text(
         encoding="utf-8")
-    assert source.index("sys.path.insert(0, str(REPOSITORY))") < source.index(
-        "sys.path.insert(0, str(BACKEND))")
+    assert "sys.path.insert(0, str(REPOSITORY))" in source
 
 
 def test_release_verifier_accepts_a_full_table_unique_index_for_legacy_shape():

@@ -166,7 +166,7 @@ async def create_root_run(
             execution_kind="run",
             execution_id=run.id,
             application_id=application_id,
-            environment=settings.ENV,
+            environment=settings.THOR_AGENT_ENV,
             task_revision=0,
             target_kind="agent",
             target_id=target_id,

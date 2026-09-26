@@ -16,7 +16,7 @@ from sqlalchemy import select
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.d4_openapi_models import MerchantApiKey
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor.platform.platform_services.ratelimit import (RateLimitUnavailable,
                                               allow_distributed)
 from MAPstore.services.shop_erp.audit import record_audit

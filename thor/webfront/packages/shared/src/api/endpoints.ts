@@ -2,6 +2,7 @@ import { platformCommerceApi } from "./platformCommerce";
 import type { ApiClient } from "./client";
 import type {
   AdminRun,
+  ApplicationRef,
   AdminShopList,
   AdminShopSettlement,
   Agent,
@@ -84,13 +85,15 @@ export function userApi(api: ApiClient) {
       api.get<Session[]>(`/v1/workspaces/${workspaceId}/sessions`),
     listMessages: (sessionId: string) =>
       api.get<Message[]>(`/v1/sessions/${sessionId}/messages`),
+    listApplications: () =>
+      api.get<{ applications: ApplicationRef[] }>("/v1/applications"),
 
     // runs
     sendMessage: (payload: {
       workspace_id: string;
       session_id?: string;
+      application_id: string;
       content: string;
-      agent_id?: string;
     }) => api.post<{ run_id: string; session_id: string }>("/v1/messages", payload),
     getRun: (runId: string) => api.get<Run>(`/v1/runs/${runId}`),
     cancelRun: (runId: string) => api.post<void>(`/v1/runs/${runId}/cancel`),

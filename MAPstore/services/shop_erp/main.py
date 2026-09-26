@@ -10,13 +10,16 @@
 """
 from contextlib import asynccontextmanager
 import asyncio
+import mimetypes
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from thor_platform.config import settings
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor.governance.readiness import check_readiness
 from thor_platform.observability.tracing import setup_tracing
 from thor_platform.observability.http_contract import install_http_contract
@@ -153,6 +156,46 @@ app.include_router(marketing_api.internal_router)
 app.include_router(fulfillment_rules_api.router)
 app.include_router(yunexpress_api.router)
 app.include_router(trade_documents_api.router)
+
+
+_ERP_STATIC_ROOT = (Path(__file__).resolve().parents[2] / "static" / "erp").resolve()
+
+
+def _erp_static_file(rest: str) -> Path:
+    if ".." in Path(rest).parts:
+        raise HTTPException(404, "not found")
+    target = (_ERP_STATIC_ROOT / rest).resolve()
+    if not target.is_relative_to(_ERP_STATIC_ROOT):
+        raise HTTPException(404, "not found")
+    if rest and target.is_file():
+        return target
+    if rest and Path(rest).suffix:
+        raise HTTPException(404, "not found")
+    entry = _ERP_STATIC_ROOT / "index.html"
+    if not entry.is_file():
+        raise HTTPException(404, "not found")
+    return entry
+
+
+@app.get("/erp", include_in_schema=False)
+@app.head("/erp", include_in_schema=False)
+async def erp_entry():
+    return RedirectResponse("/erp/")
+
+
+@app.get("/erp/{rest:path}", include_in_schema=False)
+async def erp_spa(rest: str):
+    return FileResponse(_erp_static_file(rest))
+
+
+@app.head("/erp/{rest:path}", include_in_schema=False)
+async def erp_spa_head(rest: str):
+    target = _erp_static_file(rest)
+    media_type, _ = mimetypes.guess_type(target.name)
+    headers = {"Content-Length": str(target.stat().st_size)}
+    if media_type:
+        headers["Content-Type"] = media_type
+    return Response(status_code=200, headers=headers)
 
 
 @app.get("/healthz")

@@ -28,7 +28,7 @@ from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, BuyerA
 from MAPstore.backend.domain.e4_apac import PaymentMethod
 from thor_platform.db import (get_db_for, session_for, set_service_context,
                           set_tenant_context)
-from thor_platform.db_bindings import ORDER
+from MAPstore.core.db_bindings import ORDER
 from thor_platform.object_storage import object_storage
 from thor.platform.infra.service_client import catalog_client, platform_client
 from thor.security.hardening import rate_limit

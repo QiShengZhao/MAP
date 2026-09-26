@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 from thor_platform.config import settings
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import SUPPORT
+from MAPstore.core.db_bindings import SUPPORT
 
 router = APIRouter(prefix="/internal/support", tags=["internal-support"])
 get_db = get_db_for(SUPPORT)

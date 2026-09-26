@@ -1629,7 +1629,7 @@ async def marketing_tick_loop(interval: float = 30.0) -> None:
     """Advance scheduled campaigns and execute due flow steps for all tenants."""
     import asyncio
     from thor_platform.db import session_for
-    from thor_platform.db_bindings import ERP
+    from MAPstore.core.db_bindings import ERP
 
     while True:
         try:

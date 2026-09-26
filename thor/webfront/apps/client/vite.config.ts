@@ -18,7 +18,7 @@ export default defineConfig({
   },
   build: {
     // 直出后端静态目录：避免「构建了但忘记拷贝」导致线上仍是旧产物
-    outDir: "../../../backend/app/static/desktop",
+    outDir: "../../../platform/static/desktop",
     emptyOutDir: true,
     sourcemap: false,
     target: "es2020",

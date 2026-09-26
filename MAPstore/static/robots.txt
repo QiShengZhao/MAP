@@ -1,0 +1,36 @@
+# Commerce robots.txt
+# 公共商城内容向搜索与 AI 爬虫开放；管理/订单区域不索引。
+
+User-agent: *
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: anthropic-ai
+Allow: /
+
+User-agent: CCBot
+Allow: /
+
+User-agent: Bytespider
+Allow: /
+
+User-agent: *
+Disallow: /admin/
+Disallow: /desktop/
+Disallow: /orders
+
+Sitemap: /sitemap.xml

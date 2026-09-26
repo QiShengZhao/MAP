@@ -12,7 +12,7 @@ from thor.data.eventbus.avro_serde import avro_encode
 from thor.data.eventbus.kafka_client import KafkaProducerHolder
 from thor.data.eventbus.schemas import DOMAIN_EVENT_V1
 from thor_platform import db as db_mod
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor_platform.redis_client import redis_client
 
 log = logging.getLogger("shop_erp.outbox")

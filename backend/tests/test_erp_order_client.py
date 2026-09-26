@@ -198,6 +198,30 @@ async def test_remote_refund_approval_uses_order_money_authority(monkeypatch):
     }
 
 
+async def test_direct_refund_rpc_signs_erp_actor_and_amount(monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["headers"] = request.headers
+        seen["body"] = request.read().decode()
+        return httpx.Response(200, json={"ok": True})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(service_client.httpx, "AsyncClient",
+                        lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(settings, "ORDER_SERVICE_URL", "http://order-svc")
+    result = await ErpOrderClient().refund_order(
+        "order-1", "seller-1", 123, actor_id="erp-operator-1")
+
+    assert result == {"ok": True}
+    assert seen["path"] == "/internal/orders/order-1/refund"
+    assert seen["headers"]["X-Internal-Operator"] == "erp-operator-1"
+    assert seen["headers"]["X-Internal-Tenant"] == "seller-1"
+    assert seen["headers"]["X-Internal-Amount-Cents"] == "123"
+    assert json.loads(seen["body"]) == {"amount_cents": 123}
+
+
 async def test_remote_apac_configuration_uses_order_dtos(monkeypatch):
     seen = []
 

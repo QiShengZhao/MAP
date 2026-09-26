@@ -48,15 +48,83 @@ async def _refund_as_seller(db_session, order, amount_cents: int = 0):
     seller tenant scope; it does not grant a platform actor store authority.
     """
     from thor_platform.config import settings
+    from MAPstore.runtime.internal_service_auth import build_internal_context_headers
+    from MAPstore.services.shop_order.main import app as order_app
+
+    tenant_id = order.seller_tenant_id or order.tenant_id
+    path = f"/internal/orders/{order.id}/refund"
+    signed = build_internal_context_headers(
+        method="POST", path=path, tenant_id=tenant_id,
+        operator_id="test-seller-operator", amount_cents=amount_cents)
+    async with AsyncClient(transport=ASGITransport(app=order_app),
+                           base_url="http://shop-order") as seller:
+        return await seller.post(
+            path, params={"tenant_id": tenant_id},
+            headers={"X-Internal-Token": settings.INTERNAL_TOKEN, **signed},
+            json={"amount_cents": amount_cents})
+
+
+async def test_direct_refund_rejects_legacy_token_without_signed_context(client):
+    """A shared internal token alone must not authorize a money-moving RPC."""
+    from thor_platform.config import settings
     from MAPstore.services.shop_order.main import app as order_app
 
     async with AsyncClient(transport=ASGITransport(app=order_app),
                            base_url="http://shop-order") as seller:
-        return await seller.post(
-            f"/internal/orders/{order.id}/refund",
-            params={"tenant_id": order.seller_tenant_id or order.tenant_id},
+        response = await seller.post(
+            "/internal/orders/nonexistent/refund",
+            params={"tenant_id": "seller-1"},
             headers={"X-Internal-Token": settings.INTERNAL_TOKEN},
-            json={"amount_cents": amount_cents})
+            json={"amount_cents": 1})
+    assert response.status_code == 403
+
+
+async def test_direct_refund_binds_amount_to_signed_erp_context(client):
+    from thor_platform.config import settings
+    from MAPstore.runtime.internal_service_auth import build_internal_context_headers
+    from MAPstore.services.shop_order.main import app as order_app
+
+    path = "/internal/orders/nonexistent/refund"
+    headers = build_internal_context_headers(
+        method="POST", path=path, tenant_id="seller-1",
+        operator_id="erp-operator-1", amount_cents=10)
+    headers["X-Internal-Token"] = settings.INTERNAL_TOKEN
+    async with AsyncClient(transport=ASGITransport(app=order_app),
+                           base_url="http://shop-order") as seller:
+        mismatched = await seller.post(
+            path, params={"tenant_id": "seller-1"}, headers=headers,
+            json={"amount_cents": 11})
+        assert mismatched.status_code == 403
+        wrong_tenant_headers = build_internal_context_headers(
+            method="POST", path=path, tenant_id="seller-2",
+            operator_id="erp-operator-1", amount_cents=10)
+        wrong_tenant_headers["X-Internal-Token"] = settings.INTERNAL_TOKEN
+        wrong_tenant = await seller.post(
+            path, params={"tenant_id": "seller-1"},
+            headers=wrong_tenant_headers, json={"amount_cents": 10})
+        assert wrong_tenant.status_code == 403
+        valid_headers = build_internal_context_headers(
+            method="POST", path=path, tenant_id="seller-1",
+            operator_id="erp-operator-1", amount_cents=10)
+        valid_headers["X-Internal-Token"] = settings.INTERNAL_TOKEN
+        authorized = await seller.post(
+            path, params={"tenant_id": "seller-1"}, headers=valid_headers,
+            json={"amount_cents": 10})
+    assert authorized.status_code == 404  # authorization passed; order absent
+
+
+async def test_legacy_platform_admin_refund_cannot_bypass_signed_erp_route(client):
+    from thor_platform.config import settings
+    from MAPstore.services.shop_order.main import app as order_app
+
+    async with AsyncClient(transport=ASGITransport(app=order_app),
+                           base_url="http://shop-order") as seller:
+        response = await seller.post(
+            "/internal/platform-admin/orders/nonexistent/refund",
+            params={"tenant_id": "seller-1"},
+            headers={"X-Internal-Token": settings.INTERNAL_TOKEN},
+            json={"amount_cents": 1})
+    assert response.status_code == 403
 
 
 async def test_platform_refund_mutation_is_denied_to_platform_admin(
@@ -462,7 +530,7 @@ async def test_erp_refund_approval_executes_provider_refund_before_approval(
     from MAPstore.services.shop_order.erp_internal_api import (
         RefundApprovalIn, approve_refund_request,
     )
-    from thor.platform.infra.internal_service_auth import InternalServiceContext
+    from MAPstore.runtime.internal_service_auth import InternalServiceContext
 
     _, product = await _setup_shop(db_session)
     _, buyer = await _register(client, "erp-refund@x.com", "erp-refund")
@@ -527,7 +595,7 @@ async def test_erp_refund_approval_keeps_request_pending_when_provider_fails(
     from MAPstore.services.shop_order.erp_internal_api import (
         RefundApprovalIn, approve_refund_request,
     )
-    from thor.platform.infra.internal_service_auth import InternalServiceContext
+    from MAPstore.runtime.internal_service_auth import InternalServiceContext
 
     _, product = await _setup_shop(db_session)
     _, buyer = await _register(client, "erp-refund-fail@x.com", "erp-refund-fail")
@@ -900,7 +968,7 @@ def test_ledger_flags_refunds_that_left_no_tax_record():
     混进汇总的话，「应冲减」被低估却看不出原因——而低估的方向恰恰是平台
     多缴税。存量单（0086 之前）必然落在这一类，不能被静默吞掉。
     """
-    from scripts.refund_tax_ledger import missing_tax_record, summarize
+    from MAPstore.scripts.refund_tax_ledger import missing_tax_record, summarize
 
     rows = [
         {"country": "DE", "currency": "EUR", "incoterm": "DDP",

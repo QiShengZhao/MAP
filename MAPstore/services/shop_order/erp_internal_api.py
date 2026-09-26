@@ -31,8 +31,8 @@ from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order,
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 from MAPstore.backend.domain.order_models import B2bOrderHandoff, SubscriptionOrderHandoff
 from thor_platform.db import get_db_for, set_tenant_context
-from thor_platform.db_bindings import ORDER
-from thor.platform.infra.internal_service_auth import (
+from MAPstore.core.db_bindings import ORDER
+from MAPstore.runtime.internal_service_auth import (
     InternalServiceContext, verify_after_sales_internal,
 )
 from thor.platform.infra.service_client import catalog_client, platform_client
@@ -2367,11 +2367,9 @@ async def approve_refund(request_id: str, req: RefundApprovalIn,
         request_id, req, tenant_id, db=db, internal=internal)
 
 
-@router.post("/{order_id}/refund", dependencies=[Depends(verify_internal)])
-async def refund_order(order_id: str, req: OrderRefundIn,
-                       tenant_id: str = Query(..., min_length=1, max_length=36),
-                       db=Depends(get_db)):
-    """Execute a payment refund inside the order service boundary."""
+async def _execute_direct_refund(order_id: str, req: OrderRefundIn,
+                                 tenant_id: str, db):
+    """Order-owned money operation after the caller's route authorization."""
     order = await _load_order(db, tenant_id, order_id, with_for_update=True)
     from MAPstore.services.shop_order.refund_service import execute_order_refund
     from MAPstore.backend.platform_services.payment import PaymentError
@@ -2388,6 +2386,21 @@ async def refund_order(order_id: str, req: OrderRefundIn,
             "refund_id": refund.get("id", ""),
             "refunded_cents": int(order.refunded_cents or 0),
             "restocked": restocked}
+
+
+@router.post("/{order_id}/refund", dependencies=[Depends(verify_internal)])
+async def refund_order(order_id: str, req: OrderRefundIn,
+                       tenant_id: str = Query(..., min_length=1, max_length=36),
+                       internal: InternalServiceContext = Depends(
+                           verify_after_sales_internal),
+                       db=Depends(get_db)):
+    """ERP direct refund requires signed tenant, actor, amount, and nonce."""
+    if (internal.amount_cents is None or
+            internal.amount_cents != req.amount_cents or
+            _require_scoped_tenant(internal.tenant_id) !=
+            _require_scoped_tenant(tenant_id)):
+        raise HTTPException(403, "internal context does not match refund")
+    return await _execute_direct_refund(order_id, req, internal.tenant_id, db)
 
 
 def _coupon_snapshot(row: ShopCoupon) -> dict:

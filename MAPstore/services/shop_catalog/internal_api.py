@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from thor_platform.config import settings
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import CATALOG
+from MAPstore.core.db_bindings import CATALOG
 from thor.platform.infra.service_client import product_snapshot, variant_snapshot
 from thor_platform.simple_cache import invalidate_prefix
 from MAPstore.services.shop_catalog.synonyms import (delete_synonym,

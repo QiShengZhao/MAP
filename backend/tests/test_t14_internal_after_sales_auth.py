@@ -4,7 +4,7 @@ import time
 from httpx import ASGITransport, AsyncClient
 
 from thor_platform.config import settings
-from thor.platform.infra.internal_service_auth import build_internal_context_headers
+from MAPstore.runtime.internal_service_auth import build_internal_context_headers
 from MAPstore.backend.domain.commerce_order_models import Order, RefundRequest
 from MAPstore.services.shop_order.main import app as order_app
 from backend.tests.test_after_sales_readiness import _login

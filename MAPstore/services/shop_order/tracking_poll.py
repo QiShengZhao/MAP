@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from thor_platform.config import settings
 from thor_platform import db as db_mod
-from thor_platform.db_bindings import ORDER
+from MAPstore.core.db_bindings import ORDER
 from MAPstore.backend.domain.commerce_order_models import (
     Order, Shipment, TrackingEvent, tracking_event_fingerprint)
 from MAPstore.backend.platform_services.carriers import (

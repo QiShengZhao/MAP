@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from thor_platform.config import settings
 from MAPstore.backend.domain.commerce_order_models import PaymentChannel
 from thor_platform.db import session_for
-from thor_platform.db_bindings import ORDER
+from MAPstore.core.db_bindings import ORDER
 from thor.security.secret_box import (ENVELOPE_VERSION, SecretBoxError,
                                      get_secret_box, require_secret_box)
 

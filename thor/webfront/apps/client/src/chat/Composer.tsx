@@ -1,22 +1,24 @@
 import { useState } from "react";
 import { Button, type RunStatus } from "@thor/shared";
 import { useI18n } from "../i18n";
+import { isRunActive } from "./delegationState";
 
 interface Props {
   status: RunStatus | null;
   onSend: (text: string) => void;
   onCancel: () => void;
   busy: boolean;
+  disabled?: boolean;
 }
 
-export function Composer({ status, onSend, onCancel, busy }: Props) {
+export function Composer({ status, onSend, onCancel, busy, disabled = false }: Props) {
   const { t } = useI18n();
   const [text, setText] = useState("");
-  const active = status === "running" || status === "queued" || status === "awaiting_approval";
+  const active = isRunActive(status);
 
   function send() {
     const v = text.trim();
-    if (!v || busy) return;
+    if (!v || busy || disabled) return;
     onSend(v);
     setText("");
   }
@@ -26,6 +28,7 @@ export function Composer({ status, onSend, onCancel, busy }: Props) {
       <div className="rounded-xl border border-line bg-porcelain p-2 shadow-card">
         <textarea
           value={text}
+          disabled={disabled}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send();
@@ -48,7 +51,7 @@ export function Composer({ status, onSend, onCancel, busy }: Props) {
                 {t("chat.stop")}
               </Button>
             )}
-            <Button onClick={send} disabled={busy || !text.trim()} className="min-h-11">
+            <Button onClick={send} disabled={busy || disabled || !text.trim()} className="min-h-11">
               {t("common.send")} ↑
             </Button>
           </div>

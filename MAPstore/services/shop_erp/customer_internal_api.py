@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from thor_platform.config import settings
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from MAPstore.backend.domain.e2_customers import CUSTOMER_TIERS, CustomerProfile
 
 

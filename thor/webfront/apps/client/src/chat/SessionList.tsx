@@ -4,19 +4,21 @@ import { useI18n } from "../i18n";
 
 interface Props {
   workspaceId: string | null;
+  applicationId: string | null;
   activeId: string | null;
   onPick: (s: Session) => void;
   onNew: () => void;
 }
 
-export function SessionList({ workspaceId, activeId, onPick, onNew }: Props) {
+export function SessionList({ workspaceId, applicationId, activeId, onPick, onNew }: Props) {
   const { user } = useAuth();
   const { t } = useI18n();
   const { data } = useQuery({
     queryKey: ["sessions", workspaceId],
     queryFn: () => user.listSessions(workspaceId!),
-    enabled: !!workspaceId,
+    enabled: !!workspaceId && !!applicationId,
   });
+  const visibleSessions = data?.filter((s) => s.application_id === applicationId);
 
   return (
     <div className="flex h-full w-[230px] shrink-0 flex-col border-r border-line bg-white">
@@ -34,9 +36,9 @@ export function SessionList({ workspaceId, activeId, onPick, onNew }: Props) {
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {data?.length ? (
+        {visibleSessions?.length ? (
           <ul className="animate-stagger">
-            {data.map((s) => (
+            {visibleSessions.map((s) => (
               <li key={s.id}>
                 <button
                   onClick={() => onPick(s)}

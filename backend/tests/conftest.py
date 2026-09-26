@@ -4,6 +4,7 @@ os.environ.update(
     ENV="test", EVENT_BUS="redis", SANDBOX_BACKEND="local",
     JWT_SECRET="test-secret-key-at-least-32-bytes-long!!",
     JWT_ACTIVE_KID="test",
+    COMMERCE_AFTER_SALES_HMAC_KEY="test-commerce-after-sales-key-at-least-32-bytes",
     DATABASE_URL="sqlite+aiosqlite:///:memory:",
     # Explicitly opt into the single-database compatibility mode for tests.
     DB_ALLOW_SHARED_FALLBACK="true",
@@ -154,6 +155,7 @@ async def _session_ctx(factory):
 async def client(redis, db_engines, monkeypatch):
     from thor.platform import main
     from thor_platform import redis_client, db
+    from MAPstore.runtime import internal_service_auth as commerce_internal_auth
     from MAPstore.services import shop_common as shop_common_mod
     from MAPstore.services.shop_catalog.main import app as catalog_app
     from MAPstore.services.shop_order.main import app as order_app
@@ -195,6 +197,8 @@ async def client(redis, db_engines, monkeypatch):
 
     monkeypatch.setattr(redis_client, "get_redis", lambda: _ret(redis))
     monkeypatch.setattr(redis_client, "redis_client", redis)
+    monkeypatch.setattr(commerce_internal_auth, "get_replay_redis",
+                        lambda: _ret(redis))
 
     @asynccontextmanager
     async def _factory():

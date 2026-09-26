@@ -1,6 +1,6 @@
 # MAP
 
-MAP 是一个包含两个独立应用的 monorepo：Thor 提供数据中台与 AI Agent 能力，Commerce 提供多商户跨境电商能力。两者共享基础设施，但不共享业务数据库或业务 ORM 写入。
+MAP 是包含 Thor 与 Commerce 两个产品的 monorepo：Thor 提供数据中台与 AI Agent 能力，Commerce 提供多商户跨境电商能力。两者正在按[已批准的完全拆分设计](thor/docs/app-separation/2026-09-23-thor-commerce-hard-split-design.md)迁移；当前仍共享 `thor_platform` 运行内核、身份和部分部署链路，不能视为已经独立运行或上线。业务数据库正在按所有者拆分，但现有 ORM/迁移历史仍有混合依赖。
 
 ## 应用与边界
 
@@ -34,7 +34,53 @@ Thor 已完成 M0 调用身份账本、M2 的 Workflow→Workflow 持久派发�
 
 Task 2 本次收尾验证：checkpoint/Runner 聚焦套件 101 passed，Runner/S3 邻接回归 32 passed，均只有既有依赖弃用警告。`commit=False` 回滚不再推进调用方 checkpoint，direct save/load 会拒绝批次 turn 漂移，Runner 以已发布 checkpoint 版本拒绝逆序或冲突 publication；这是本地测试证据，不代表完整 A2A 运行时或生产部署。
 
-Task 3 已将 HTTP `/v1/messages` 与 WebSocket `message.create` 收敛到同一个根执行创建服务：两条入口先通过 AGENT_CONTROL 逻辑库按调用者租户与 `settings.ENV` 精确解析控制面应用注册，仅允许 `active` 应用，并拒绝复用其他成员的 Session；Agent 定义按 tenant/application 选择，Runner 执行使用同一应用作用域，避免同名 Agent 串用。校验通过后，在一次平台数据库事务中原子创建 interactive Run、不可变根 ExecutionInvocation 与输入 Message，提交成功后才按精确 workspace/application 身份入队。未注册、跨租户、错环境、inactive 或 retired 应用统一 fail closed，且不会泄露目标是否存在。该实现已完成分库测试夹具与本地定向验证，但不代表生产分库、A2A durable delegation runtime 已完成验证或部署；历史缺少 Invocation 的 Run 也不会在本任务中修复。
+Task 3 已将 HTTP `/v1/messages` 与 WebSocket `message.create` 收敛到同一个根执行创建服务：两条入口先通过 AGENT_CONTROL 逻辑库按调用者租户与 `settings.THOR_AGENT_ENV`（`sim`/`prod`，不同于服务运行模式 `settings.ENV`）精确解析控制面应用注册，仅允许 `active` 应用，并拒绝复用其他成员的 Session；根 ExecutionInvocation 也记录相同应用环境。Agent 定义按 tenant/application 选择，Runner 执行使用同一应用作用域，避免同名 Agent 串用。校验通过后，在一次平台数据库事务中原子创建 interactive Run、不可变根 ExecutionInvocation 与输入 Message，提交成功后才按精确 workspace/application 身份入队。未注册、跨租户、错环境、inactive 或 retired 应用统一 fail closed，且不会泄露目标是否存在。该实现已完成分库测试夹具与本地定向验证，但不代表生产分库、A2A durable delegation runtime 已完成验证或部署；历史缺少 Invocation 的 Run 也不会在本任务中修复。
+
+聊天客户端可通过已认证的 `GET /v1/applications` 取得当前租户、`THOR_AGENT_ENV` 下的 active 应用 `{application_id,name}` 列表；该接口不接受浏览器提供的 tenant/env，控制面不可用时返回 503，不把故障伪装成空列表。聊天页现在选择已注册应用、提交 `application_id`，并在应用或工作区变化时清除旧 Session/Run；加载失败或无 active 应用时禁止发送。此处仅解决根对话应用身份契约，不代表完整端到端联通或全仓拆分完成。
+
+`GET /v1/workspaces/{workspace_id}/sessions` 的每个会话 DTO 现包含 `application_id`，用于客户端按应用隔离历史会话。Thor 前端共享 API 类型要求 `sendMessage` 提交 `application_id`；聊天页按当前应用过滤会话列表，不会把旧应用 Session 用于新应用。
+
+Thor client/console 的 Vite 构建目标已改为 `thor/platform/static/desktop` 与 `thor/platform/static/admin`，与平台实际静态服务目录一致，不再输出到旧 `backend/app/static` 路径。
+Thor 的静态指纹脚本现只处理 `thor/platform/static`，不再导入旧 `app.platform_services` 或修改 Commerce 静态目录。
+平台现对 `/desktop/{rest}` 提供与 `/admin/{rest}` 同等的 SPA 深链回退及 HEAD/实际静态文件服务；本地测试验证 `/desktop/login` 刷新不再 404。
+
+Thor 平台 API、Agent API 与 Worker 在启动前校验 `THOR_AGENT_ENV` 只能是 `sim`/`prod`，且 `ENV=production` 时必须为 `prod`。生产环境样例、Thor Compose 的三类运行进程和 Thor K8s API/Worker 均显式传递该值；配置不一致会拒绝启动，不能静默使用默认 `sim` 查询生产应用。此项只修复环境一致性，不代表生产部署已验证。
+Thor 生产 K8s 清单的 API、Worker、Scheduler、沙箱清理和监控进程入口已由旧 `app.*`/`agent.*` 路径改为实际 `thor.*` 模块；使用 K8s 清单中定义的 `thor` ServiceAccount。本机混合 `k8s-local.yaml` 仍包含旧单镜像及 Commerce 服务，尚未成为独立 Thor 部署清单。
+Thor 平台镜像的 `PYTHONPATH` 改为仅 `/srv`；原 `/srv/thor:/srv` 会让 `import platform` 误加载 Thor 包而遮蔽 Python 标准库。该镜像仍使用跨应用 `COPY`，尚不满足独立镜像门禁。
+
+Thor client 注册页保留邮箱验证码流程：使用现有 `/v1/auth/email-code` 发码，注册提交需传入验证码；没有放宽后端 OTP 契约。
+
+聊天 SSE 订阅器现显式监听 `agent.delegation.created/waiting/resumed/result`；聊天页以 child Run + wait ID 关联并按序列号去重，`waiting_children` 保持非终态且可取消；子结果事件不会被当成父 Run 完成。此处只是状态展示，团队拓扑图仍未实现。
+
+拆分门禁的只读 Python AST 导入审计：`.venv/bin/python scripts/check_application_imports.py --root .` 输出 JSON 基线；加 `--strict` 后任一 Thor/Commerce 跨应用或根级 `thor_platform` 导入会返回非零。它覆盖普通导入、`__import__`、`importlib.import_module` 及 `from importlib import import_module` 的字面目标（含别名）；动态构造的模块名仍需另审。目前严格模式预期失败，不能作为已拆分完成的证据；ORM 和镜像内容仍需独立门禁。
+2026-09-23 的首次 AST 基线为 **788 条导入位置**（Commerce→Thor 141、Commerce→`thor_platform` 255、Thor→Commerce 52、Thor→`thor_platform` 340）；这不是涉及文件数，也不是 CI 已放行。脚本只审计 Python 直接/字面动态导入。
+
+Docker 与部署边界可用 `.venv/bin/python scripts/check_application_artifacts.py --root .` 审计；`--strict` 将在 `COPY . .`、跨应用源码复制（包括 JSON 数组格式 `COPY`）或 Thor/Shop 专属 Compose/K8s 引用对方源码/上游时失败。它仍不能替代构建后镜像内容和真实运行时独立性检验。
+2026-09-23 的该门禁基线为 **82 条引用**（跨应用 COPY 71、广域 COPY 1、部署跨引用 10），严格模式退出码 1；不能据此声称两套镜像可独立构建。
+
+前端路由烟测按应用分开：在 `thor/webfront` 与 `MAPstore/webfront` 各自运行 `npm run route-smoke`，Thor 只检查 Console 导航，Commerce 只检查桌面 ERP 导航；Thor 脚本不再导入 Commerce 前端源码。Commerce 的分组路由 `apiMethods` 已按实际页面调用填写至少一个方法，烟测还验证所列名称存在于 `erpApi`；这只是导航元数据门禁，不代表浏览器或服务端 API 验收。
+Commerce 旧 ERP 导航契约脚本也不再读取 Thor Console 源码，其工作区计数与现有 12 条 ERP 主路由一致；跨应用前端源码耦合仍需更广的扫描审计。
+
+Commerce ERP 服务现在有自有的 `/erp/` SPA 页面路由（含深链、GET/HEAD 和同目录静态资产）；未知资产与越界路径返回 404。`shop_erp` 镜像阶段显式复制 `MAPstore/static/erp`，并在构建时要求非空 `index.html`；但尚未执行真实镜像构建。Thor 公网路由仍保留，Commerce 网关切换仍需独立验收。
+Commerce 新增自有 `MAPstore/gateway` HTTP 网关与独立 Dockerfile，只代理公开 Shop/ERP/Support/Commerce 身份路径到对应 Commerce 服务，不复制 Thor 源码；未配置 `COMMERCE_IDENTITY_URL` 时认证路径返回 503，`/internal/*` 与未纳入的 `/v1/platform/*` 不暴露。`/readyz` 必须在五个已配置 Commerce 上游的 `/readyz` 全部返回 200 后才通过。`docker-compose.shop.yml` 中仅以 `separation-preview` profile、宿主 `127.0.0.1:8001` 提供预览，默认公网 `api` 仍是旧 Thor 平台进程，不能切流或称为身份独立。网关定向请求测试通过；Docker 守护进程未运行，镜像构建、真实上游和浏览器验收尚未完成。
+Commerce Support schema 专属发布器已由 `thor/scripts` 迁至 `MAPstore/services/shop_support/schema_release.py`，Shop Compose 以 `python -m MAPstore.services.shop_support.schema_release apply-and-verify` 调用；`shop_support` 镜像不再从 Thor 复制该脚本。原有仅接受专属 `SUPPORT_DATABASE_ADMIN_URL`、核对 PostgreSQL/安全角色、加锁并验证 schema 的逻辑保持不变。这只完成发布入口所有权，Support ORM 仍引用根级 `thor_platform.db_base`，历史 bootstrap/镜像仍有跨应用依赖；未做真实数据库发布或镜像构建。
+
+Commerce Order/ERP 专属 schema 发布器和 Catalog/Order/ERP 产品类型增量发布器现位于 `MAPstore/scripts/`，其显式表级 RLS 守卫位于 `MAPstore/core/owned_schema.py`。全栈/Shop Compose 与 Shop K8s 的 Order/ERP 发布 Job 使用 `python -m MAPstore.scripts.commerce_schema_release apply-and-verify`；Order 发布镜像从 Commerce 路径复制发布器和 RLS 守卫，不再复制原 `thor/scripts/commerce_schema_release.py` 或 Thor RLS 守卫。既有专属管理 URL、拒绝共享库回退、限定表和安全角色的检查保持不变；发布器仍依赖根级 `thor_platform` 的 Base/绑定，故尚非独立运行内核，也未执行真实 PostgreSQL 发布或镜像构建。Thor 历史拆库工具仍保留自己的 RLS 实现。
+
+Commerce ERP→Order 售后高风险内部调用的 HMAC 签名与验证归 `MAPstore/runtime/internal_service_auth.py`，专属凭据解析归 `MAPstore/core/after_sales_security.py`。签名只接受独立的 `COMMERCE_AFTER_SALES_HMAC_KEY`（至少 32 字节且不得等于旧 `INTERNAL_TOKEN`），Order 的跨副本 nonce 去重只接受 `COMMERCE_AFTER_SALES_REPLAY_REDIS_URL`，不回退共享 `REDIS_URL`，也拒绝指向同一 Redis 主机/端口/逻辑 DB 的配置；缺失配置或存储故障 fail closed。ERP 直接退款 RPC 另要求签名中绑定操作人、卖家租户、订单路径和退款金额，旧内部令牌单独不能发起退款。两套 Compose 与 Shop K8s 已给 ERP/Order 接入对应变量。旧路由仍要求共享 `X-Internal-Token`，人类身份/JWT/其他内部 RPC 仍依赖 Thor，因此不代表服务身份或整个 Commerce 已独立。未验证真实独立 Redis 集群与镜像，也不能仅凭 URL 不同证明生产 Redis ACL 已隔离。
+
+退款税务台账手工 CLI 已从 Thor 移至 `MAPstore.scripts.refund_tax_ledger`，Order 镜像包含其源码，但默认服务不会执行。仅从独立的 `COMMERCE_REFUND_LEDGER_DATABASE_URL` 以只读事务查询 Order 物理库；缺失、与 Order 运行账号相同、或落到平台物理库时拒绝运行。按国家汇总时混合币种会拒绝输出，`--json` 可保留逐单凭据；历史退款无税额记录时不会推算补录。尚未在真实 PostgreSQL 上验证只读角色/ACL 或生成生产台账，整个应用拆分仍未完成。
+
+Catalog 的 AI 爬虫识别和请求中间件已由 `MAPstore/services/shop_catalog/ai_crawler.py` 自有实现；SEO 与服务入口均不再导入 Thor 的同名模块，Commerce 镜像清单也不再复制它。可选 GA4 服务端事件只从 Commerce 进程环境读取 `GA_MEASUREMENT_ID`/`GA_API_SECRET`，缺失时不发事件。Thor 保留自己的中间件；这只是 Catalog 源码归属切片，其他共享运行内核和身份依赖仍未拆除。
+
+Commerce 独立身份的令牌底座位于 `MAPstore/identity/tokens.py`：只接受独立 `COMMERCE_JWT_KEYS`/`COMMERCE_JWT_ACTIVE_KID`，令牌必须有固定 Commerce issuer 与精确 audience，拒绝旧 Thor JWT；空值或与当前可见 Thor 密钥重用会拒绝签发/验签。它尚未接入 Shop 登录、`MAPstore/runtime/auth.py`、独立身份库、撤销存储或默认网关，不能据此认为身份已经拆开或现有 Commerce 请求已改用新令牌。
+
+Commerce Catalog/Order/Support/ERP 四个逻辑库名常量现归 `MAPstore/core/db_bindings.py`；Commerce 服务中仅导入这些常量的 57 处引用已从混合 `thor_platform.db_bindings` 切走，服务镜像清单包含新模块。它们仍只是传给现有共享数据库路由的相同字符串，混合 `TABLE_DB`/`tables_of`、共享 `Base.metadata`、实际库凭据及独立迁移基线尚未拆除。
+Commerce Catalog 的社交分享 UA 检测已从 `thor/platform/infra` 移至 `MAPstore/services/shop_catalog/social_crawler.py`，Commerce 镜像不再复制 Thor 中该纯函数文件。`MAPstore/static/robots.txt` 由 Catalog 的 GET/HEAD `/robots.txt` 提供，并由 Commerce 预览网关转发、Catalog 镜像显式复制；Thor 原有 robots 文件保留给尚未切换的旧入口。旧 SEO 测试的失效 `backend/app/static` 路径已改指向 Commerce 资产；这不代表公网入口切换或 Shop/Thor 静态域名已独立验收。
+Shop 部署契约测试现读取 `MAPstore/deploy/k8s-shop*.yaml`，按当前 `shop-*` 镜像名检查四服务分离；前端密钥扫描继续覆盖 Commerce 前端源码和静态产物，仅排除 Vite 不打包的 `shopfront/acceptance` Python 验收工具。Order 实际处理的四类 Stripe webhook 事件已在 [Commerce README](MAPstore/README.md) 列明，配置是否生效仍需真实环境核对。
+本地 `npm run build:erp` 已更新该静态目录，构建后 Commerce ERP 服务/独立边界测试为 7 passed；Vite 报告未来 native config loader 对 `__dirname` 的兼容警告，未阻断本次构建。
+
+本轮本地合并定向回归为 71 passed（3597 条既有/依赖弃用警告）；Thor 前端 typecheck、聊天契约与路由烟测通过。上述不覆盖真实数据库/Redis、浏览器链路、镜像独立构建或生产切流；AST/镜像严格边界门禁仍失败。
 
 Task 4 已把 Agent Run 的持久派发生产与恢复基础接入 `ExecutionDispatchOutbox`：`enqueue_run` 在调用者事务中验证 tenant、Run、Invocation、application 与 tenant-scoped Run→Session workspace，并严格区分 generation-0 首次派发、generation-0 显式手工恢复和正代数 `waiting_children` 系统恢复；outbox 不复制 workspace 或 manual-resume 列。relay 领取 Run intent 时重新解析并核对 Session workspace/application，把完整身份和推导出的恢复模式传入队列；Redis marker 由 kind、execution ID、generation 与恢复模式共同区分。丢投补偿只重置仍处于精确可投递状态且 marker 已丢失的 Run intent，拒绝终态、paused、awaiting-approval、旧代及 superseded intent。旧 `recover_unqueued_runs` 只兼容没有任何 outbox 的历史 queued Run，并在 workspace/application 缺失或不匹配时 fail closed；paused Run 手工恢复会在同一事务中把 Run 转回 queued，并把唯一 generation-0 durable intent 原子转换或创建为 `manual_resume=true`，提交后再 best-effort relay，因此 Redis 故障不会退回 initial 模式。Worker 在执行 Run 消息前还会以当前 Run/Session/Invocation/outbox 事实校验 generation 与恢复模式；遗留在 Redis/Pending Entry List 中、已被 manual intent 取代的 initial 消息或落后于 Run 当前代数的消息只会按 stale 确认，不会再次调用 Runner；同代 running 消息仍可用于 Worker 崩溃后的 PEL 接管。这些是本地实现与测试结果，不表示 child Run/wait、完整 A2A 生命周期或生产部署已经完成。
 

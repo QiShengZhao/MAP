@@ -130,7 +130,7 @@ async def handle_message_create(frame, *, auth, db, send_json):
         await resolve_active_application(
             application_id,
             tenant_id=auth.tenant_id,
-            env=settings.ENV,
+            env=settings.THOR_AGENT_ENV,
         )
     except RunCreationError:
         await send_json({"type": "error", "error": "application not found"})

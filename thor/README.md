@@ -78,10 +78,12 @@ docker-compose -f docker-compose.thor.yml up -d
 |---|---|---|
 | `DATABASE_URL` | PLATFORM 库连接串 | `postgresql+asyncpg://...@postgres:5432/agent_platform` |
 | `AGENT_CONTROL_DATABASE_URL` | AGENT_CONTROL 库连接串 | 同 DATABASE_URL |
-| `THOR_AGENT_ENV` | Agent 运行环境（sim/prod） | `sim` |
+| `THOR_AGENT_ENV` | Agent 注册/执行环境（sim/prod）；`ENV=production` 时必须设 `prod`，平台 API、Agent API、Worker 不匹配则拒绝启动 | 开发默认 `sim` |
 | `THOR_CONTROL_PLANE_POLICY_ENABLED` | 控制面策略灰度开关 | `false` |
 | `THOR_SECRET_RESOLVER_TYPE` | 密钥解析器（env/file） | `env` |
 | `NACOS_DATA_ID` | Nacos 配置中心 dataId | `thor-config` |
+
+生产环境样例与 Thor Compose/K8s 清单已显式传 `THOR_AGENT_ENV`。平台镜像的 `PYTHONPATH` 仅指向 `/srv`，避免遮蔽 Python 标准库 `platform`；但平台镜像的跨应用 `COPY`、本机混合 K8s 清单及 Commerce 网关/身份依赖尚未拆完，不能作为两套应用独立部署的验收证据。
 
 ## application_id 桥接
 

@@ -14,7 +14,7 @@ from MAPstore.backend.domain.erp_models import (ErpAgentAction, ErpAgentApproval
                                    ErpAgentRun, ErpPurchaseOrder,
                                    ErpSupplierOffer)
 from thor_platform import db as db_mod
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.agent_tools import get_tool
 from MAPstore.services.shop_erp.events import enqueue_event
 

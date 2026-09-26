@@ -3,25 +3,46 @@ import { ApiClientError, Button, useAuth } from "@thor/shared";
 import { useI18n } from "../i18n";
 
 export function LoginPage() {
-  const { login, register } = useAuth();
+  const { login, register, sendEmailCode } = useAuth();
   const { t } = useI18n();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [pwd, setPwd] = useState("");
   const [tenantName, setTenantName] = useState("");
+  const [emailCode, setEmailCode] = useState("");
+  const [codeSent, setCodeSent] = useState(false);
+  const [codeBusy, setCodeBusy] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function submit() {
+    if (mode === "register" && !emailCode.trim()) {
+      setErr(t("login.codeRequired"));
+      return;
+    }
     setErr("");
     setBusy(true);
     try {
       if (mode === "login") await login(email.trim(), pwd);
-      else await register(email.trim(), pwd, tenantName.trim() || t("login.tenantPlaceholder"));
+      else await register(email.trim(), pwd, tenantName.trim() || t("login.tenantPlaceholder"), emailCode.trim());
     } catch (e) {
       setErr(e instanceof ApiClientError ? e.message : t("login.fail"));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function requestCode() {
+    setErr("");
+    setCodeSent(false);
+    setCodeBusy(true);
+    try {
+      await sendEmailCode(email.trim());
+      setCodeSent(true);
+    } catch (e) {
+      setErr(e instanceof ApiClientError ? e.message : t("login.codeSendFailed"));
+    } finally {
+      setCodeBusy(false);
     }
   }
 
@@ -84,18 +105,35 @@ export function LoginPage() {
             />
           </label>
           {mode === "register" && (
-            <label className="mb-3 block">
-              <span className="mb-1 block text-xs text-ink-dim">{t("login.tenantName")}</span>
-              <input
-                value={tenantName}
-                onChange={(e) => setTenantName(e.target.value)}
-                placeholder={t("login.tenantPlaceholder")}
-                className="w-full rounded-md border border-line bg-white px-3 py-2 outline-none focus:border-cobalt-500"
-              />
-            </label>
+            <>
+              <label className="mb-3 block">
+                <span className="mb-1 block text-xs text-ink-dim">{t("login.tenantName")}</span>
+                <input
+                  value={tenantName}
+                  onChange={(e) => setTenantName(e.target.value)}
+                  placeholder={t("login.tenantPlaceholder")}
+                  className="w-full rounded-md border border-line bg-white px-3 py-2 outline-none focus:border-cobalt-500"
+                />
+              </label>
+              <label className="mb-2 block">
+                <span className="mb-1 block text-xs text-ink-dim">{t("login.emailCode")}</span>
+                <input
+                  value={emailCode}
+                  onChange={(e) => setEmailCode(e.target.value)}
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  className="w-full rounded-md border border-line bg-white px-3 py-2 outline-none focus:border-cobalt-500"
+                />
+              </label>
+              <button type="button" onClick={requestCode} disabled={codeBusy || !email.trim()}
+                className="mb-3 min-h-11 text-sm text-cobalt-700 underline disabled:opacity-50">
+                {codeBusy ? t("login.codeSending") : t("login.sendCode")}
+              </button>
+              {codeSent && <p className="mb-3 text-sm text-jade" role="status">{t("login.codeSent")}</p>}
+            </>
           )}
 
-          {err && <p className="mb-3 text-sm text-err">{err}</p>}
+          {err && <p className="mb-3 text-sm text-err" role="alert">{err}</p>}
 
           <Button onClick={submit} disabled={busy} className="w-full justify-center py-2.5">
             {busy ? t("login.busy") : mode === "login" ? t("login.submitLogin") : t("login.submitRegister")}

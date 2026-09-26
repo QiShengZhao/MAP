@@ -46,14 +46,21 @@ export interface Workspace {
 export interface Session {
   id: string;
   workspace_id: string;
+  application_id: string | null;
   title?: string | null;
   created_at?: string;
+}
+
+export interface ApplicationRef {
+  application_id: string;
+  name: string;
 }
 
 export type RunStatus =
   | "queued"
   | "running"
   | "awaiting_approval"
+  | "waiting_children"
   | "paused"
   | "completed"
   | "failed"
@@ -93,6 +100,10 @@ export type RunEventType =
   | "tool.result"
   | "tool.blocked"
   | "agent.handoff"
+  | "agent.delegation.created"
+  | "agent.delegation.waiting"
+  | "agent.delegation.resumed"
+  | "agent.delegation.result"
   | "approval.required"
   | "artifact.created"
   | "ping";

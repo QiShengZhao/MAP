@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from fastapi import APIRouter, Depends, HTTPException, Query
 from thor_platform.db import get_db_for
 from thor.platform.infra.service_client import CatalogClient
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.openapi import (
     MerchantContext, _SCOPES, require_merchant_scope,
 )

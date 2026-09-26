@@ -41,8 +41,9 @@ uvicorn thor.platform.main:app --reload --port 8000
 
 ```bash
 npm run build            # 构建全部应用
-npm run build:client     # 仅客户端 → apps/client/dist
-npm run build:console    # 仅后台   → apps/console/dist
+npm run build:client     # 仅客户端 → thor/platform/static/desktop
+npm run build:console    # 仅后台   → thor/platform/static/admin
+npm run route-smoke       # 只检查 Thor Console 导航，不导入 Commerce 源码
 ```
 
 ## 部署（分域名）
@@ -73,3 +74,4 @@ CORS_ORIGINS=["https://app.example.com","https://admin.example.com"]
 
 - **认证**：共享登录/注册，JWT + refresh 轮换（access 失效自动刷新）。client 与 console 各用独立的 `localStorage` key，互不串号。
 - **实时**：对话页用 SSE（`GET /v1/runs/{id}/stream?token=`）流式渲染 `model.delta` / `tool.call` / `tool.result` / `approval.required` 等事件；另有全功能 `WS /v1/ws` 客户端备用。
+- **应用选择**：对话页读取当前租户、当前 Agent 环境下的活跃注册应用，提交消息时必须携带 `application_id`；应用/工作区切换会清除旧 Run 和 Session，会话历史按应用隔离。应用目录不可用时禁止发送。

@@ -13,6 +13,7 @@ from thor_platform.config import settings
 from thor_platform.object_storage import object_storage
 from thor_platform.db_bindings import PLATFORM
 from thor.governance.readiness import check_readiness
+from thor.governance.environment import validate_agent_environment
 from thor_platform.observability.tracing import setup_tracing
 from thor_platform.observability.http_contract import install_http_contract
 from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
@@ -67,6 +68,7 @@ async def bootstrap_platform_tenant():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_agent_environment(settings.ENV, settings.THOR_AGENT_ENV)
     setup_tracing("thor-platform")
     from thor.platform_services.log_buffer import install_log_buffer
     install_log_buffer()
@@ -228,6 +230,20 @@ async def admin_head_entry():
 @app.get("/desktop", include_in_schema=False)
 async def desktop_entry():
     return RedirectResponse("/desktop/")
+
+
+@app.get("/desktop/{rest:path}", include_in_schema=False)
+async def desktop_spa(rest: str):
+    root = (_STATIC_ROOT / "desktop").resolve()
+    target = (root / rest).resolve()
+    if rest and target.is_relative_to(root) and target.is_file():
+        return FileResponse(target)
+    return FileResponse(root / "index.html")
+
+
+@app.head("/desktop/{rest:path}", include_in_schema=False)
+async def desktop_spa_head(rest: str):
+    return _spa_head(_STATIC_ROOT / "desktop", rest)
 
 @app.get("/admin.html", include_in_schema=False)
 async def admin_legacy():  # 旧入口兼容（拆分前的单页管理端地址）

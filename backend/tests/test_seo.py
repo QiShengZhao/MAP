@@ -17,7 +17,7 @@ from thor.domain.models import PLATFORM_TENANT_SLUG, Base, Tenant
 from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopCategory
 from thor.platform.infra.ai_crawler import AI_CRAWLER_UAS, detect_ai_crawler
 
-ROBOTS = Path(__file__).parent.parent / "app" / "static" / "robots.txt"
+ROBOTS = Path(__file__).resolve().parents[2] / "MAPstore" / "static" / "robots.txt"
 AI_BOTS = ["GPTBot", "OAI-SearchBot", "ClaudeBot", "PerplexityBot",
            "Google-Extended", "anthropic-ai", "CCBot", "Bytespider"]
 

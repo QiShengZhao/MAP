@@ -116,6 +116,20 @@ async def test_desktop_entry_served(client):
     # API 走同源 /v1（API_BASE 编译期注入，非运行时 client-config.js）
 
 
+async def test_desktop_spa_deep_link_and_asset(client):
+    entry = await client.get("/desktop/")
+    assert entry.status_code == 200
+    deep_link = await client.get("/desktop/login")
+    assert deep_link.status_code == 200
+    assert deep_link.text == entry.text
+    head = await client.head("/desktop/login")
+    assert head.status_code == 200
+    match = re.search(r'(/desktop/assets/index-[^"\']+\.js)', entry.text)
+    assert match, "desktop entry bundle not found"
+    asset = await client.get(match.group(1))
+    assert asset.status_code == 200
+
+
 async def test_admin_entry_served(client):
     r = await client.get("/admin/")
     assert r.status_code == 200

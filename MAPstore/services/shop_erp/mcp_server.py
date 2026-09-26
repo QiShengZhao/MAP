@@ -25,7 +25,7 @@ from MAPstore.backend.domain.erp_models import (
     ErpPurchaseOrder, ErpSupplier, ErpSupplierOffer,
 )
 from thor_platform.db import get_db_for, set_tenant_context
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor.platform.infra.service_client import CatalogClient
 from MAPstore.services.shop_erp.stock_ops import query_available_inventory
 

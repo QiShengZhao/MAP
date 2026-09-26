@@ -18,7 +18,7 @@ from thor_platform.config import settings
 from MAPstore.backend.domain.catalog_models import PlatformCategoryMapping, Product, ProductReview, ProductVariant, ShopBlogPost, ShopCategory, ShopImage, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem, ShopSavedSearch
 from MAPstore.backend.domain.c4_product_model import ProductAttribute, ShopAttributeDef
 from thor_platform.db import get_db_for, set_tenant_context
-from thor_platform.db_bindings import CATALOG
+from MAPstore.core.db_bindings import CATALOG
 from thor.platform.infra.trace import get_trace_id
 from thor_platform.observability.shop_t15_signals import emit_persisted_t15_exception
 from thor.platform.infra.service_client import order_client, platform_client

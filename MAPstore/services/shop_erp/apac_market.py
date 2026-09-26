@@ -36,7 +36,7 @@ from MAPstore.backend.domain.e4_apac import (PAYMENT_METHODS, TAX_REGIMES,
                                               ApacCarrierRoute,
                                               ApacSetupRequest)
 from thor_platform import db as db_mod
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor_platform.config import settings
 from thor.security.mailer import MailNotConfigured, send_email
 from thor.security.secret_box import SecretBoxError

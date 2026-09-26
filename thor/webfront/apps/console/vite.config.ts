@@ -18,7 +18,7 @@ export default defineConfig({
   },
   build: {
     // 直接产出到后端静态目录：避免「构建了但忘记拷贝」导致线上仍是旧产物
-    outDir: "../../../backend/app/static/admin",
+    outDir: "../../../platform/static/admin",
     emptyOutDir: true,
     sourcemap: false,
   },

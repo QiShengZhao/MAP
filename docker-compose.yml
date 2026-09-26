@@ -96,6 +96,8 @@ services:
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ERP_SERVICE_URL: http://shop-erp:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      COMMERCE_AFTER_SALES_HMAC_KEY: ${COMMERCE_AFTER_SALES_HMAC_KEY:?dedicated Commerce after-sales HMAC key is required}
+      COMMERCE_AFTER_SALES_REPLAY_REDIS_URL: ${COMMERCE_AFTER_SALES_REPLAY_REDIS_URL:?dedicated Commerce after-sales replay Redis URL is required}
       # SHOP_BASE_URL is the release-gate probe target.  Checkout return URLs
       # are application settings and must be passed to Order explicitly.
       SHOP_PUBLIC_URL: ${SHOP_PUBLIC_URL:-}
@@ -200,6 +202,7 @@ services:
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      COMMERCE_AFTER_SALES_HMAC_KEY: ${COMMERCE_AFTER_SALES_HMAC_KEY:?dedicated Commerce after-sales HMAC key is required}
       ERP_SUPPLIER_WEBHOOK_SECRET: ${ERP_SUPPLIER_WEBHOOK_SECRET:-}
       TRACK17_API_KEY: ${TRACK17_API_KEY:-}
       LOGISTICS_POLL_MINUTES: ${LOGISTICS_POLL_MINUTES:-30}
@@ -338,7 +341,7 @@ services:
     depends_on:
       shop-order-db: { condition: service_healthy }
       shop-erp-db: { condition: service_healthy }
-    command: ["python", "scripts/commerce_schema_release.py", "apply-and-verify"]
+    command: ["python", "-m", "MAPstore.scripts.commerce_schema_release", "apply-and-verify"]
   nacos-init:
     build: { context: ., dockerfile: thor/Dockerfile.platform }
     env_file: .env

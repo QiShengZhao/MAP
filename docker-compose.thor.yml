@@ -11,6 +11,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      THOR_AGENT_ENV: ${THOR_AGENT_ENV:-sim}
       AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       CATALOG_DATABASE_URL: ''
       ORDER_DATABASE_URL: ''
@@ -55,6 +56,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      THOR_AGENT_ENV: ${THOR_AGENT_ENV:-sim}
       AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
     depends_on:
     - postgres
@@ -77,6 +79,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      THOR_AGENT_ENV: ${THOR_AGENT_ENV:-sim}
       AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
     depends_on:
     - postgres

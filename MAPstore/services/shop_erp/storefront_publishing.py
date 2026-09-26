@@ -14,7 +14,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from thor_platform.db import session_for, set_service_context
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from MAPstore.backend.domain.c5_storefront_models import (
     ErpStorefrontPageDraft, ErpStorefrontPageRelease,
     ErpStorefrontPreview, ErpStorefrontPublicationSchedule,

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor.platform.infra.service_client import catalog_client, order_client
 from MAPstore.services.shop_erp.audit import record_audit
 

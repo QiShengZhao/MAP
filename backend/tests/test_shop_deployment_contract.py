@@ -24,6 +24,8 @@ CONFIG_ONLY = {
     "DORIS_HOST": "warehouse.invalid", "DORIS_USER": "config-only",
     "DORIS_PASSWORD": "config-only", "S3_ACCESS_KEY": "config-only",
     "S3_SECRET_KEY": "config-only",
+    "COMMERCE_AFTER_SALES_HMAC_KEY": "config-only-commerce-after-sales-key-32bytes",
+    "COMMERCE_AFTER_SALES_REPLAY_REDIS_URL": "redis://replay.invalid:6379/1",
 }
 
 
@@ -136,16 +138,11 @@ def test_platform_image_services_override_legacy_pythonpath():
         assert services[name]["environment"]["PYTHONPATH"] == "/srv"
 
 
-@pytest.mark.parametrize("script", ["commerce_schema_release.py", "support_schema_release.py"])
-def test_isolated_release_entrypoints_help_in_image_script_layout(tmp_path, script):
-    # Reproduce the script placement used by the microservice Dockerfile. This
-    # checks entrypoint imports with local dependencies, not a built image.
-    script_dir = tmp_path / "backend" / "scripts"
-    script_dir.mkdir(parents=True)
-    entrypoint = script_dir / script
-    shutil.copyfile(ROOT / "thor" / "scripts" / script, entrypoint)
+def test_commerce_release_module_help_in_image_module_layout(tmp_path):
+    # The image uses -m with /srv/backend as working directory. This checks
+    # module imports with local dependencies, not a built image.
     result = subprocess.run(
-        [sys.executable, str(entrypoint), "--help"], cwd=tmp_path,
+        [sys.executable, "-m", "MAPstore.scripts.commerce_schema_release", "--help"], cwd=ROOT,
         capture_output=True, text=True, timeout=30,
         env={"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT),
              "ENV": "test", "NACOS_ENABLED": "false", "DATABASE_URL": "",
@@ -233,7 +230,7 @@ def _compose_config(overrides, *options):
 @pytest.mark.parametrize("missing", CONFIG_ONLY)
 def test_sample_env_blocks_each_unconfigured_prerequisite(missing):
     sample = (ROOT / "MAPstore/.env.example").read_text().splitlines()
-    assert f"{missing}=" in sample
+    assert any(line.startswith(f"{missing}=") for line in sample)
     result = _compose_config({**CONFIG_ONLY, missing: ""}, "--quiet")
     assert result.returncode != 0
     assert f"required variable {missing} is missing a value" in result.stderr

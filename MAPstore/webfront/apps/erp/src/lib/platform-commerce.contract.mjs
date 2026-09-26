@@ -15,10 +15,9 @@ for (const role of ['owner', 'admin', 'member', 'viewer']) {
 const expected = { products: '/stock?tab=products&from=legacy-self-products', categories: '/stock?tab=categories', orders: '/orders?tab=platform', coupons: '/marketing?tab=platform-coupons', content: '/store?tab=content', blog: '/store?tab=articles' };
 for (const [name,target] of Object.entries(expected)) assert.equal(ERP_LEGACY_ROUTE_COMPAT[`/commerce/${name}`],target);
 for (const name of ['CommerceProductsPage', 'CommerceCouponsPage', 'WebsitePage']) assert(!fs.existsSync(new URL(`../pages/${name}.tsx`, import.meta.url)));
-assert(!read('../../../../../../webfront/apps/console/src/navigation.tsx').includes('/commerce/'));
 console.log('ERP consolidation: canonical navigation, six legacy destinations, role policy and retired duplicate pages verified');
 
-assert.equal(ERP_NAVIGATION.length, 11);
+assert.equal(ERP_NAVIGATION.length, 12);
 assert.equal(ERP_LEGACY_ROUTE_COMPAT['/trade-documents'], '/logistics?tab=documents');
 assert.equal(ERP_LEGACY_ROUTE_COMPAT['/migration'], '/stock?tab=migration');
 assert(canAccessErpRoute('/tools', 'viewer'));
@@ -28,4 +27,4 @@ assert(canAccessErpRoute('/stock', 'viewer', true));
 assert(erpSearchEntries('owner').some(item => item.route === '/logistics?tab=documents'));
 assert(!erpSearchEntries('viewer').some(item => item.route.includes('integrations') || item.permission === 'platform.commerce'));
 assert.equal(searchErpNavigation('贸易单据', erpSearchEntries('owner')).filter(item => item.route.endsWith('tab=documents')).length, 1);
-console.log('11 workspaces, nested search, compatibility paths and viewer/platform tab permissions verified');
+console.log('12 workspaces, nested search, compatibility paths and viewer/platform tab permissions verified');

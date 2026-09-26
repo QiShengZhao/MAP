@@ -1,7 +1,7 @@
 import type { ApiClient } from "../api/client";
 import type { RunEvent, RunEventType } from "../types";
 
-const RUN_EVENT_TYPES: RunEventType[] = [
+export const RUN_EVENT_TYPES: RunEventType[] = [
   "run.started",
   "run.paused",
   "run.resumed",
@@ -14,6 +14,10 @@ const RUN_EVENT_TYPES: RunEventType[] = [
   "tool.result",
   "tool.blocked",
   "agent.handoff",
+  "agent.delegation.created",
+  "agent.delegation.waiting",
+  "agent.delegation.resumed",
+  "agent.delegation.result",
   "approval.required",
   "artifact.created",
 ];

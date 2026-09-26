@@ -32,12 +32,11 @@ RUN touch /srv/thor/__init__.py
 
 # --- thor/platform/infra (service clients, crawlers, schema guards) ---
 COPY thor/platform/__init__.py /srv/thor/platform/__init__.py
-COPY thor/platform/infra/__init__.py thor/platform/infra/owned_schema.py /srv/thor/platform/infra/
+COPY thor/platform/infra/__init__.py /srv/thor/platform/infra/
 COPY thor/platform/infra/service_client.py thor/platform/infra/trace.py /srv/thor/platform/infra/
-COPY thor/platform/infra/ai_crawler.py thor/platform/infra/social_crawler.py /srv/thor/platform/infra/
 COPY thor/platform/infra/erp_customer_client.py thor/platform/infra/erp_inventory_client.py /srv/thor/platform/infra/
 COPY thor/platform/infra/erp_marketing_client.py thor/platform/infra/erp_storefront_client.py /srv/thor/platform/infra/
-COPY thor/platform/infra/erp_events_client.py thor/platform/infra/waffo.py thor/platform/infra/internal_service_auth.py /srv/thor/platform/infra/
+COPY thor/platform/infra/erp_events_client.py thor/platform/infra/waffo.py /srv/thor/platform/infra/
 
 # --- thor/platform/platform_services (ratelimit) ---
 COPY thor/platform/platform_services/__init__.py thor/platform/platform_services/ratelimit.py /srv/thor/platform/platform_services/
@@ -85,6 +84,7 @@ COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/__init__.py /srv/backend/MAPstore/backend/__init__.py
 COPY MAPstore/contracts /srv/backend/MAPstore/contracts
 COPY MAPstore/runtime /srv/backend/MAPstore/runtime
+COPY MAPstore/core/__init__.py MAPstore/core/owned_schema.py MAPstore/core/db_bindings.py /srv/backend/MAPstore/core/
 COPY MAPstore/packs /srv/backend/MAPstore/packs
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/content_attribution.py MAPstore/services/sale_policy.py MAPstore/services/product_edit_version.py /srv/backend/MAPstore/services/
@@ -106,6 +106,7 @@ COPY MAPstore/services/shop_catalog MAPstore/services/shop_catalog
 # gateway proxies /store/* here, so omitting this explicit copy makes a healthy
 # Catalog image return 404 for every buyer page.
 COPY MAPstore/static/store /srv/backend/MAPstore/static/store
+COPY MAPstore/static/robots.txt /srv/backend/MAPstore/static/robots.txt
 CMD ["uvicorn", "MAPstore.services.shop_catalog.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_order
@@ -121,14 +122,16 @@ COPY MAPstore/services/shop_order MAPstore/services/shop_order
 # Dedicated, owner-scoped release runner.  It is deliberately shipped in the
 # Order image rather than the platform image so a Compose/K8s commerce schema
 # release cannot fall back to `scripts/init_db.py` or the Agent migration head.
-COPY thor/scripts/commerce_schema_release.py /srv/backend/scripts/commerce_schema_release.py
+COPY MAPstore/scripts/__init__.py MAPstore/scripts/commerce_schema_release.py MAPstore/scripts/product_types_schema_release.py /srv/backend/MAPstore/scripts/
+# Manual, read-only Order ledger CLI. Runtime execution additionally requires
+# a dedicated database reader credential; it is not part of the service CMD.
+COPY MAPstore/scripts/refund_tax_ledger.py /srv/backend/MAPstore/scripts/
 CMD ["uvicorn", "MAPstore.services.shop_order.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_support
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/support_models.py /srv/backend/MAPstore/backend/domain/
 COPY MAPstore/services/shop_support MAPstore/services/shop_support
-COPY thor/scripts/support_schema_release.py /srv/backend/scripts/support_schema_release.py
 CMD ["uvicorn", "MAPstore.services.shop_support.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_erp_source
@@ -152,6 +155,9 @@ COPY MAPstore/backend/platform_services /srv/backend/MAPstore/backend/platform_s
 # Agent↔commerce boundary is the MCP adapter; Agent/Workflow implementations
 # and the patrol worker are absent from every final-image layer.
 COPY --from=shop_erp_source /srv/commerce-erp-source /srv/backend/MAPstore/services/shop_erp
+# The desktop ERP SPA is Commerce-owned and must be present in this final image.
+COPY MAPstore/static/erp /srv/backend/MAPstore/static/erp
+RUN test -s /srv/backend/MAPstore/static/erp/index.html
 CMD ["uvicorn", "MAPstore.services.shop_erp.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 ARG SERVICE

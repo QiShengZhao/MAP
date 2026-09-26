@@ -42,7 +42,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from thor_platform.config import settings
 from thor_platform.db import session_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpChannelListing
 from thor.platform.infra.service_client import CatalogClient, OrderClient
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter

@@ -15,6 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from thor_platform.config import settings
 from thor_platform.db_bindings import PLATFORM
 from thor.governance.readiness import check_readiness
+from thor.governance.environment import validate_agent_environment
 # 激活 AgentDef/WorkflowDef/Skill 的版本快照监听器。该副作用属于 Agent
 # 运行边界，不能放在共享 app.domain 初始化中，否则 X 应用会反向依赖 Agent。
 from thor.domain import version_models as _version_models  # noqa: F401
@@ -41,6 +42,7 @@ from thor import internal_api
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_agent_environment(settings.ENV, settings.THOR_AGENT_ENV)
     setup_tracing("thor-agent")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
     from thor_platform.nacos_registry import deregister_app, register_app

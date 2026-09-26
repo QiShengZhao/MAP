@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from thor.platform.infra.internal_service_auth import build_internal_context_headers
+from MAPstore.runtime.internal_service_auth import build_internal_context_headers
 from thor.platform.infra.service_client import ServiceClient
 
 
@@ -422,11 +422,17 @@ class ErpOrderClient(ServiceClient):
                                         db=db)
 
     async def refund_order(self, order_id: str, tenant_id: str,
-                           amount_cents: int = 0, *, db=None) -> dict:
+                           amount_cents: int = 0, *, actor_id: str,
+                           db=None) -> dict:
         body = {"amount_cents": amount_cents}
         params = {"tenant_id": tenant_id}
-        return await self._call("POST", f"/internal/orders/{order_id}/refund",
-                                params=params, json=body)
+        path = f"/internal/orders/{order_id}/refund"
+        return await self._call(
+            "POST", path, params=params,
+            headers=build_internal_context_headers(
+                method="POST", path=path, tenant_id=tenant_id,
+                operator_id=actor_id, amount_cents=amount_cents),
+            json=body)
     async def coupons(self, tenant_id: str, *, active: bool | None = None,
                       limit: int = 200, db=None) -> dict:
         params: dict[str, Any] = {"tenant_id": tenant_id, "limit": limit}

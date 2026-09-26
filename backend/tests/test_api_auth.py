@@ -36,7 +36,8 @@ async def test_workspace_sessions_list(client):
                             json={"name": "Default"})).json()["workspace_id"]
     async with db_mod.SessionLocal() as db:
         db.add(Session(tenant_id=reg["tenant_id"], workspace_id=ws,
-                       user_id=reg["user_id"], title="hello"))
+                       user_id=reg["user_id"], title="hello",
+                       application_id="app-one"))
         await db.commit()
 
     r = await client.get(f"/v1/workspaces/{ws}/sessions", headers=h)
@@ -45,6 +46,7 @@ async def test_workspace_sessions_list(client):
     body = r.json()
     assert len(body) == 1
     assert body[0]["title"] == "hello"
+    assert body[0]["application_id"] == "app-one"
 
 
 async def test_run_stream_uses_tenant_context(client):

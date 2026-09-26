@@ -8,6 +8,7 @@
     "apps/*"
   ],
   "scripts": {
+    "route-smoke": "node scripts/run-route-smoke.mjs",
     "verify:development": "node scripts/verify-shop-development.mjs",
     "verify:shop-development": "node scripts/verify-shop-development.mjs",
     "dev:erp": "npm run dev --workspace @shop/erp",

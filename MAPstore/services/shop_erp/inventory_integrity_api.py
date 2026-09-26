@@ -6,7 +6,7 @@ from sqlalchemy import select
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.d3_inventory_integrity import ErpBackorder
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.inventory_integrity import (
     allocate_lot_fifo, is_sellable_now, register_backorder,
     set_presale_window)

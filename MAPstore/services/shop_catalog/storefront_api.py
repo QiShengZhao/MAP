@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from MAPstore.runtime.auth import AuthContext, get_auth, get_auth_optional, require_role
 from thor_platform.db import get_db_for
-from thor_platform.db_bindings import CATALOG
+from MAPstore.core.db_bindings import CATALOG
 from thor.platform.infra.service_client import order_client
 from sqlalchemy import String, func, select
 from MAPstore.backend.domain.catalog_models import Product

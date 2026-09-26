@@ -31,7 +31,7 @@ from MAPstore.backend.domain.commerce_order_models import (
     Order, OrderItem, RefundRequest, Shipment,
 )
 from thor_platform.db import get_db_for, set_service_context
-from thor_platform.db_bindings import ORDER
+from MAPstore.core.db_bindings import ORDER
 
 log = logging.getLogger("shop_order.mcp")
 router = APIRouter(prefix="/mcp", tags=["mcp"])

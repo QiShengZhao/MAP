@@ -4,6 +4,7 @@ import os
 import socket
 
 from thor_platform.config import settings
+from thor.governance.environment import validate_agent_environment
 from thor.domain import version_models as _version_models  # noqa: F401
 from thor.execution.runner import RunOutcome, Runner
 from thor_platform.observability.tracing import setup_tracing
@@ -160,6 +161,7 @@ async def _reclaim_loop(consumer, sem):
 
 
 async def main():
+    validate_agent_environment(settings.ENV, settings.THOR_AGENT_ENV)
     logging.basicConfig(level=logging.INFO)
     setup_tracing("agent-worker")
     consumer = f"worker-{socket.gethostname()}-{os.getpid()}"

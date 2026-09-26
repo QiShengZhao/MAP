@@ -4,11 +4,14 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, func
+from thor_platform import db as db_mod
 from thor_platform.db import get_db
+from thor_platform.db_bindings import AGENT_CONTROL
 from thor_platform.redis_client import get_redis, redis_client
 from thor.api.deps import (check_run_access, check_session_access,
                           check_workspace, get_auth)
 from thor.domain.models import Session, Message, Run, RunStatus, RunEvent
+from thor.control_plane.registry import ControlPlaneRegistry
 from thor.execution.run_creation import (
     RunCreationError,
     create_root_run,
@@ -25,6 +28,28 @@ from thor_platform.config import settings
 
 router = APIRouter(prefix="/v1", tags=["runs"])
 log = logging.getLogger(__name__)
+
+
+@router.get("/applications")
+async def list_chat_applications(auth=Depends(get_auth)):
+    """List selectable apps in the caller's tenant and agent environment."""
+    try:
+        async with db_mod.tenant_session_for(
+            AGENT_CONTROL, auth.tenant_id,
+        ) as control_db:
+            views = await ControlPlaneRegistry(control_db).list_applications(
+                tenant_id=auth.tenant_id,
+                env=settings.THOR_AGENT_ENV,
+            )
+    except Exception as exc:
+        log.exception("chat application registry unavailable")
+        raise HTTPException(503, "application registry unavailable") from exc
+    return {
+        "applications": [
+            {"application_id": view.application_id, "name": view.name}
+            for view in views if view.status == "active"
+        ],
+    }
 
 
 async def check_risk_gates(tenant_id: str, db) -> None:
@@ -64,7 +89,7 @@ async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
         await resolve_active_application(
             application_id,
             tenant_id=auth.tenant_id,
-            env=settings.ENV,
+            env=settings.THOR_AGENT_ENV,
         )
     except RunCreationError as exc:
         raise HTTPException(404, "application not found") from exc

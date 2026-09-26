@@ -2,7 +2,9 @@
 # 使用: docker-compose -f docker-compose.shop.yml up
 # 包含: Commerce 服务 + 共享基础设施（postgres/redis/minio/nacos/kafka）
 # 完整栈（含 Thor）请用 docker-compose.yml
-# Identity/gateway is the existing Platform API process; no Agent workers run.
+# The default identity/gateway is still the existing Thor Platform API process;
+# an opt-in Commerce-owned gateway preview runs on 127.0.0.1:8001 only.
+# Neither preview nor static route tests imply Commerce identity is independent.
 # Commerce startup waits for successful owner schema jobs. DATABASE_URL must
 # identify a preprovisioned shared Platform identity schema using a runtime
 # role reachable from containers, not localhost or a commerce database.
@@ -23,11 +25,35 @@
 # public ERP/Shop hosts and any external identity hostname used by clients.
 # Supply DORIS_HOST/USER/PASSWORD for a reachable, provisioned analytics warehouse
 # (including its ERP datasets). No local Doris or silent PG fallback is provided.
-# Host entrypoint: http://127.0.0.1:8000 (put a TLS reverse proxy in front for
+# Default host entrypoint: http://127.0.0.1:8000 (put a TLS reverse proxy in front for
 # production, and deny /internal and /internal/* there). Build ERP static assets
 # before starting; the read-only mount is the desktop ERP bundle.
 
 services:
+  # Opt-in hard-split preview only. The default public api below still owns
+  # legacy auth until Commerce identity/data migration is verified. An empty
+  # identity upstream fails closed; do not point it at Thor as a shortcut.
+  shop-gateway-preview:
+    profiles: [separation-preview]
+    build:
+      context: .
+      dockerfile: MAPstore/gateway/Dockerfile
+    image: shop-gateway:local
+    restart: unless-stopped
+    environment:
+      COMMERCE_IDENTITY_URL: ${COMMERCE_IDENTITY_URL:-}
+      COMMERCE_CATALOG_URL: http://shop-catalog:8000
+      COMMERCE_ORDER_URL: http://shop-order:8000
+      COMMERCE_SUPPORT_URL: http://shop-support:8000
+      COMMERCE_ERP_URL: http://shop-erp:8000
+    ports:
+    - 127.0.0.1:8001:8000
+    command: uvicorn MAPstore.gateway.app:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
   api:
     build:
       context: .
@@ -162,6 +188,8 @@ services:
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ERP_SERVICE_URL: http://shop-erp:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      COMMERCE_AFTER_SALES_HMAC_KEY: ${COMMERCE_AFTER_SALES_HMAC_KEY:?dedicated Commerce after-sales HMAC key is required}
+      COMMERCE_AFTER_SALES_REPLAY_REDIS_URL: ${COMMERCE_AFTER_SALES_REPLAY_REDIS_URL:?dedicated Commerce after-sales replay Redis URL is required}
       SHOP_PUBLIC_URL: ${SHOP_PUBLIC_URL:-}
       BILLING_PUBLIC_URL: ${BILLING_PUBLIC_URL:-}
       SHOP_ABANDONED_CHECKOUT_MINUTES: ${SHOP_ABANDONED_CHECKOUT_MINUTES:-60}
@@ -276,6 +304,7 @@ services:
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      COMMERCE_AFTER_SALES_HMAC_KEY: ${COMMERCE_AFTER_SALES_HMAC_KEY:?dedicated Commerce after-sales HMAC key is required}
       ERP_SUPPLIER_WEBHOOK_SECRET: ${ERP_SUPPLIER_WEBHOOK_SECRET:-}
       TRACK17_API_KEY: ${TRACK17_API_KEY:-}
       LOGISTICS_POLL_MINUTES: ${LOGISTICS_POLL_MINUTES:-30}
@@ -352,7 +381,7 @@ services:
     depends_on:
       catalog-support-bootstrap:
         condition: service_completed_successfully
-    command: [python, scripts/support_schema_release.py, apply-and-verify]
+    command: [python, -m, MAPstore.services.shop_support.schema_release, apply-and-verify]
   commerce-schema-release:
     build:
       context: .
@@ -385,7 +414,8 @@ services:
         condition: service_healthy
     command:
     - python
-    - scripts/commerce_schema_release.py
+    - -m
+    - MAPstore.scripts.commerce_schema_release
     - apply-and-verify
   nacos-init:
     build:

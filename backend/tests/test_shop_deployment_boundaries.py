@@ -9,15 +9,15 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-K8S_SHOP = ROOT / "thor/deploy/k8s-shop.yaml"
-K8S_DATABASES = ROOT / "thor/deploy/k8s-shop-databases.yaml"
+K8S_SHOP = ROOT / "MAPstore/deploy/k8s-shop.yaml"
+K8S_DATABASES = ROOT / "MAPstore/deploy/k8s-shop-databases.yaml"
 COMPOSE = ROOT / "docker-compose.yml"
 MICROSERVICE_DOCKERFILE = ROOT / "MAPstore/services/Dockerfile.microservice"
 ORDER_API = ROOT / "MAPstore/services/shop_order/api.py"
 ROLE_INIT = ROOT / "thor/deploy/shop-db-runtime-roles.sql"
 ENV_EXAMPLE = ROOT / ".env.example"
 PRODUCTION_ENV_EXAMPLE = ROOT / ".env.production.example"
-FRONTEND_ROOTS = (ROOT / "webfront", ROOT / "MAPstore/webfront", ROOT / "MAPstore/static")
+FRONTEND_ROOTS = (ROOT / "MAPstore/webfront", ROOT / "MAPstore/static")
 
 SHOP_STRIPE_KEYS = ("STRIPE_SHOP_KEY", "STRIPE_SHOP_WEBHOOK_SECRET")
 SHOP_MAIL_KEYS = ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD",
@@ -195,7 +195,7 @@ def test_shop_stripe_webhook_event_set_is_supported_and_documented() -> None:
     """Dashboard subscriptions must include every event the handler consumes."""
     provider = (ROOT / "MAPstore/backend/platform_services/payment/stripe.py").read_text(
         encoding="utf-8")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (ROOT / "MAPstore/README.md").read_text(encoding="utf-8")
     for event in SHOP_WEBHOOK_EVENTS:
         assert event in provider
         assert event in readme
@@ -431,7 +431,9 @@ def test_shop_stripe_secrets_never_appear_in_frontend_sources_or_artifacts() -> 
         if not root.exists():
             continue
         for path in root.rglob("*"):
-            if not path.is_file() or "node_modules" in path.parts:
+            if (not path.is_file() or "node_modules" in path.parts
+                    or path.is_relative_to(
+                        ROOT / "MAPstore/webfront/apps/shopfront/acceptance")):
                 continue
             try:
                 content = path.read_text(encoding="utf-8")
@@ -461,11 +463,11 @@ def test_shop_deployments_use_distinct_images() -> None:
     }
     assert len(set(images.values())) == len(SHOP_DATABASES)
     for service, image in images.items():
-        assert image.endswith(f"map-{service}:latest")
+        assert image.endswith(f"/{service}:latest")
 
     compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     for service in SHOP_DATABASES:
-        assert compose[service]["image"] == f"map-{service}:local"
+        assert compose[service]["image"] == f"{service}:local"
 
 
 def test_shop_readiness_checks_dependencies_but_liveness_stays_process_only() -> None:

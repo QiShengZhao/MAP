@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from thor_platform import db as db_mod
-from thor_platform.db_bindings import ERP
+from MAPstore.core.db_bindings import ERP
 from thor.platform.infra.service_client import platform_client
 from MAPstore.backend.domain.erp_models import CrmContact, CrmInteraction
 from MAPstore.contracts import order as order_contract

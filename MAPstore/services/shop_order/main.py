@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from thor_platform.config import settings
-from thor_platform.db_bindings import ORDER
+from MAPstore.core.db_bindings import ORDER
 from thor.governance.readiness import check_readiness
 from thor_platform.observability.tracing import setup_tracing
 from thor_platform.observability.http_contract import install_http_contract
