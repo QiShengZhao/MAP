@@ -71,7 +71,7 @@ def main() -> int:
     password = os.getenv("NACOS_PASSWORD", "nacos")
 
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-    from thor_platform.nacos_client import NacosClient
+    from thor.core.nacos_client import NacosClient
 
     nc = NacosClient(server=server, namespace=namespace,
                      username=username, password=password)

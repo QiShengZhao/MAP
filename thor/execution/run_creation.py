@@ -14,9 +14,9 @@ from thor.control_plane.registry import (
 from thor.domain.models import Message, Run, RunExecutionMode, Session
 from thor.execution.dispatch_outbox import ExecutionDispatchOutboxService
 from thor.execution.invocations import InvocationService
-from thor_platform import db as db_mod
-from thor_platform.config import settings
-from thor_platform.db_bindings import AGENT_CONTROL
+from thor.core import db as db_mod
+from thor.core.config import settings
+from thor.core.db_bindings import AGENT_CONTROL
 
 
 class RunCreationError(ValueError):

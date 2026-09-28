@@ -1,5 +1,5 @@
 from datetime import datetime
-from thor_platform.redis_client import redis_client
+from thor.core.redis_client import redis_client
 from thor.domain.models import UsageRecord
 from thor.llm_runtime.guardrails import GuardrailBlocked
 

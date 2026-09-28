@@ -1,8 +1,8 @@
 import asyncio, inspect, json, logging, math, random, time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from thor_platform.config import settings
-from thor_platform.redis_client import redis_client
+from thor.core.config import settings
+from thor.core.redis_client import redis_client
 from thor.llm_runtime.model_provider import ModelResult, ToolCall
 from thor.llm_runtime.model_stats import SharedProviderStats
 
@@ -179,7 +179,7 @@ class ModelRouter:
             try:
                 # Import lazily so the default JSON-only startup path does not
                 # construct a database dependency or alter existing boot order.
-                from thor_platform.db import session_factory
+                from thor.core.db import session_factory
                 from thor.governance.model_registry_adapter import RegistryModelResolver
                 registry = RegistryModelResolver(
                     session_factory,

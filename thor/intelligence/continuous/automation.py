@@ -727,7 +727,7 @@ return remaining
     def __init__(self, redis_client: Any | None = None, *, key_prefix: str = "continuous-automation:v1") -> None:
         if redis_client is None:
             try:
-                from thor_platform import redis_client as infra_redis
+                from thor.core import redis_client as infra_redis
                 redis_client = infra_redis.redis_client
             except Exception as exc:  # pragma: no cover
                 raise AutomationLedgerUnavailable("automation authority unavailable") from exc

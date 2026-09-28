@@ -31,7 +31,7 @@ export interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 function sessionFromLogin(r: LoginResponse, email?: string): AuthSession {
-  // tenant_id / role / is_platform_admin 不在响应体里，从 access token 解出。
+  // Commerce claims are presentation only; the server verifies live authority.
   const claims = decodeJwt(r.access_token);
   const tenants = r.tenants ?? [];
   const activeTenant = tenants.find((t) => t.id === claims?.tid);
@@ -40,7 +40,7 @@ function sessionFromLogin(r: LoginResponse, email?: string): AuthSession {
     refreshToken: r.refresh_token,
     tenantId: claims?.tid ?? activeTenant?.id ?? tenants[0]?.id ?? "",
     role: claims?.role ?? activeTenant?.role ?? tenants[0]?.role ?? "member",
-    isPlatformAdmin: !!claims?.padm,
+    isPlatformAdmin: claims?.commerce_admin === true,
     tenants,
     userEmail: email,
   };

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, func
-from thor_platform.db import get_db
+from thor.core.db import get_db
 from thor.api.deps import require_admin
 from thor.domain.d5_roles import TENANT_ROLES
 from thor.domain.models import TenantMember, User, Run, RunStatus, RunEvent, UsageRecord

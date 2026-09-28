@@ -6,7 +6,7 @@ import time
 
 from aiokafka import AIOKafkaConsumer
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.data.eventbus.dlq import send_to_dlq
 from thor.data.eventbus.kafka_client import _security_kwargs
 from thor.risk.engine import RiskEngine

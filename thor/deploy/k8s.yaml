@@ -1,3 +1,4 @@
+# Thor optional Commerce endpoints use dedicated registered connector credentials.
 apiVersion: v1
 kind: Namespace
 metadata: { name: thor }
@@ -32,123 +33,617 @@ subjects:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: api, namespace: thor }
+metadata:
+  name: api
+  namespace: thor
 spec:
   replicas: 3
-  selector: { matchLabels: { app: api } }
+  selector:
+    matchLabels:
+      app: api
   template:
-    metadata: { labels: { app: api } }
+    metadata:
+      labels:
+        app: api
     spec:
       serviceAccountName: thor
       containers:
-        - name: api
-          image: thor:latest
-          command: [uvicorn, "thor.platform.main:app", --host, 0.0.0.0, --port, "8000"]
-          envFrom: [{ secretRef: { name: platform-env } }]
-          env:
-            - { name: KUBE_IN_CLUSTER, value: "true" }
-            - { name: THOR_AGENT_ENV, value: "prod" }
-            - { name: CATALOG_DATABASE_URL, value: "" }
-            - { name: ORDER_DATABASE_URL, value: "" }
-            - { name: SUPPORT_DATABASE_URL, value: "" }
-            - { name: ERP_DATABASE_URL, value: "" }
-            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
-            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
-            - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
-            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
-          ports: [{ containerPort: 8000 }]
-          readinessProbe: { httpGet: { path: /readyz, port: 8000 } }
+      - name: api
+        image: thor:latest
+        command:
+        - uvicorn
+        - thor.platform.main:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8000'
+        envFrom:
+        - secretRef:
+            name: platform-env
+        env:
+        - name: COMMERCE_SIGNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_SIGNAL_TOKEN
+              optional: true
+        - name: COMMERCE_OUTCOME_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_OUTCOME_TOKEN
+              optional: true
+        - name: THOR_SIGNAL_CONNECTORS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_SIGNAL_CONNECTORS_ENABLED
+              optional: true
+        - name: KUBE_IN_CLUSTER
+          value: 'true'
+        - name: THOR_AGENT_ENV
+          value: prod
+        - name: CATALOG_DATABASE_URL
+          value: ''
+        - name: ORDER_DATABASE_URL
+          value: ''
+        - name: SUPPORT_DATABASE_URL
+          value: ''
+        - name: ERP_DATABASE_URL
+          value: ''
+        - name: DB_ALLOW_SHARED_FALLBACK
+          value: 'false'
+        - name: THOR_COMMERCE_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_TOKEN
+              optional: true
+        - name: THOR_COMMERCE_SERVICE_IDENTITY
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_IDENTITY
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: CATALOG_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_CATALOG_SERVICE_URL
+              optional: true
+        - name: ORDER_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ORDER_SERVICE_URL
+              optional: true
+        - name: ERP_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ERP_SERVICE_URL
+              optional: true
+        - name: SUPPORT_SERVICE_URL
+          value: ''
+        ports:
+        - containerPort: 8000
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8000
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: worker, namespace: thor }
+metadata:
+  name: worker
+  namespace: thor
 spec:
   replicas: 5
-  selector: { matchLabels: { app: worker } }
+  selector:
+    matchLabels:
+      app: worker
   template:
-    metadata: { labels: { app: worker } }
+    metadata:
+      labels:
+        app: worker
     spec:
       serviceAccountName: thor
       containers:
-        - name: worker
-          image: thor:latest
-          command: [python, -m, thor.execution.worker]
-          envFrom: [{ secretRef: { name: platform-env } }]
-          env:
-            - { name: KUBE_IN_CLUSTER, value: "true" }
-            - { name: THOR_AGENT_ENV, value: "prod" }
-            - { name: WORKER_CONCURRENCY, value: "4" }
+      - name: worker
+        image: thor:latest
+        command:
+        - python
+        - -m
+        - thor.execution.worker
+        envFrom:
+        - secretRef:
+            name: platform-env
+        env:
+        - name: COMMERCE_SIGNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_SIGNAL_TOKEN
+              optional: true
+        - name: COMMERCE_OUTCOME_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_OUTCOME_TOKEN
+              optional: true
+        - name: THOR_SIGNAL_CONNECTORS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_SIGNAL_CONNECTORS_ENABLED
+              optional: true
+        - name: KUBE_IN_CLUSTER
+          value: 'true'
+        - name: THOR_AGENT_ENV
+          value: prod
+        - name: WORKER_CONCURRENCY
+          value: '4'
+        - name: THOR_COMMERCE_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_TOKEN
+              optional: true
+        - name: THOR_COMMERCE_SERVICE_IDENTITY
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_IDENTITY
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: CATALOG_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_CATALOG_SERVICE_URL
+              optional: true
+        - name: ORDER_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ORDER_SERVICE_URL
+              optional: true
+        - name: ERP_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ERP_SERVICE_URL
+              optional: true
+        - name: SUPPORT_SERVICE_URL
+          value: ''
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: scheduler, namespace: thor }
+metadata:
+  name: scheduler
+  namespace: thor
 spec:
   replicas: 1
-  selector: { matchLabels: { app: scheduler } }
+  selector:
+    matchLabels:
+      app: scheduler
   template:
-    metadata: { labels: { app: scheduler } }
+    metadata:
+      labels:
+        app: scheduler
     spec:
       containers:
-        - name: scheduler
-          image: thor:latest
-          command: [python, -m, thor.scheduling.scheduler]
-          envFrom: [{ secretRef: { name: platform-env } }]
-          env:
-            - { name: CATALOG_DATABASE_URL, value: "" }
-            - { name: ORDER_DATABASE_URL, value: "" }
-            - { name: SUPPORT_DATABASE_URL, value: "" }
-            - { name: ERP_DATABASE_URL, value: "" }
-            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
-            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
+      - name: scheduler
+        image: thor:latest
+        command:
+        - python
+        - -m
+        - thor.scheduling.scheduler
+        envFrom:
+        - secretRef:
+            name: platform-env
+        env:
+        - name: COMMERCE_SIGNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_SIGNAL_TOKEN
+              optional: true
+        - name: COMMERCE_OUTCOME_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_OUTCOME_TOKEN
+              optional: true
+        - name: THOR_SIGNAL_CONNECTORS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_SIGNAL_CONNECTORS_ENABLED
+              optional: true
+        - name: CATALOG_DATABASE_URL
+          value: ''
+        - name: ORDER_DATABASE_URL
+          value: ''
+        - name: SUPPORT_DATABASE_URL
+          value: ''
+        - name: ERP_DATABASE_URL
+          value: ''
+        - name: DB_ALLOW_SHARED_FALLBACK
+          value: 'false'
+        - name: THOR_COMMERCE_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_TOKEN
+              optional: true
+        - name: THOR_COMMERCE_SERVICE_IDENTITY
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_IDENTITY
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: CATALOG_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_CATALOG_SERVICE_URL
+              optional: true
+        - name: ORDER_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ORDER_SERVICE_URL
+              optional: true
+        - name: ERP_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ERP_SERVICE_URL
+              optional: true
+        - name: SUPPORT_SERVICE_URL
+          value: ''
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: sandbox-reaper, namespace: thor }
+metadata:
+  name: sandbox-reaper
+  namespace: thor
 spec:
   replicas: 1
-  selector: { matchLabels: { app: sandbox-reaper } }
+  selector:
+    matchLabels:
+      app: sandbox-reaper
   template:
-    metadata: { labels: { app: sandbox-reaper } }
+    metadata:
+      labels:
+        app: sandbox-reaper
     spec:
       serviceAccountName: thor
       containers:
-        - name: reaper
-          image: thor:latest
-          command: [python, -m, thor.llm_runtime.sandbox_reaper]
-          envFrom: [{ secretRef: { name: platform-env } }]
-          env: [{ name: KUBE_IN_CLUSTER, value: "true" }]
+      - name: reaper
+        image: thor:latest
+        command:
+        - python
+        - -m
+        - thor.llm_runtime.sandbox_reaper
+        envFrom:
+        - secretRef:
+            name: platform-env
+        env:
+        - name: COMMERCE_SIGNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_SIGNAL_TOKEN
+              optional: true
+        - name: COMMERCE_OUTCOME_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_OUTCOME_TOKEN
+              optional: true
+        - name: THOR_SIGNAL_CONNECTORS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_SIGNAL_CONNECTORS_ENABLED
+              optional: true
+        - name: KUBE_IN_CLUSTER
+          value: 'true'
+        - name: THOR_COMMERCE_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_TOKEN
+              optional: true
+        - name: THOR_COMMERCE_SERVICE_IDENTITY
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_IDENTITY
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: CATALOG_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_CATALOG_SERVICE_URL
+              optional: true
+        - name: ORDER_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ORDER_SERVICE_URL
+              optional: true
+        - name: ERP_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ERP_SERVICE_URL
+              optional: true
+        - name: SUPPORT_SERVICE_URL
+          value: ''
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: billing-reporter, namespace: thor }
+metadata:
+  name: billing-reporter
+  namespace: thor
 spec:
   replicas: 1
-  selector: { matchLabels: { app: billing-reporter } }
+  selector:
+    matchLabels:
+      app: billing-reporter
   template:
-    metadata: { labels: { app: billing-reporter } }
+    metadata:
+      labels:
+        app: billing-reporter
     spec:
       containers:
-        - name: reporter
-          image: thor:latest
-          command: [python, -m, thor.platform_services.billing_reporter]
-          envFrom: [{ secretRef: { name: platform-env } }]
+      - name: reporter
+        image: thor:latest
+        command:
+        - python
+        - -m
+        - thor.platform_services.billing_reporter
+        envFrom:
+        - secretRef:
+            name: platform-env
+        env:
+        - name: COMMERCE_SIGNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_SIGNAL_TOKEN
+              optional: true
+        - name: COMMERCE_OUTCOME_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_OUTCOME_TOKEN
+              optional: true
+        - name: THOR_SIGNAL_CONNECTORS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_SIGNAL_CONNECTORS_ENABLED
+              optional: true
+        - name: THOR_COMMERCE_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_TOKEN
+              optional: true
+        - name: THOR_COMMERCE_SERVICE_IDENTITY
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_IDENTITY
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: CATALOG_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_CATALOG_SERVICE_URL
+              optional: true
+        - name: ORDER_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ORDER_SERVICE_URL
+              optional: true
+        - name: ERP_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ERP_SERVICE_URL
+              optional: true
+        - name: SUPPORT_SERVICE_URL
+          value: ''
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: burn-monitor, namespace: thor }
+metadata:
+  name: burn-monitor
+  namespace: thor
 spec:
   replicas: 1
-  selector: { matchLabels: { app: burn-monitor } }
+  selector:
+    matchLabels:
+      app: burn-monitor
   template:
-    metadata: { labels: { app: burn-monitor } }
+    metadata:
+      labels:
+        app: burn-monitor
     spec:
       containers:
-        - name: monitor
-          image: thor:latest
-          command: [python, -m, thor.platform_services.burn_monitor]
-          envFrom: [{ secretRef: { name: platform-env } }]
+      - name: monitor
+        image: thor:latest
+        command:
+        - python
+        - -m
+        - thor.platform_services.burn_monitor
+        envFrom:
+        - secretRef:
+            name: platform-env
+        env:
+        - name: COMMERCE_SIGNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_SIGNAL_TOKEN
+              optional: true
+        - name: COMMERCE_OUTCOME_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_OUTCOME_TOKEN
+              optional: true
+        - name: THOR_SIGNAL_CONNECTORS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_SIGNAL_CONNECTORS_ENABLED
+              optional: true
+        - name: THOR_COMMERCE_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_TOKEN
+              optional: true
+        - name: THOR_COMMERCE_SERVICE_IDENTITY
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_SERVICE_IDENTITY
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: CATALOG_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_CATALOG_SERVICE_URL
+              optional: true
+        - name: ORDER_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ORDER_SERVICE_URL
+              optional: true
+        - name: ERP_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: platform-env
+              key: THOR_COMMERCE_ERP_SERVICE_URL
+              optional: true
+        - name: SUPPORT_SERVICE_URL
+          value: ''
 ---
 apiVersion: v1
 kind: Service

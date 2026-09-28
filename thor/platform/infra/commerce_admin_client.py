@@ -14,7 +14,8 @@ import httpx
 from fastapi import HTTPException, Request
 from starlette.responses import Response
 
-from thor_platform.config import settings
+from thor.core.config import settings
+from thor.core.service_credentials import thor_commerce_service_headers
 
 
 log = logging.getLogger("infra.commerce_admin_client")
@@ -42,14 +43,14 @@ class CommerceAdminClient:
         suffix = request.url.path.removeprefix("/v1/platform")
         url = f"{self.base_url}/internal/platform-admin{suffix}"
         headers = {
-            "X-Internal-Token": settings.INTERNAL_TOKEN,
+            **thor_commerce_service_headers(),
             "X-Platform-Tenant-ID": platform_tenant_id,
         }
         content_type = request.headers.get("content-type")
         if content_type:
             headers["content-type"] = content_type
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
                 upstream = await client.request(
                     request.method, url, params=request.query_params,
                     content=await request.body(), headers=headers)
@@ -76,7 +77,7 @@ class CommerceAdminClient:
             raise HTTPException(503, f"{self.service} service unavailable")
         suffix = request.url.path.removeprefix("/v1/platform")
         url = f"{self.base_url}/internal/platform-admin{suffix}"
-        headers = {"X-Internal-Token": settings.INTERNAL_TOKEN}
+        headers = thor_commerce_service_headers()
         # Preserve only the provider headers needed for signature verification.
         # A deny-list would also forward hop-by-hop/request-smuggling headers
         # added by an untrusted caller.
@@ -90,7 +91,7 @@ class CommerceAdminClient:
                 continue
             headers[key] = value
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
                 upstream = await client.request(
                     request.method, url, content=await request.body(),
                     headers=headers)
@@ -113,11 +114,12 @@ class CommerceAdminClient:
         if not self.base_url:
             raise HTTPException(503, f"{self.service} service unavailable")
         url = f"{self.base_url}{path}"
+        headers = thor_commerce_service_headers()
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
                 response = await client.request(
                     method, url, params=params, json=json,
-                    headers={"X-Internal-Token": settings.INTERNAL_TOKEN})
+                    headers=headers)
         except httpx.HTTPError as exc:
             raise HTTPException(
                 503, f"{self.service} service unavailable") from exc

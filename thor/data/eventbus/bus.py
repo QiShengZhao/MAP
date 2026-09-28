@@ -5,11 +5,11 @@ import time
 import uuid
 from typing import Any
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.data.eventbus.kafka_client import KafkaProducerHolder
 from thor.data.eventbus.avro_serde import avro_encode
 from thor.data.eventbus.schemas import ENV_VALUES
-from thor_platform.redis_client import get_redis
+from thor.core.redis_client import get_redis
 
 log = logging.getLogger("eventbus.bus")
 

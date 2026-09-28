@@ -18,7 +18,7 @@ const ready = child => new Promise((resolveReady, reject) => {
   child.once("error", reject); child.once("exit", code => { if (code !== null && code !== 0) reject(new Error(`T03 search harness exited ${code}`)); });
 });
 const waitHttp = async url => { for (let i = 0; i < 240; i += 1) { try { const response = await fetch(url); if (response.status < 500) return; } catch {} await new Promise(resolveWait => setTimeout(resolveWait, 100)); } throw new Error(`Shopfront not ready: ${url}`); };
-const harness = start(python, [resolve(appDir, "acceptance/t06-complete-vertical-harness.py")], { PYTHONPATH: `${root}/backend:${root}`, SHOPFRONT_T06_VERTICAL_GATEWAY_PORT: gatewayPort }, root);
+const harness = start(python, [resolve(root, "integration/commerce/t06-complete-vertical-harness.py")], { PYTHONPATH: `${root}/backend:${root}`, SHOPFRONT_T06_VERTICAL_GATEWAY_PORT: gatewayPort }, root);
 let vite; let browser; let logs = "";
 harness.stdout.on("data", chunk => { logs += chunk.toString(); }); harness.stderr.on("data", chunk => { logs += chunk.toString(); });
 try {

@@ -1,134 +1,335 @@
-# 电商微服务编排：shop-catalog / shop-order / shop-support
+# Commerce gateway/identity and owner-scoped release jobs are independent of Thor.
+# Complete schema release Jobs before rolling out the matching runtime Deployments.
+# 电商微服务编排：Commerce identity/gateway + catalog/order/support/ERP
 #
-# Requires the independently provisioned identity API Service api in namespace
-# thor, on Service port 80 (container port 8000). Do not start Agent workers for
-# Commerce. The shop-local api Service below bridges to that shared authority.
-# Identity must have its schema provisioned and use the SAME JWT signing keys,
-# INTERNAL_TOKEN and Redis revocation store as all four shop-* Secrets.
-# When the authority rotates keys, populate JWT_KEYS and JWT_ACTIVE_KID in all
-# four Secrets as well (optional only for the legacy default single-key setup).
-# Identity TRUSTED_HOSTS must include api plus the public ERP/Shop hosts. The
-# bridge preserves Host for auth redirects/cookies; it never sends the thor DNS
-# name as Host. NetworkPolicy must permit shop -> api.thor:8000 and cluster DNS.
-# The identity deployment must serve the built desktop ERP bundle at /erp/.
+# Commerce owns its public gateway and default shop-identity authority.
+# THOR_PLATFORM_SERVICE_URL and its three narrow connector tokens are optional;
+# no Thor JWT keys, internal token or database credentials enter Commerce Pods.
 # Ingress-nginx must permit the server-snippet below; reject a release if the
 # public /internal and /internal/* denial is not installed and smoke-tested.
 #
 # ── 数据库拓扑（垂直分库 v1）───────────────────────────────────────────
-#   platform-db  DATABASE_URL             平台域（tenants/users/runs/billing…）
+#   shop-identity-db  COMMERCE_IDENTITY_DATABASE_URL（Commerce identity only）
 #   shop-catalog-db / shop-order-db / shop-support-db / shop-erp-db
 #   每个域使用独立 Postgres 实例；shop-*-env Secret 按服务隔离数据库凭据。
 #   禁止商城 Pod 使用 envFrom: platform-env（它包含平台及其他域凭据）。
-#   已有 Order/ERP 库的发布仅能运行 commerce-schema-release Job：它只读取
-#   两个 owner admin URL，绝不运行通用 init_db/Alembic 或 split_databases。
+#   Release Jobs use commerce_release apply-and-verify --owners with only their
+#   selected owner admin URLs: versioned owner migrations, then hardening gates.
+#   Existing unversioned schemas require explicit adoption; no bootstrap bypass.
 #
 # ── 跨服务寻址 ───────────────────────────────────────────────────────
-#   PLATFORM_SERVICE_URL → api（用户概要/平台租户）
-#   ORDER_SERVICE_URL    → shop-order（catalog 的评价资格、support 的挂单/访客验证）
-#   CATALOG_SERVICE_URL  → shop-catalog（order 侧库存 RPC，预留）
-#   /internal/* 走集群内 Service，绝不进 Ingress；鉴权 X-Internal-Token。
----
-apiVersion: v1
-kind: ConfigMap
-metadata: { name: shop-identity-proxy, namespace: shop }
-data:
-  default.conf: |
-    server {
-      listen 8080;
-      server_name _;
-      client_max_body_size 20m;
-      location / {
-        proxy_pass http://api.thor.svc.cluster.local:80;
-        proxy_http_version 1.1;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
-        proxy_redirect off;
-      }
-    }
+#   THOR_PLATFORM_SERVICE_URL → optional agent/model/analytics HTTP only
+#   COMMERCE_ORDER_SERVICE_URL → shop-order
+#   COMMERCE_CATALOG_SERVICE_URL → shop-catalog
+#   /internal/* is private; cross-app tokens require fixed service identities or
+#   separately registered tenant/env/application-bound signal/outcome grants.
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-identity-proxy, namespace: shop }
+metadata:
+  name: shop-gateway
+  namespace: shop
 spec:
   replicas: 2
-  selector: { matchLabels: { app: shop-identity-proxy } }
+  selector:
+    matchLabels:
+      app: shop-gateway
   template:
-    metadata: { labels: { app: shop-identity-proxy } }
+    metadata:
+      labels:
+        app: shop-gateway
     spec:
       automountServiceAccountToken: false
       containers:
-        - name: identity-proxy
-          image: nginx:1.28-alpine
-          ports: [{ containerPort: 8080 }]
-          volumeMounts:
-            - { name: config, mountPath: /etc/nginx/conf.d, readOnly: true }
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8080
-              httpHeaders: [{ name: Host, value: api }]
-            periodSeconds: 10
-          resources:
-            requests: { cpu: 50m, memory: 32Mi }
-            limits: { cpu: 500m, memory: 128Mi }
-      volumes:
-        - name: config
-          configMap: { name: shop-identity-proxy }
+      - name: shop-gateway
+        image: ghcr.io/qishengzhao/shop-gateway:latest
+        ports:
+        - containerPort: 8000
+        env:
+        - name: COMMERCE_CATALOG_URL
+          value: http://shop-catalog:8000
+        - name: COMMERCE_ORDER_URL
+          value: http://shop-order:8000
+        - name: COMMERCE_SUPPORT_URL
+          value: http://shop-support:8000
+        - name: COMMERCE_ERP_URL
+          value: http://shop-erp:8000
+        - name: COMMERCE_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-gateway-env
+              key: COMMERCE_INTERNAL_TOKEN
+        - name: COMMERCE_PLATFORM_TENANT_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-gateway-env
+              key: COMMERCE_PLATFORM_TENANT_ID
+        - name: COMMERCE_IDENTITY_URL
+          value: http://shop-identity:8000
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8000
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 50m
+            memory: 32Mi
+          limits:
+            cpu: 500m
+            memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata: { name: api, namespace: shop }
 spec:
-  selector: { app: shop-identity-proxy }
-  ports: [{ port: 80, targetPort: 8080 }]
+  selector: { app: shop-gateway }
+  ports: [{ port: 80, targetPort: 8000 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-catalog, namespace: shop }
+metadata:
+  name: shop-catalog
+  namespace: shop
 spec:
   replicas: 2
-  selector: { matchLabels: { app: shop-catalog } }
+  selector:
+    matchLabels:
+      app: shop-catalog
   template:
-    metadata: { labels: { app: shop-catalog } }
+    metadata:
+      labels:
+        app: shop-catalog
     spec:
       containers:
-        - name: shop-catalog
-          image: ghcr.io/qishengzhao/shop-catalog:latest
-          command: ["uvicorn", "MAPstore.services.shop_catalog.main:app",
-                    "--host", "0.0.0.0", "--port", "8000"]
-          # Never use platform-env here: it contains DATABASE_URL and other
-          # domains' credentials. Provision this service-specific Secret with
-          # shared runtime settings plus only the catalog DB key.
-          env:
-            - { name: ENV, value: "production" }
-            - { name: SERVICE_ROLE, value: "shop-catalog" }
-            - { name: CORS_ORIGINS, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CORS_ORIGINS } } }
-            - { name: TRUSTED_HOSTS, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: TRUSTED_HOSTS } } }
-            - { name: SECURE_COOKIES, value: "true" }
-            - { name: CATALOG_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CATALOG_DATABASE_URL } } }
-            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CATALOG_DATABASE_URL } } }
-            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: JWT_SECRET } } }
-            - { name: JWT_ACTIVE_KID, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: JWT_ACTIVE_KID, optional: true } } }
-            - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: JWT_KEYS, optional: true } } }
-            - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: REDIS_URL } } }
-            - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: INTERNAL_TOKEN } } }
-            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
-            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
-            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
-          ports: [{ containerPort: 8000 }]
-          readinessProbe:
-            httpGet: { path: /readyz, port: 8000 }
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          livenessProbe:
-            httpGet: { path: /healthz, port: 8000 }
-            initialDelaySeconds: 15
-            periodSeconds: 20
-          resources:
-            requests: { cpu: 100m, memory: 256Mi }
-            limits: { cpu: "1", memory: 512Mi }
+      - name: shop-catalog
+        image: ghcr.io/qishengzhao/shop-catalog:latest
+        command:
+        - uvicorn
+        - MAPstore.services.shop_catalog.main:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8000'
+        env:
+        - name: ENV
+          value: production
+        - name: SERVICE_ROLE
+          value: shop-catalog
+        - name: COMMERCE_MAX_BODY_BYTES
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_MAX_BODY_BYTES
+              optional: true
+        - name: COMMERCE_RATE_LIMIT_DEFAULT
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_RATE_LIMIT_DEFAULT
+              optional: true
+        - name: COMMERCE_GA_MEASUREMENT_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_GA_MEASUREMENT_ID
+              optional: true
+        - name: COMMERCE_GA_API_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_GA_API_SECRET
+              optional: true
+        - name: COMMERCE_NEWAPI_PUBLIC_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NEWAPI_PUBLIC_URL
+              optional: true
+        - name: COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS
+              optional: true
+        - name: COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT
+              optional: true
+        - name: COMMERCE_OTEL_EXPORTER_HEADERS
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_OTEL_EXPORTER_HEADERS
+              optional: true
+        - name: COMMERCE_NACOS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_ENABLED
+              optional: true
+        - name: COMMERCE_NACOS_SERVER
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_SERVER
+              optional: true
+        - name: COMMERCE_NACOS_NAMESPACE
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_NAMESPACE
+              optional: true
+        - name: COMMERCE_NACOS_GROUP
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_GROUP
+              optional: true
+        - name: COMMERCE_NACOS_DATA_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_DATA_ID
+              optional: true
+        - name: COMMERCE_NACOS_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_USERNAME
+              optional: true
+        - name: COMMERCE_NACOS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_PASSWORD
+              optional: true
+        - name: COMMERCE_NACOS_SERVICE_NAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_SERVICE_NAME
+              optional: true
+        - name: COMMERCE_NACOS_IP
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_NACOS_IP
+              optional: true
+        - name: CORS_ORIGINS
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: CORS_ORIGINS
+        - name: TRUSTED_HOSTS
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: TRUSTED_HOSTS
+        - name: SECURE_COOKIES
+          value: 'true'
+        - name: CATALOG_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: CATALOG_DATABASE_URL
+        - name: COMMERCE_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_REDIS_URL
+        - name: DB_ALLOW_SHARED_FALLBACK
+          value: 'false'
+        - name: ORDER_SERVICE_URL
+          value: http://shop-order:8000
+        - name: COMMERCE_ORDER_SERVICE_URL
+          value: http://shop-order:8000
+        - name: COMMERCE_PLATFORM_TENANT_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_PLATFORM_TENANT_ID
+        - name: ERP_SERVICE_URL
+          value: http://shop-erp:8000
+        - name: COMMERCE_ERP_SERVICE_URL
+          value: http://shop-erp:8000
+        - name: COMMERCE_IDENTITY_URL
+          value: http://shop-identity:8000
+        - name: COMMERCE_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_INTERNAL_TOKEN
+        - name: COMMERCE_JWT_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_JWT_KEYS
+        - name: COMMERCE_JWT_ACTIVE_KID
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_JWT_ACTIVE_KID
+        - name: THOR_PLATFORM_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: THOR_PLATFORM_SERVICE_URL
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_SERVICE_CREDENTIALS
+          valueFrom:
+            secretKeyRef:
+              name: shop-catalog-env
+              key: COMMERCE_THOR_SERVICE_CREDENTIALS
+              optional: true
+        - name: COMMERCE_AUTH_MODE
+          value: commerce
+        ports:
+        - containerPort: 8000
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
 ---
 apiVersion: v1
 kind: Service
@@ -150,73 +351,471 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-order, namespace: shop }
+metadata:
+  name: shop-order
+  namespace: shop
 spec:
   replicas: 2
-  selector: { matchLabels: { app: shop-order } }
+  selector:
+    matchLabels:
+      app: shop-order
   template:
-    metadata: { labels: { app: shop-order } }
+    metadata:
+      labels:
+        app: shop-order
     spec:
       containers:
-        - name: shop-order
-          image: ghcr.io/qishengzhao/shop-order:latest
-          command: ["uvicorn", "MAPstore.services.shop_order.main:app",
-                    "--host", "0.0.0.0", "--port", "8000"]
-          # Never use platform-env: it would inject platform and other-domain
-          # database credentials into this service.
-          env:
-            - { name: ENV, value: "production" }
-            - { name: SERVICE_ROLE, value: "shop-order" }
-            - { name: CORS_ORIGINS, valueFrom: { secretKeyRef: { name: shop-order-env, key: CORS_ORIGINS } } }
-            - { name: TRUSTED_HOSTS, valueFrom: { secretKeyRef: { name: shop-order-env, key: TRUSTED_HOSTS } } }
-            - { name: SECURE_COOKIES, value: "true" }
-            - { name: ORDER_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: ORDER_DATABASE_URL } } }
-            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: ORDER_DATABASE_URL } } }
-            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_SECRET } } }
-            - { name: JWT_ACTIVE_KID, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_ACTIVE_KID, optional: true } } }
-            - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_KEYS, optional: true } } }
-            - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: REDIS_URL } } }
-            - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-order-env, key: INTERNAL_TOKEN } } }
-            - { name: COMMERCE_AFTER_SALES_HMAC_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: COMMERCE_AFTER_SALES_HMAC_KEY } } }
-            - { name: COMMERCE_AFTER_SALES_REPLAY_REDIS_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: COMMERCE_AFTER_SALES_REPLAY_REDIS_URL } } }
-            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
-            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
-            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
-            - { name: SHOP_PUBLIC_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: SHOP_PUBLIC_URL } } }
-            - { name: BILLING_PUBLIC_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: BILLING_PUBLIC_URL } } }
-            - { name: SHOP_ABANDONED_CHECKOUT_MINUTES, value: "60" }
-            - { name: SHOP_ABANDONED_CHECKOUT_POLL_SECONDS, value: "300" }
-            - { name: STRIPE_SHOP_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: STRIPE_SHOP_KEY } } }
-            - { name: STRIPE_SHOP_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: STRIPE_SHOP_WEBHOOK_SECRET } } }
-            - { name: SECRET_ENCRYPTION_KEYS, valueFrom: { secretKeyRef: { name: shop-order-env, key: SECRET_ENCRYPTION_KEYS } } }
-            - { name: TRACK17_API_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: TRACK17_API_KEY } } }
-            - { name: LOGISTICS_POLL_MINUTES, value: "30" }
-            - { name: YUNEXPRESS_APP_ID, valueFrom: { secretKeyRef: { name: shop-order-env, key: YUNEXPRESS_APP_ID } } }
-            - { name: YUNEXPRESS_APP_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: YUNEXPRESS_APP_SECRET } } }
-            - { name: YUNEXPRESS_SOURCE_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: YUNEXPRESS_SOURCE_KEY } } }
-            - { name: YUNEXPRESS_API_BASE, valueFrom: { secretKeyRef: { name: shop-order-env, key: YUNEXPRESS_API_BASE } } }
-            # Transactional mail is required by shop-order readiness in
-            # production. Keep credentials in the service-specific Secret;
-            # never use envFrom or the platform Secret here.
-            - { name: SMTP_HOST, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_HOST } } }
-            - { name: SMTP_PORT, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_PORT } } }
-            - { name: SMTP_USER, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_USER } } }
-            - { name: SMTP_PASSWORD, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_PASSWORD } } }
-            - { name: SMTP_FROM, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_FROM } } }
-            - { name: PLATFORM_ADMIN_EMAILS, valueFrom: { secretKeyRef: { name: shop-order-env, key: PLATFORM_ADMIN_EMAILS } } }
-          ports: [{ containerPort: 8000 }]
-          readinessProbe:
-            httpGet: { path: /readyz, port: 8000 }
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          livenessProbe:
-            httpGet: { path: /healthz, port: 8000 }
-            initialDelaySeconds: 15
-            periodSeconds: 20
-          resources:
-            requests: { cpu: 100m, memory: 256Mi }
-            limits: { cpu: "1", memory: 512Mi }
+      - name: shop-order
+        image: ghcr.io/qishengzhao/shop-order:latest
+        command:
+        - uvicorn
+        - MAPstore.services.shop_order.main:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8000'
+        env:
+        - name: COMMERCE_SIGNAL_PROVENANCE
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SIGNAL_PROVENANCE
+              optional: true
+        - name: ENV
+          value: production
+        - name: SERVICE_ROLE
+          value: shop-order
+        - name: COMMERCE_MAX_BODY_BYTES
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_MAX_BODY_BYTES
+              optional: true
+        - name: COMMERCE_RATE_LIMIT_DEFAULT
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_RATE_LIMIT_DEFAULT
+              optional: true
+        - name: COMMERCE_GA_MEASUREMENT_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_GA_MEASUREMENT_ID
+              optional: true
+        - name: COMMERCE_NEWAPI_PUBLIC_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NEWAPI_PUBLIC_URL
+              optional: true
+        - name: COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS
+              optional: true
+        - name: COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT
+              optional: true
+        - name: COMMERCE_OTEL_EXPORTER_HEADERS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_OTEL_EXPORTER_HEADERS
+              optional: true
+        - name: COMMERCE_NACOS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_ENABLED
+              optional: true
+        - name: COMMERCE_NACOS_SERVER
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_SERVER
+              optional: true
+        - name: COMMERCE_NACOS_NAMESPACE
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_NAMESPACE
+              optional: true
+        - name: COMMERCE_NACOS_GROUP
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_GROUP
+              optional: true
+        - name: COMMERCE_NACOS_DATA_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_DATA_ID
+              optional: true
+        - name: COMMERCE_NACOS_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_USERNAME
+              optional: true
+        - name: COMMERCE_NACOS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_PASSWORD
+              optional: true
+        - name: COMMERCE_NACOS_SERVICE_NAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_SERVICE_NAME
+              optional: true
+        - name: COMMERCE_NACOS_IP
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_NACOS_IP
+              optional: true
+        - name: CORS_ORIGINS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: CORS_ORIGINS
+        - name: TRUSTED_HOSTS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: TRUSTED_HOSTS
+        - name: SECURE_COOKIES
+          value: 'true'
+        - name: ORDER_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: ORDER_DATABASE_URL
+        - name: COMMERCE_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_REDIS_URL
+        - name: COMMERCE_EVENT_BUS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_EVENT_BUS
+              optional: true
+        - name: COMMERCE_KAFKA_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_ENABLED
+              optional: true
+        - name: COMMERCE_KAFKA_BOOTSTRAP
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_BOOTSTRAP
+              optional: true
+        - name: COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS
+              optional: true
+        - name: COMMERCE_KAFKA_RF
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_RF
+              optional: true
+        - name: COMMERCE_KAFKA_SECURITY_PROTOCOL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_SECURITY_PROTOCOL
+              optional: true
+        - name: COMMERCE_KAFKA_SASL_MECHANISM
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_SASL_MECHANISM
+              optional: true
+        - name: COMMERCE_KAFKA_SASL_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_SASL_USERNAME
+              optional: true
+        - name: COMMERCE_KAFKA_SASL_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_SASL_PASSWORD
+              optional: true
+        - name: COMMERCE_KAFKA_SSL_CAFILE
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_KAFKA_SSL_CAFILE
+              optional: true
+        - name: COMMERCE_SCHEMA_REGISTRY_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SCHEMA_REGISTRY_URL
+              optional: true
+        - name: COMMERCE_SCHEMA_REGISTRY_USER
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SCHEMA_REGISTRY_USER
+              optional: true
+        - name: COMMERCE_SCHEMA_REGISTRY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SCHEMA_REGISTRY_PASSWORD
+              optional: true
+        - name: COMMERCE_AFTER_SALES_HMAC_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_AFTER_SALES_HMAC_KEY
+        - name: COMMERCE_AFTER_SALES_REPLAY_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_AFTER_SALES_REPLAY_REDIS_URL
+        - name: COMMERCE_S3_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_S3_ENDPOINT
+              optional: true
+        - name: COMMERCE_S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_S3_ACCESS_KEY
+        - name: COMMERCE_S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_S3_SECRET_KEY
+        - name: COMMERCE_S3_BUCKET
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_S3_BUCKET
+        - name: DB_ALLOW_SHARED_FALLBACK
+          value: 'false'
+        - name: CATALOG_SERVICE_URL
+          value: http://shop-catalog:8000
+        - name: COMMERCE_CATALOG_SERVICE_URL
+          value: http://shop-catalog:8000
+        - name: ERP_SERVICE_URL
+          value: http://shop-erp:8000
+        - name: COMMERCE_ERP_SERVICE_URL
+          value: http://shop-erp:8000
+        - name: SHOP_PUBLIC_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: SHOP_PUBLIC_URL
+        - name: BILLING_PUBLIC_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: BILLING_PUBLIC_URL
+        - name: SHOP_ABANDONED_CHECKOUT_MINUTES
+          value: '60'
+        - name: SHOP_ABANDONED_CHECKOUT_POLL_SECONDS
+          value: '300'
+        - name: STRIPE_SHOP_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: STRIPE_SHOP_KEY
+        - name: COMMERCE_WAFFO_MERCHANT_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_WAFFO_MERCHANT_ID
+              optional: true
+        - name: COMMERCE_WAFFO_MERCHANT_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_WAFFO_MERCHANT_PRIVATE_KEY
+              optional: true
+        - name: COMMERCE_WAFFO_API_BASE
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_WAFFO_API_BASE
+              optional: true
+        - name: STRIPE_SHOP_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: STRIPE_SHOP_WEBHOOK_SECRET
+        - name: PAYOUT_PROVIDER
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: PAYOUT_PROVIDER
+              optional: true
+        - name: PAYOUT_SANDBOX
+          value: 'false'
+        - name: PAYOUT_STRIPE_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: PAYOUT_STRIPE_WEBHOOK_SECRET
+              optional: true
+        - name: PAYOUT_WISE_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: PAYOUT_WISE_WEBHOOK_SECRET
+              optional: true
+        - name: COMMERCE_SECRET_ENCRYPTION_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SECRET_ENCRYPTION_KEYS
+        - name: TRACK17_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: TRACK17_API_KEY
+        - name: LOGISTICS_POLL_MINUTES
+          value: '30'
+        - name: YUNEXPRESS_APP_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: YUNEXPRESS_APP_ID
+        - name: YUNEXPRESS_APP_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: YUNEXPRESS_APP_SECRET
+        - name: YUNEXPRESS_SOURCE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: YUNEXPRESS_SOURCE_KEY
+        - name: YUNEXPRESS_API_BASE
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: YUNEXPRESS_API_BASE
+        - name: COMMERCE_SMTP_HOST
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SMTP_HOST
+        - name: COMMERCE_SMTP_PORT
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SMTP_PORT
+        - name: COMMERCE_SMTP_USER
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SMTP_USER
+        - name: COMMERCE_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SMTP_PASSWORD
+        - name: COMMERCE_SMTP_FROM
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_SMTP_FROM
+        - name: COMMERCE_PLATFORM_ADMIN_EMAILS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_PLATFORM_ADMIN_EMAILS
+        - name: COMMERCE_IDENTITY_URL
+          value: http://shop-identity:8000
+        - name: COMMERCE_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_INTERNAL_TOKEN
+        - name: COMMERCE_JWT_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_JWT_KEYS
+        - name: COMMERCE_JWT_ACTIVE_KID
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_JWT_ACTIVE_KID
+        - name: THOR_PLATFORM_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: THOR_PLATFORM_SERVICE_URL
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_SERVICE_CREDENTIALS
+          valueFrom:
+            secretKeyRef:
+              name: shop-order-env
+              key: COMMERCE_THOR_SERVICE_CREDENTIALS
+              optional: true
+        - name: COMMERCE_AUTH_MODE
+          value: commerce
+        ports:
+        - containerPort: 8000
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
 ---
 apiVersion: v1
 kind: Service
@@ -238,48 +837,230 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-support, namespace: shop }
+metadata:
+  name: shop-support
+  namespace: shop
 spec:
   replicas: 2
-  selector: { matchLabels: { app: shop-support } }
+  selector:
+    matchLabels:
+      app: shop-support
   template:
-    metadata: { labels: { app: shop-support } }
+    metadata:
+      labels:
+        app: shop-support
     spec:
       containers:
-        - name: shop-support
-          image: ghcr.io/qishengzhao/shop-support:latest
-          command: ["uvicorn", "MAPstore.services.shop_support.main:app",
-                    "--host", "0.0.0.0", "--port", "8000"]
-          # Never use platform-env: it would inject platform and other-domain
-          # database credentials into this service.
-          env:
-            - { name: ENV, value: "production" }
-            - { name: SERVICE_ROLE, value: "shop-support" }
-            - { name: CORS_ORIGINS, valueFrom: { secretKeyRef: { name: shop-support-env, key: CORS_ORIGINS } } }
-            - { name: TRUSTED_HOSTS, valueFrom: { secretKeyRef: { name: shop-support-env, key: TRUSTED_HOSTS } } }
-            - { name: SECURE_COOKIES, value: "true" }
-            - { name: SUPPORT_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: SUPPORT_DATABASE_URL } } }
-            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: SUPPORT_DATABASE_URL } } }
-            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-support-env, key: JWT_SECRET } } }
-            - { name: JWT_ACTIVE_KID, valueFrom: { secretKeyRef: { name: shop-support-env, key: JWT_ACTIVE_KID, optional: true } } }
-            - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-support-env, key: JWT_KEYS, optional: true } } }
-            - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: REDIS_URL } } }
-            - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-support-env, key: INTERNAL_TOKEN } } }
-            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
-            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
-          ports: [{ containerPort: 8000 }]
-          readinessProbe:
-            httpGet: { path: /readyz, port: 8000 }
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          livenessProbe:
-            httpGet: { path: /healthz, port: 8000 }
-            initialDelaySeconds: 15
-            periodSeconds: 20
-          resources:
-            requests: { cpu: 100m, memory: 256Mi }
-            limits: { cpu: 500m, memory: 384Mi }
+      - name: shop-support
+        image: ghcr.io/qishengzhao/shop-support:latest
+        command:
+        - uvicorn
+        - MAPstore.services.shop_support.main:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8000'
+        env:
+        - name: ENV
+          value: production
+        - name: SERVICE_ROLE
+          value: shop-support
+        - name: COMMERCE_MAX_BODY_BYTES
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_MAX_BODY_BYTES
+              optional: true
+        - name: COMMERCE_RATE_LIMIT_DEFAULT
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_RATE_LIMIT_DEFAULT
+              optional: true
+        - name: COMMERCE_GA_MEASUREMENT_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_GA_MEASUREMENT_ID
+              optional: true
+        - name: COMMERCE_NEWAPI_PUBLIC_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NEWAPI_PUBLIC_URL
+              optional: true
+        - name: COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS
+              optional: true
+        - name: COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT
+              optional: true
+        - name: COMMERCE_OTEL_EXPORTER_HEADERS
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_OTEL_EXPORTER_HEADERS
+              optional: true
+        - name: COMMERCE_NACOS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_ENABLED
+              optional: true
+        - name: COMMERCE_NACOS_SERVER
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_SERVER
+              optional: true
+        - name: COMMERCE_NACOS_NAMESPACE
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_NAMESPACE
+              optional: true
+        - name: COMMERCE_NACOS_GROUP
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_GROUP
+              optional: true
+        - name: COMMERCE_NACOS_DATA_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_DATA_ID
+              optional: true
+        - name: COMMERCE_NACOS_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_USERNAME
+              optional: true
+        - name: COMMERCE_NACOS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_PASSWORD
+              optional: true
+        - name: COMMERCE_NACOS_SERVICE_NAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_SERVICE_NAME
+              optional: true
+        - name: COMMERCE_NACOS_IP
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_NACOS_IP
+              optional: true
+        - name: CORS_ORIGINS
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: CORS_ORIGINS
+        - name: TRUSTED_HOSTS
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: TRUSTED_HOSTS
+        - name: SECURE_COOKIES
+          value: 'true'
+        - name: SUPPORT_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: SUPPORT_DATABASE_URL
+        - name: COMMERCE_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_REDIS_URL
+        - name: DB_ALLOW_SHARED_FALLBACK
+          value: 'false'
+        - name: COMMERCE_CATALOG_SERVICE_URL
+          value: http://shop-catalog:8000
+        - name: ORDER_SERVICE_URL
+          value: http://shop-order:8000
+        - name: COMMERCE_ORDER_SERVICE_URL
+          value: http://shop-order:8000
+        - name: COMMERCE_IDENTITY_URL
+          value: http://shop-identity:8000
+        - name: COMMERCE_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_INTERNAL_TOKEN
+        - name: COMMERCE_JWT_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_JWT_KEYS
+        - name: COMMERCE_JWT_ACTIVE_KID
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_JWT_ACTIVE_KID
+        - name: THOR_PLATFORM_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: THOR_PLATFORM_SERVICE_URL
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_SERVICE_CREDENTIALS
+          valueFrom:
+            secretKeyRef:
+              name: shop-support-env
+              key: COMMERCE_THOR_SERVICE_CREDENTIALS
+              optional: true
+        - name: COMMERCE_AUTH_MODE
+          value: commerce
+        ports:
+        - containerPort: 8000
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 384Mi
 ---
 apiVersion: v1
 kind: Service
@@ -299,42 +1080,234 @@ spec:
     - type: Resource
       resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
 ---
-# Commerce schema release Job: only ORDER/ERP migration-owner credentials are
-# mounted.  Never use platform-env here and never run init_db/Alembic head
-# against a commerce database; Agent/platform authority releases independently.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: commerce-schema-release
   namespace: shop
-  labels: { app: commerce-schema-release }
+  labels:
+    app: commerce-schema-release
 spec:
   ttlSecondsAfterFinished: 3600
-  backoffLimit: 2
+  backoffLimit: 0
   template:
     spec:
       restartPolicy: Never
       containers:
-        - name: commerce-schema-release
-          image: ghcr.io/qishengzhao/shop-order:latest
-          workingDir: /srv/backend
-          command: ["python", "-m", "MAPstore.scripts.commerce_schema_release", "apply-and-verify"]
+      - name: commerce-schema-release
+        image: ghcr.io/qishengzhao/shop-order:latest
+        workingDir: /srv/backend
+        command:
+        - python
+        - -m
+        - MAPstore.scripts.commerce_release
+        - apply-and-verify
+        - --owners
+        - order
+        - erp
+        env:
+        - name: DATABASE_URL
+          value: ''
+        - name: DATABASE_ADMIN_URL
+          value: ''
+        - name: AGENT_CONTROL_DATABASE_URL
+          value: ''
+        - name: AGENT_CONTROL_DATABASE_ADMIN_URL
+          value: ''
+        - name: CATALOG_DATABASE_URL
+          value: ''
+        - name: CATALOG_DATABASE_ADMIN_URL
+          value: ''
+        - name: SUPPORT_DATABASE_URL
+          value: ''
+        - name: SUPPORT_DATABASE_ADMIN_URL
+          value: ''
+        - name: ORDER_DATABASE_URL
+          value: ''
+        - name: ERP_DATABASE_URL
+          value: ''
+        - name: DB_ALLOW_SHARED_FALLBACK
+          value: 'false'
+        - name: ORDER_DATABASE_ADMIN_URL
+          valueFrom:
+            secretKeyRef:
+              name: commerce-schema-release-env
+              key: ORDER_DATABASE_ADMIN_URL
+        - name: ERP_DATABASE_ADMIN_URL
+          valueFrom:
+            secretKeyRef:
+              name: commerce-schema-release-env
+              key: ERP_DATABASE_ADMIN_URL
+---
+# Commerce identity uses a dedicated keyring, Redis namespace, and identity DB.
+# Run this migration Job with the owner-only DB URL before the Deployment.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: commerce-identity-schema-release
+  namespace: shop
+  labels: { app: commerce-identity-schema-release }
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 2
+  template:
+    metadata:
+      labels: { app: commerce-identity-schema-release }
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: commerce-identity-schema-release
+          image: ghcr.io/qishengzhao/shop-identity:latest
+          workingDir: /srv
+          command: ["python", "-m", "alembic", "-c", "/srv/MAPstore/identity/alembic.ini", "upgrade", "head"]
           env:
-            - { name: ENV, value: "production" }
-            - { name: SERVICE_ROLE, value: "commerce-schema-release" }
-            - { name: DATABASE_URL, value: "" }
-            - { name: DATABASE_ADMIN_URL, value: "" }
-            - { name: AGENT_CONTROL_DATABASE_URL, value: "" }
-            - { name: AGENT_CONTROL_DATABASE_ADMIN_URL, value: "" }
-            - { name: CATALOG_DATABASE_URL, value: "" }
-            - { name: CATALOG_DATABASE_ADMIN_URL, value: "" }
-            - { name: SUPPORT_DATABASE_URL, value: "" }
-            - { name: SUPPORT_DATABASE_ADMIN_URL, value: "" }
-            - { name: ORDER_DATABASE_URL, value: "" }
-            - { name: ERP_DATABASE_URL, value: "" }
-            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: ORDER_DATABASE_ADMIN_URL, valueFrom: { secretKeyRef: { name: commerce-schema-release-env, key: ORDER_DATABASE_ADMIN_URL } } }
-            - { name: ERP_DATABASE_ADMIN_URL, valueFrom: { secretKeyRef: { name: commerce-schema-release-env, key: ERP_DATABASE_ADMIN_URL } } }
+            - { name: COMMERCE_IDENTITY_DATABASE_URL, valueFrom: { secretKeyRef: { name: commerce-identity-env, key: COMMERCE_IDENTITY_DATABASE_ADMIN_URL } } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-identity
+  namespace: shop
+  labels:
+    app: shop-identity
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: shop-identity
+  template:
+    metadata:
+      labels:
+        app: shop-identity
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+      - name: identity
+        image: ghcr.io/qishengzhao/shop-identity:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8000
+        env:
+        - name: ENV
+          value: production
+        - name: SERVICE_ROLE
+          value: commerce-identity
+        - name: COMMERCE_IDENTITY_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_IDENTITY_DATABASE_URL
+        - name: COMMERCE_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_REDIS_URL
+        - name: COMMERCE_JWT_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_JWT_KEYS
+        - name: COMMERCE_JWT_ACTIVE_KID
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_JWT_ACTIVE_KID
+        - name: COMMERCE_OTP_PEPPER
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_OTP_PEPPER
+        - name: COMMERCE_REQUIRE_EMAIL_CODE
+          value: 'true'
+        - name: COMMERCE_SMTP_HOST
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_SMTP_HOST
+        - name: COMMERCE_SMTP_PORT
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_SMTP_PORT
+        - name: COMMERCE_SMTP_USER
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_SMTP_USER
+        - name: COMMERCE_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_SMTP_PASSWORD
+        - name: COMMERCE_SMTP_FROM
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_SMTP_FROM
+        - name: COMMERCE_PLATFORM_ADMIN_EMAILS
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_PLATFORM_ADMIN_EMAILS
+              optional: true
+        - name: COMMERCE_IDENTITY_URL
+          value: http://shop-identity:8000
+        - name: COMMERCE_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: commerce-identity-env
+              key: COMMERCE_INTERNAL_TOKEN
+        - name: COMMERCE_AUTH_MODE
+          value: commerce
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 3
+        resources:
+          requests:
+            cpu: 100m
+            memory: 192Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop-identity
+  namespace: shop
+spec:
+  type: ClusterIP
+  selector: { app: shop-identity }
+  ports:
+    - { name: http, port: 8000, targetPort: http }
 ---
 # 入口路由：/v1/shop 按路径前缀切到 catalog / order，/v1/support 到 support，
 # 其余（平台 API、静态门面）落到 identity bridge；server-snippet 拒绝 /internal/*。
@@ -442,52 +1415,514 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-erp, namespace: shop }
+metadata:
+  name: shop-erp
+  namespace: shop
 spec:
   replicas: 2
-  selector: { matchLabels: { app: shop-erp } }
+  selector:
+    matchLabels:
+      app: shop-erp
   template:
-    metadata: { labels: { app: shop-erp } }
+    metadata:
+      labels:
+        app: shop-erp
     spec:
       containers:
-        - name: shop-erp
-          image: ghcr.io/qishengzhao/shop-erp:latest
-          command: ["uvicorn", "MAPstore.services.shop_erp.main:app", "--host", "0.0.0.0", "--port", "8000"]
-          # Never use platform-env: it would inject platform and other-domain
-          # database credentials into this service.
-          env:
-            - { name: ENV, value: "production" }
-            - { name: SERVICE_ROLE, value: "shop-erp" }
-            - { name: CORS_ORIGINS, valueFrom: { secretKeyRef: { name: shop-erp-env, key: CORS_ORIGINS } } }
-            - { name: TRUSTED_HOSTS, valueFrom: { secretKeyRef: { name: shop-erp-env, key: TRUSTED_HOSTS } } }
-            - { name: SECURE_COOKIES, value: "true" }
-            - { name: ERP_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_DATABASE_URL } } }
-            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_DATABASE_URL } } }
-            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_SECRET } } }
-            - { name: JWT_ACTIVE_KID, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_ACTIVE_KID, optional: true } } }
-            - { name: JWT_KEYS, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_KEYS, optional: true } } }
-            - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: REDIS_URL } } }
-            - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-erp-env, key: INTERNAL_TOKEN } } }
-            - { name: COMMERCE_AFTER_SALES_HMAC_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: COMMERCE_AFTER_SALES_HMAC_KEY } } }
-            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
-            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
-            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
-            - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
-            - { name: PLATFORM_SERVICE_URL, value: "http://api:80" }
-            - { name: ERP_SUPPLIER_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_SUPPLIER_WEBHOOK_SECRET } } }
-            - { name: TRACK17_API_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: TRACK17_API_KEY } } }
-            - { name: LOGISTICS_POLL_MINUTES, value: "30" }
-            - { name: FOURPX_APP_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: FOURPX_APP_KEY } } }
-            - { name: FOURPX_APP_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: FOURPX_APP_SECRET } } }
-            - { name: FOURPX_API_BASE, valueFrom: { secretKeyRef: { name: shop-erp-env, key: FOURPX_API_BASE } } }
-            - { name: YUNEXPRESS_APP_ID, valueFrom: { secretKeyRef: { name: shop-erp-env, key: YUNEXPRESS_APP_ID } } }
-            - { name: YUNEXPRESS_APP_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: YUNEXPRESS_APP_SECRET } } }
-            - { name: YUNEXPRESS_SOURCE_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: YUNEXPRESS_SOURCE_KEY } } }
-            - { name: YUNEXPRESS_API_BASE, valueFrom: { secretKeyRef: { name: shop-erp-env, key: YUNEXPRESS_API_BASE } } }
-          ports: [{ containerPort: 8000 }]
-          readinessProbe: { httpGet: { path: /readyz, port: 8000 }, periodSeconds: 10 }
+      - name: shop-erp
+        image: ghcr.io/qishengzhao/shop-erp:latest
+        command:
+        - uvicorn
+        - MAPstore.services.shop_erp.main:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8000'
+        env:
+        - name: COMMERCE_SIGNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SIGNAL_TOKEN
+              optional: true
+        - name: COMMERCE_OUTCOME_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_OUTCOME_TOKEN
+              optional: true
+        - name: COMMERCE_SIGNAL_CONNECTORS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SIGNAL_CONNECTORS
+              optional: true
+        - name: COMMERCE_OUTCOME_CONNECTORS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_OUTCOME_CONNECTORS
+              optional: true
+        - name: COMMERCE_SIGNAL_PROVENANCE
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SIGNAL_PROVENANCE
+              optional: true
+        - name: ENV
+          value: production
+        - name: SERVICE_ROLE
+          value: shop-erp
+        - name: COMMERCE_MAX_BODY_BYTES
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_MAX_BODY_BYTES
+              optional: true
+        - name: COMMERCE_RATE_LIMIT_DEFAULT
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_RATE_LIMIT_DEFAULT
+              optional: true
+        - name: COMMERCE_GA_MEASUREMENT_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_GA_MEASUREMENT_ID
+              optional: true
+        - name: COMMERCE_NEWAPI_PUBLIC_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NEWAPI_PUBLIC_URL
+              optional: true
+        - name: COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS
+              optional: true
+        - name: COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT
+              optional: true
+        - name: COMMERCE_OTEL_EXPORTER_HEADERS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_OTEL_EXPORTER_HEADERS
+              optional: true
+        - name: COMMERCE_NACOS_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_ENABLED
+              optional: true
+        - name: COMMERCE_NACOS_SERVER
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_SERVER
+              optional: true
+        - name: COMMERCE_NACOS_NAMESPACE
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_NAMESPACE
+              optional: true
+        - name: COMMERCE_NACOS_GROUP
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_GROUP
+              optional: true
+        - name: COMMERCE_NACOS_DATA_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_DATA_ID
+              optional: true
+        - name: COMMERCE_NACOS_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_USERNAME
+              optional: true
+        - name: COMMERCE_NACOS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_PASSWORD
+              optional: true
+        - name: COMMERCE_NACOS_SERVICE_NAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_SERVICE_NAME
+              optional: true
+        - name: COMMERCE_NACOS_IP
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_NACOS_IP
+              optional: true
+        - name: CORS_ORIGINS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: CORS_ORIGINS
+        - name: TRUSTED_HOSTS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: TRUSTED_HOSTS
+        - name: SECURE_COOKIES
+          value: 'true'
+        - name: ERP_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: ERP_DATABASE_URL
+        - name: COMMERCE_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_REDIS_URL
+        - name: COMMERCE_EVENT_BUS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_EVENT_BUS
+              optional: true
+        - name: COMMERCE_KAFKA_ENABLED
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_ENABLED
+              optional: true
+        - name: COMMERCE_KAFKA_BOOTSTRAP
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_BOOTSTRAP
+              optional: true
+        - name: COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS
+              optional: true
+        - name: COMMERCE_KAFKA_RF
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_RF
+              optional: true
+        - name: COMMERCE_KAFKA_SECURITY_PROTOCOL
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_SECURITY_PROTOCOL
+              optional: true
+        - name: COMMERCE_KAFKA_SASL_MECHANISM
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_SASL_MECHANISM
+              optional: true
+        - name: COMMERCE_KAFKA_SASL_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_SASL_USERNAME
+              optional: true
+        - name: COMMERCE_KAFKA_SASL_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_SASL_PASSWORD
+              optional: true
+        - name: COMMERCE_KAFKA_SSL_CAFILE
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_KAFKA_SSL_CAFILE
+              optional: true
+        - name: COMMERCE_SCHEMA_REGISTRY_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SCHEMA_REGISTRY_URL
+              optional: true
+        - name: COMMERCE_SCHEMA_REGISTRY_USER
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SCHEMA_REGISTRY_USER
+              optional: true
+        - name: COMMERCE_SCHEMA_REGISTRY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SCHEMA_REGISTRY_PASSWORD
+              optional: true
+        - name: COMMERCE_AFTER_SALES_HMAC_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_AFTER_SALES_HMAC_KEY
+        - name: COMMERCE_S3_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_S3_ENDPOINT
+              optional: true
+        - name: COMMERCE_S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_S3_ACCESS_KEY
+        - name: COMMERCE_S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_S3_SECRET_KEY
+        - name: COMMERCE_S3_BUCKET
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_S3_BUCKET
+        - name: DB_ALLOW_SHARED_FALLBACK
+          value: 'false'
+        - name: CATALOG_SERVICE_URL
+          value: http://shop-catalog:8000
+        - name: COMMERCE_CATALOG_SERVICE_URL
+          value: http://shop-catalog:8000
+        - name: ORDER_SERVICE_URL
+          value: http://shop-order:8000
+        - name: COMMERCE_ORDER_SERVICE_URL
+          value: http://shop-order:8000
+        - name: SUPPORT_SERVICE_URL
+          value: http://shop-support:8000
+        - name: ERP_SUPPLIER_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: ERP_SUPPLIER_WEBHOOK_SECRET
+        - name: TRACK17_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: TRACK17_API_KEY
+        - name: LOGISTICS_POLL_MINUTES
+          value: '30'
+        - name: FOURPX_APP_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: FOURPX_APP_KEY
+        - name: FOURPX_APP_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: FOURPX_APP_SECRET
+        - name: FOURPX_API_BASE
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: FOURPX_API_BASE
+        - name: YUNEXPRESS_APP_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: YUNEXPRESS_APP_ID
+        - name: YUNEXPRESS_APP_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: YUNEXPRESS_APP_SECRET
+        - name: YUNEXPRESS_SOURCE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: YUNEXPRESS_SOURCE_KEY
+        - name: YUNEXPRESS_API_BASE
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: YUNEXPRESS_API_BASE
+        - name: COMMERCE_SMTP_HOST
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SMTP_HOST
+        - name: COMMERCE_SMTP_PORT
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SMTP_PORT
+        - name: COMMERCE_SMTP_USER
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SMTP_USER
+        - name: COMMERCE_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SMTP_PASSWORD
+        - name: COMMERCE_SMTP_FROM
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_SMTP_FROM
+        - name: COMMERCE_LINE_CHANNEL_ACCESS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_LINE_CHANNEL_ACCESS_TOKEN
+              optional: true
+        - name: COMMERCE_WHATSAPP_ACCESS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_WHATSAPP_ACCESS_TOKEN
+              optional: true
+        - name: COMMERCE_WHATSAPP_PHONE_NUMBER_ID
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_WHATSAPP_PHONE_NUMBER_ID
+              optional: true
+        - name: COMMERCE_WHATSAPP_API_VERSION
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_WHATSAPP_API_VERSION
+              optional: true
+        - name: COMMERCE_IDENTITY_URL
+          value: http://shop-identity:8000
+        - name: COMMERCE_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_INTERNAL_TOKEN
+        - name: COMMERCE_JWT_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_JWT_KEYS
+        - name: COMMERCE_JWT_ACTIVE_KID
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_JWT_ACTIVE_KID
+        - name: THOR_PLATFORM_SERVICE_URL
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: THOR_PLATFORM_SERVICE_URL
+              optional: true
+        - name: COMMERCE_THOR_CONNECTOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_THOR_CONNECTOR_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_ANALYTICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_THOR_ANALYTICS_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_MODEL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_THOR_MODEL_TOKEN
+              optional: true
+        - name: COMMERCE_THOR_SERVICE_CREDENTIALS
+          valueFrom:
+            secretKeyRef:
+              name: shop-erp-env
+              key: COMMERCE_THOR_SERVICE_CREDENTIALS
+              optional: true
+        - name: COMMERCE_AUTH_MODE
+          value: commerce
+        ports:
+        - containerPort: 8000
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8000
+          periodSeconds: 10
 ---
 apiVersion: v1
 kind: Service
 metadata: { name: shop-erp, namespace: shop }
 spec: { selector: { app: shop-erp }, ports: [{ port: 8000, targetPort: 8000 }] }
+
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: commerce-catalog-support-schema-release
+  namespace: shop
+  labels:
+    app: commerce-catalog-support-schema-release
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: commerce-catalog-support-schema-release
+        image: ghcr.io/qishengzhao/shop-catalog-support-schema:latest
+        workingDir: /srv/commerce
+        command:
+        - python
+        - -m
+        - MAPstore.scripts.commerce_release
+        - apply-and-verify
+        - --owners
+        - catalog
+        - support
+        env:
+        - name: DATABASE_URL
+          value: ''
+        - name: DATABASE_ADMIN_URL
+          value: ''
+        - name: AGENT_CONTROL_DATABASE_URL
+          value: ''
+        - name: AGENT_CONTROL_DATABASE_ADMIN_URL
+          value: ''
+        - name: CATALOG_DATABASE_URL
+          value: ''
+        - name: SUPPORT_DATABASE_URL
+          value: ''
+        - name: ORDER_DATABASE_URL
+          value: ''
+        - name: ERP_DATABASE_URL
+          value: ''
+        - name: DB_ALLOW_SHARED_FALLBACK
+          value: 'false'
+        - name: ORDER_DATABASE_ADMIN_URL
+          value: ''
+        - name: ERP_DATABASE_ADMIN_URL
+          value: ''
+        - name: CATALOG_DATABASE_ADMIN_URL
+          valueFrom:
+            secretKeyRef:
+              name: commerce-catalog-support-schema-release-env
+              key: CATALOG_DATABASE_ADMIN_URL
+        - name: SUPPORT_DATABASE_ADMIN_URL
+          valueFrom:
+            secretKeyRef:
+              name: commerce-catalog-support-schema-release-env
+              key: SUPPORT_DATABASE_ADMIN_URL
+        - name: PYTHONPATH
+          value: /srv/commerce

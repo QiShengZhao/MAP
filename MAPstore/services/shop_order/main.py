@@ -8,16 +8,18 @@
 from contextlib import asynccontextmanager
 import asyncio
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.core.db_bindings import ORDER
-from thor.governance.readiness import check_readiness
-from thor_platform.observability.tracing import setup_tracing
-from thor_platform.observability.http_contract import install_http_contract
-from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from MAPstore.core.database import check_database_readiness, dispose_engines
+from MAPstore.core.redis_client import get_redis
+from MAPstore.core.tracing import setup_tracing
+from MAPstore.core.http_contract import install_http_contract
+from MAPstore.core.security import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from MAPstore.core.mailer import smtp_configuration_status
 from MAPstore.services.shop_order import api as order_api
 from MAPstore.services.shop_order import mcp_server as shop_mcp
 from MAPstore.services.shop_order.erp_stock_outbox import stock_outbox_loop
@@ -25,6 +27,7 @@ from MAPstore.services.shop_order.domain_event_outbox import domain_event_loop
 from MAPstore.services.shop_order.tracking_poll import tracking_poll_loop
 from MAPstore.services.shop_order.maintenance import (
     abandoned_checkout_loop, checkout_saga_loop,
+    cancel_unpaid_loop,
 )
 
 
@@ -34,13 +37,14 @@ async def lifespan(app: FastAPI):
     await startup_self_check()
     setup_tracing("shop-order")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from thor_platform.nacos_registry import deregister_app, register_app
+    from MAPstore.core.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-order", port=8011)
     worker = asyncio.create_task(stock_outbox_loop())
     domain_worker = asyncio.create_task(domain_event_loop())
     tracking_worker = asyncio.create_task(tracking_poll_loop())
     checkout_saga_worker = asyncio.create_task(checkout_saga_loop())
     abandoned_checkout_worker = asyncio.create_task(abandoned_checkout_loop())
+    unpaid_worker = asyncio.create_task(cancel_unpaid_loop())
     try:
         yield
     finally:
@@ -49,10 +53,15 @@ async def lifespan(app: FastAPI):
         tracking_worker.cancel()
         checkout_saga_worker.cancel()
         abandoned_checkout_worker.cancel()
+        unpaid_worker.cancel()
         await asyncio.gather(worker, domain_worker, tracking_worker,
                              checkout_saga_worker, abandoned_checkout_worker,
+                             unpaid_worker,
                              return_exceptions=True)
-    deregister_app(nacos_handle)
+        try:
+            deregister_app(nacos_handle)
+        finally:
+            await dispose_engines(ORDER)
 
 
 app = FastAPI(title="MAP Shop Order Service", version="1.0.0",
@@ -84,6 +93,8 @@ from MAPstore.services.shop_order import erp_internal_api as erp_order_internal 
 app.include_router(erp_order_internal.router)
 from MAPstore.services.shop_order import platform_admin_api  # noqa: E402
 app.include_router(platform_admin_api.router)
+from MAPstore.services.shop_order import management_audit_api  # noqa: E402
+app.include_router(management_audit_api.router)
 
 
 @app.get("/healthz")
@@ -97,5 +108,18 @@ async def readyz():
     # production transaction contract.  Missing SMTP must therefore keep this
     # service out of rotation instead of allowing paid orders to succeed with
     # a log-only notification fallback.
-    return await check_readiness(ORDER, require_smtp=True,
-                                 require_admin_recipients=True)
+    await check_database_readiness(ORDER)
+    try:
+        await (await get_redis()).ping()
+    except Exception as exc:
+        raise HTTPException(503, "dependencies unavailable") from exc
+    smtp = smtp_configuration_status(require_admin_recipients=True)
+    if not smtp["ready"]:
+        raise HTTPException(
+            503,
+            {"error": "notifications unavailable",
+             "component": "smtp",
+             "status": str(smtp["reason"]),
+             "release_blocker": "smtp_configuration"},
+        )
+    return {"ok": True}

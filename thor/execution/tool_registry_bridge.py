@@ -139,7 +139,7 @@ async def resolve_tool_registry(policy, application_id="", env=None):
         from thor.control_plane.runtime_factory import (
             build_application_registry_view,
         )
-        from thor_platform.config import settings
+        from thor.core.config import settings
         resolved_env = env or settings.THOR_AGENT_ENV.strip().lower()
         if os.getenv(_ENV_FLAG, "").strip().lower() in _TRUTHY:
             platform_view = UnifiedRegistryRuntimeView(policy)

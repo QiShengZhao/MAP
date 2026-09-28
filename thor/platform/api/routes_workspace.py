@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
-from thor_platform.db import get_db
+from thor.core.db import get_db
 from thor.api.deps import get_auth, require_admin, check_workspace
 from thor.domain.models import Session, Workspace, WorkspaceMember, TenantMember
 from thor.platform_services.seats import SeatService, SeatLimitExceeded

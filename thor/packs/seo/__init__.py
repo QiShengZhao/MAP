@@ -7,6 +7,6 @@ docs/phase2/plan.md §1.3：SEO 在五个维度上与电商（第一个 domain�
 
 ``pack.py`` 只有声明（六件套契约实例，构造期校验 = 契约测试的第一层）；
 ``sim.py`` 是排名响应仿真环境 + 工具执行体 + 归因裁决（外生冲击 → inconclusive）。
-两者分开是刻意的，理由与 ``thor.packs.commerce`` 相同：契约要能脱离任何实现
+两者分开是刻意的，理由与 ``integration.commerce.packs`` 相同：契约要能脱离任何实现
 被校验，也要能未来换真实 GSC/CMS 执行体而声明不动。
 """

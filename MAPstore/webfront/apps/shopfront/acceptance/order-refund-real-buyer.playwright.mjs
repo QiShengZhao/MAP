@@ -22,7 +22,7 @@ function start(command, args, env, cwd = root) {
   });
   return { child, ready };
 }
-const harness = start(python, ["MAPstore/webfront/apps/shopfront/acceptance/order-refund-harness.py"], { PYTHONPATH: "backend:." });
+const harness = start(python, ["integration/commerce/order-refund-harness.py"], { PYTHONPATH: "backend:." });
 const vite = start(`${root}/MAPstore/webfront/apps/shopfront/node_modules/.bin/vite`, ["--host", "127.0.0.1", "--port", String(PORTS.shopfront)], { VITE_API_TARGET: gateway }, `${root}/MAPstore/webfront/apps/shopfront`);
 const stop = child => { child.kill("SIGTERM"); };
 async function waitForHttp(url) {

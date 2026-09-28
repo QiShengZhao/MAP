@@ -280,7 +280,7 @@ class LakeManifestStore:
 
     async def put_manifest(self, key: str, body: bytes) -> None:
         from thor.data import lake
-        from thor_platform.object_storage import object_storage
+        from thor.core.object_storage import object_storage
 
         bucket = self.bucket or lake.DATASETS_BUCKET
         await lake.ensure_buckets((bucket,))

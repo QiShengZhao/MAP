@@ -7,12 +7,14 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from MAPstore.runtime.auth import AuthContext, get_auth, get_auth_optional, require_role
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import CATALOG
-from thor.platform.infra.service_client import order_client
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client
+from MAPstore.runtime.order_promo_client import commerce_order_promo_client
 from sqlalchemy import String, func, select
 from MAPstore.backend.domain.catalog_models import Product
-from thor.platform.infra.erp_storefront_client import erp_storefront_client
+from MAPstore.runtime.erp_storefront_client import (
+    commerce_erp_storefront_client as erp_storefront_client)
 from MAPstore.services.shop_catalog.storefront import (
     DEFAULT_THEME, _module_visible, default_site, landing_page, preview_page,
     theme_tokens, upsert_page_variant)
@@ -99,11 +101,11 @@ def _payload(value: BaseModel) -> dict:
 
 
 async def _platform_editor(auth: AuthContext = Depends(get_auth)) -> AuthContext:
-    """Platform managers can edit only the canonical platform storefront."""
-    if not auth.is_platform_admin:
-        raise HTTPException(403, "platform storefront manager required")
-    from thor.platform.infra.service_client import platform_client
-    platform_tenant = await platform_client.platform_tenant_id(None)
+    """Only a dedicated self-store operator may edit its storefront."""
+    if (auth.actor_kind != "user" or auth.is_platform_admin or not auth.store_access
+            or auth.account_type != "self_operated" or auth.role not in {"owner", "admin", "operator", "manager"}):
+        raise HTTPException(403, "dedicated self-store operator required")
+    platform_tenant = await commerce_authority_client.platform_tenant_id()
     if auth.tenant_id != platform_tenant:
         raise HTTPException(403, "platform managers cannot operate merchant storefronts")
     return auth
@@ -120,9 +122,11 @@ async def _save_draft(page_id: str, req: DraftIn, auth: AuthContext, context: st
         actor_id=auth.user_id, payload=_payload(req))
 
 
-async def _publish(page_id: str, req: PublishIn, auth: AuthContext, context: str) -> dict:
+async def _publish(page_id: str, req: PublishIn, auth: AuthContext,
+                   context: str, db) -> dict:
     workspace = await _workspace(page_id, auth, context)
-    await _validate_collection_bindings(auth, workspace["draft"].get("modules", []))
+    await _validate_collection_bindings(
+        auth, workspace["draft"].get("modules", []), db)
     return await erp_storefront_client.publish_storefront_draft(
         tenant_id=auth.tenant_id, page_id=page_id, context=context,
         actor_id=auth.user_id, payload=_payload(req))
@@ -152,12 +156,14 @@ async def _restore(page_id: str, req: RestoreIn, auth: AuthContext) -> dict:
         payload=_payload(req))
 
 
-async def _schedule(page_id: str, req: ScheduleIn, auth: AuthContext, context: str) -> dict:
+async def _schedule(page_id: str, req: ScheduleIn, auth: AuthContext,
+                    context: str, db) -> dict:
     if (req.release_revision is None) == (req.draft_revision is None):
         raise HTTPException(422, "provide exactly one of release_revision or draft_revision")
     if req.draft_revision is not None:
         workspace = await _workspace(page_id, auth, context)
-        await _validate_collection_bindings(auth, workspace["draft"].get("modules", []))
+        await _validate_collection_bindings(
+            auth, workspace["draft"].get("modules", []), db)
     return await erp_storefront_client.schedule_storefront_release(
         tenant_id=auth.tenant_id, page_id=page_id, context=context, actor_id=auth.user_id,
         payload=_payload(req))
@@ -172,24 +178,19 @@ async def _preview(page_id: str, req: PreviewIn, auth: AuthContext, context: str
             "frame_url": f"/v1/shop/storefront/previews/{token}/frame"}
 
 
-async def _validate_collection_bindings(auth: AuthContext, modules: list) -> None:
+async def _validate_collection_bindings(auth: AuthContext, modules: list,
+                                        db) -> None:
     category_ids = {str(module.get("config", {}).get("category_id") or "")
                     for module in modules if module.get("type") == "collection"}
     category_ids.discard("")
     if not category_ids:
         return
-    from thor.platform.infra.service_client import catalog_client
-    try:
-        categories = await catalog_client.categories(auth.tenant_id)
-    except HTTPException as exc:
-        raise HTTPException(exc.status_code, detail={
-            "code": "catalog_validation_unavailable",
-            "reason": "catalog binding validation is unavailable",
-            "message": "catalog binding validation is unavailable",
-            "dependency": "catalog",
-            "upstream_status": exc.status_code,
-        }) from exc
-    known = {str(category.get("id") or "") for category in categories}
+    from sqlalchemy import select
+    from MAPstore.backend.domain.catalog_models import ShopCategory
+    category_ids_in_tenant = await db.scalars(select(ShopCategory.id).where(
+        ShopCategory.tenant_id == auth.tenant_id,
+        ShopCategory.active.is_(True)))
+    known = {str(category_id) for category_id in category_ids_in_tenant.all()}
     unknown = sorted(category_ids - known)
     if unknown:
         raise HTTPException(422, detail={
@@ -260,7 +261,7 @@ async def storefront_activities(shop: str | None = Query(None),
         _activity_collection_ids(db, tenant_id, key).limit(5000))).all())
     if not current_ids:
         return {"activities": []}
-    rules = await order_client.promo_rules(tenant_id, db=db)
+    rules = await commerce_order_promo_client.promo_rules(tenant_id)
     now = datetime.utcnow()
     out = []
     for rule in rules:
@@ -312,8 +313,8 @@ async def _resolve_public_preview(token: str, *, shop: str | None,
     if version is not None and version != snapshot.get("source_revision"):
         raise HTTPException(404, "storefront preview not found")
     if shop is not None:
-        from thor.platform.infra.service_client import platform_client
-        bound_shop = await platform_client.seller_shop_by_tenant(snapshot["tenant_id"])
+        bound_shop = await commerce_authority_client.seller_shop_by_tenant(
+            snapshot["tenant_id"])
         if bound_shop.get("exists") and bound_shop.get("tenant_id") != snapshot["tenant_id"]:
             raise HTTPException(502, "storefront shop binding tenant mismatch")
         bound_slug = (bound_shop.get("store_slug", "")
@@ -330,8 +331,8 @@ async def storefront_preview(token: str, country: str = Query("", min_length=0, 
                              db=Depends(get_db_catalog)):
     snapshot = await _resolve_public_preview(token, shop=shop, version=version)
     site = await default_site(erp_storefront_client, tenant_id=snapshot["tenant_id"])
-    from thor.platform.infra.service_client import platform_client
-    shop_record = await platform_client.seller_shop_by_tenant(snapshot["tenant_id"])
+    shop_record = await commerce_authority_client.seller_shop_by_tenant(
+        snapshot["tenant_id"])
     if shop_record.get("exists") and shop_record.get("tenant_id") != snapshot["tenant_id"]:
         raise HTTPException(502, "storefront shop binding tenant mismatch")
     shop_slug = (shop_record.get("store_slug", "")
@@ -440,8 +441,9 @@ async def erp_storefront_draft(page_id: str, req: DraftIn,
 
 @erp_router.post("/pages/{page_id}/publish")
 async def erp_storefront_publish(page_id: str, req: PublishIn,
-                                  auth: AuthContext = Depends(_admin)):
-    return await _publish(page_id, req, auth, "merchant")
+                                  auth: AuthContext = Depends(_admin),
+                                  db=Depends(get_db_catalog)):
+    return await _publish(page_id, req, auth, "merchant", db)
 
 
 @erp_router.get("/pages/{page_id}/releases")
@@ -489,8 +491,9 @@ async def erp_storefront_restore(page_id: str, req: RestoreIn,
 
 @erp_router.post("/pages/{page_id}/schedule")
 async def erp_storefront_schedule(page_id: str, req: ScheduleIn,
-                                   auth: AuthContext = Depends(_admin)):
-    return await _schedule(page_id, req, auth, "merchant")
+                                   auth: AuthContext = Depends(_admin),
+                                   db=Depends(get_db_catalog)):
+    return await _schedule(page_id, req, auth, "merchant", db)
 
 
 @erp_router.post("/pages/{page_id}/preview")
@@ -536,8 +539,9 @@ async def platform_storefront_draft(page_id: str, req: DraftIn,
 
 @platform_router.post("/pages/{page_id}/publish")
 async def platform_storefront_publish(page_id: str, req: PublishIn,
-                                       auth: AuthContext = Depends(_platform_editor)):
-    return await _publish(page_id, req, auth, "platform")
+                                       auth: AuthContext = Depends(_platform_editor),
+                                       db=Depends(get_db_catalog)):
+    return await _publish(page_id, req, auth, "platform", db)
 
 
 @platform_router.get("/pages/{page_id}/releases")
@@ -585,8 +589,9 @@ async def platform_storefront_restore(page_id: str, req: RestoreIn,
 
 @platform_router.post("/pages/{page_id}/schedule")
 async def platform_storefront_schedule(page_id: str, req: ScheduleIn,
-                                        auth: AuthContext = Depends(_platform_editor)):
-    return await _schedule(page_id, req, auth, "platform")
+                                        auth: AuthContext = Depends(_platform_editor),
+                                        db=Depends(get_db_catalog)):
+    return await _schedule(page_id, req, auth, "platform", db)
 
 
 @platform_router.post("/pages/{page_id}/preview")

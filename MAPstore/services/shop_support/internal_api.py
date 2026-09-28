@@ -1,18 +1,19 @@
 """Support service internal RPCs.  Never expose this router through ingress."""
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from thor_platform.config import settings
-from thor_platform.db import get_db_for
+from MAPstore.core.config import settings
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import SUPPORT
 
 router = APIRouter(prefix="/internal/support", tags=["internal-support"])
 get_db = get_db_for(SUPPORT)
 
 
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
 
 
 class SlaBreachIn(BaseModel):

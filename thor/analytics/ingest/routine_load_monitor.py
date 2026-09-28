@@ -89,7 +89,7 @@ async def routine_load_monitor_loop() -> None:
     _routine_load_monitor_tick()。flag 关闭时立即返回（监控完全不运行）；
     flag 打开后才进入循环。外层 try/except 兜底，与 pg_sync_loop 同写法——
     单轮失败不该杀死整个后台任务，下一轮继续。"""
-    from thor_platform.config import settings
+    from thor.core.config import settings
 
     if not settings.ROUTINE_LOAD_MONITOR_ENABLED:
         return

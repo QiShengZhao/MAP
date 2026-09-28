@@ -1,6 +1,6 @@
 from datetime import datetime
-from thor_platform.redis_client import redis_client
-from thor_platform.config import settings
+from thor.core.redis_client import redis_client
+from thor.core.config import settings
 
 class BudgetExceeded(Exception):
     def __init__(self, scope, used, limit):

@@ -27,7 +27,7 @@ def test_docker_copy_sources_are_owner_scoped(tmp_path):
     write(tmp_path, "thor/Dockerfile.platform", "COPY . .\n")
     write(
         tmp_path, "MAPstore/services/Dockerfile",
-        "COPY thor_platform/db.py /srv/core/db.py\nCOPY MAPstore MAPstore\n",
+        "COPY thor/core/db.py /srv/core/db.py\nCOPY MAPstore MAPstore\n",
     )
     assert [(v["file"], v["line"], v["rule"]) for v in scan_repository(tmp_path)] == [
         ("MAPstore/services/Dockerfile", 1, "docker-cross-source"),
@@ -40,11 +40,11 @@ def test_json_docker_copy_sources_are_scanned(tmp_path):
     write(
         tmp_path, "thor/Dockerfile",
         'COPY ["MAPstore", "/srv/MAPstore"]\n'
-        'COPY --chown=1000:1000 ["thor_platform/db.py", "/srv/db.py"]\n',
+        'COPY --chown=1000:1000 ["MAPstore/core/db.py", "/srv/db.py"]\n',
     )
     assert [(v["line"], v["source"]) for v in scan_repository(tmp_path)] == [
         (1, "MAPstore"),
-        (2, "thor_platform/db.py"),
+        (2, "MAPstore/core/db.py"),
     ]
 
 

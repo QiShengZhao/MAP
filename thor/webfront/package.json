@@ -16,6 +16,7 @@
     "build:console": "npm run build --workspace @thor/console",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
+    "test:boundary": "node --test apps/console/src/authority-boundary.test.cjs",
     "route-smoke": "node scripts/run-route-smoke.mjs"
   },
   "devDependencies": {

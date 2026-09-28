@@ -1,7 +1,7 @@
 """Recheck live evidence and the purchased delivery terms before physical handover."""
 from fastapi import HTTPException
 from sqlalchemy import or_, select
-from thor.platform.infra.service_client import catalog_client
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.backend.domain.erp_models import ErpCarrier
 from MAPstore.services.sale_policy import validate_sale_policy, policy
 from MAPstore.services.shop_erp.carrier_routing import carrier_readiness, destination_country

@@ -24,13 +24,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopCategory
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import CATALOG
-from thor_platform.simple_cache import cached
-from thor.platform.infra.service_client import platform_client
-
+from MAPstore.core.cache import cached
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
 router = APIRouter(tags=["seo"])
 get_db = get_db_for(CATALOG)
 

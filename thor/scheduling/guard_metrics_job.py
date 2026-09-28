@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain import guard_models
 from thor.engine.contracts import ContractError
 from thor.engine.rsi.guard_metrics import GuardMetric
@@ -48,9 +48,9 @@ from thor.engine.rsi.rollback import (ActiveStateStore, AnyApplyResult,
 from thor.execution.guard_metrics_hook import GUARD_METRIC_ALERT_CHANNEL
 from thor.execution.guard_rollback_hook import (MetricSource,
                                                sample_evaluate_and_maybe_rollback)
-from thor_platform import db as db_mod
-from thor_platform.db_bindings import PLATFORM
-from thor_platform.redis_client import redis_client
+from thor.core import db as db_mod
+from thor.core.db_bindings import PLATFORM
+from thor.core.redis_client import redis_client
 from thor.scheduling import registry
 
 log = logging.getLogger("guard-metrics-timer")

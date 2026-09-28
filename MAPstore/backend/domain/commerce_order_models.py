@@ -6,7 +6,7 @@ from sqlalchemy import (String, ForeignKey, JSON, Index, Integer, Boolean,
                         LargeBinary, CheckConstraint)
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
-from thor_platform.db_base import Base, now, uid
+from MAPstore.core.db_base import Base, now, uid
 from MAPstore.backend.domain.receipt_storage_guards import (
     PAYMENT_REFUND_RECEIPT_CHECKS,
 )

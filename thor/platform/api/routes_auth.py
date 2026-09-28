@@ -13,11 +13,10 @@ from pydantic import BaseModel, EmailStr, TypeAdapter, field_validator
 from sqlalchemy import select
 
 from thor.api.deps import get_auth
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.models import PLATFORM_TENANT_SLUG, OAuthIdentity, Tenant, TenantMember, TenantPolicy, User
-from thor_platform import db as db_mod
-from thor_platform.db import get_db
-from thor_platform.redis_client import get_redis
+from thor.core import db as db_mod
+from thor.core.redis_client import get_redis
 from thor.security.hardening import rate_limit
 from thor.security.jwt_keys import issue_access, issue_refresh, revoke, verify
 from thor.security.mailer import MailNotConfigured, send_email
@@ -208,10 +207,7 @@ async def register(body: RegisterIn):
                     display_name=body.display_name,
                     is_platform_admin=email in _platform_admin_emails())
         slug = _slugify(tenant_name)
-        # Public registration always creates an ordinary merchant tenant.
-        # Self-operated classification is a platform-admin-only operation.
-        tenant = Tenant(name=tenant_name, slug=slug, plan="free",
-                        commerce_kind="merchant")
+        tenant = Tenant(name=tenant_name, slug=slug, plan="free")
         db.add_all([user, tenant])
         await db.flush()
         db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
@@ -302,8 +298,7 @@ async def login_code(body: LoginCodeIn, request: Request):
                         password_hash=None, display_name=display,
                         is_platform_admin=(not is_phone
                                            and target in _platform_admin_emails()))
-            tenant = Tenant(name=display, slug=_slugify(display), plan="free",
-                            commerce_kind="merchant")
+            tenant = Tenant(name=display, slug=_slugify(display), plan="free")
             db.add_all([user, tenant])
             await db.flush()
             db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
@@ -427,8 +422,7 @@ async def _oauth_upsert_user(provider: str, profile: dict):
                 user = User(email=profile["email"], password_hash=None,
                             display_name=display,
                             is_platform_admin=profile["email"] in _platform_admin_emails())
-                tenant = Tenant(name=display, slug=_slugify(display), plan="free",
-                                commerce_kind="merchant")
+                tenant = Tenant(name=display, slug=_slugify(display), plan="free")
                 db.add_all([user, tenant])
                 await db.flush()
                 db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
@@ -568,18 +562,10 @@ async def switch_tenant(body: SwitchTenantIn, auth=Depends(get_auth)):
         if not member:
             raise HTTPException(403, "not a member of tenant")
         user = await db.get(User, auth.user_id)
+        if user is None or user.disabled_at is not None:
+            raise HTTPException(403, "account unavailable")
         padm = bool(user and user.is_platform_admin)
         role = member.role
-        if not padm:
-            # The legacy generic switch endpoint is still used by a few
-            # clients, so enforce the same commerce boundary as /erp-session.
-            # This prevents a self operator from obtaining a merchant-scoped
-            # token by bypassing the ERP-specific route.
-            from thor.security.erp_identity import resolve_erp_identity
-            identity = await resolve_erp_identity(db, auth.user_id, auth.tenant_id, enforce_scope=False)
-            if not any(str(t["id"]) == str(body.tenant_id)
-                       for t in identity["tenants"]):
-                raise HTTPException(403, "tenant is outside this account's commerce scope")
     return {
         "access_token": issue_access(auth.user_id, body.tenant_id, role,
                                     platform_admin=padm),
@@ -603,9 +589,7 @@ async def logout(cred: HTTPAuthorizationCredentials = Depends(_bearer)):
 @router.post("/tenants")
 async def create_tenant(req: CreateTenantReq, auth=Depends(get_auth)):
     async with db_mod.session_factory() as db:
-        # The public tenant-creation contract has no ownership selector and
-        # is deliberately pinned to merchant for privilege safety.
-        tenant = Tenant(name=req.name, slug=req.slug, commerce_kind="merchant")
+        tenant = Tenant(name=req.name, slug=req.slug)
         db.add(tenant)
         await db.flush()
         db.add(TenantMember(
@@ -615,33 +599,3 @@ async def create_tenant(req: CreateTenantReq, auth=Depends(get_auth)):
             approval_required_tools=["deploy_to_production"]))
         await db.commit()
         return {"tenant_id": tenant.id}
-
-
-@router.get("/erp-identity")
-async def erp_identity(auth=Depends(get_auth), db=Depends(get_db)):
-    from thor.security.erp_identity import resolve_erp_identity
-    return await resolve_erp_identity(db, auth.user_id, auth.tenant_id)
-
-
-class ErpSessionIn(BaseModel):
-    tenant_id: str | None = None
-
-
-@router.post("/erp-session", dependencies=[Depends(rl_refresh)])
-async def erp_session(body: ErpSessionIn, auth=Depends(get_auth), db=Depends(get_db)):
-    from thor.security.erp_identity import resolve_erp_identity
-    identity = await resolve_erp_identity(db, auth.user_id, auth.tenant_id, enforce_scope=False)
-    manager = identity["account_type"] == "platform_manager"
-    if manager and not auth.is_platform_admin:
-        raise HTTPException(403, "platform management session is revoked or stale")
-    available_ids = [tenant["id"] for tenant in identity["tenants"]]
-    target = body.tenant_id or (auth.tenant_id if manager or auth.tenant_id in available_ids
-                               else available_ids[0] if available_ids else auth.tenant_id)
-    if manager and target != auth.tenant_id:
-        raise HTTPException(403, "platform management accounts cannot switch stores")
-    if not manager and not any(t["id"] == target for t in identity["tenants"]):
-        raise HTTPException(403, "store is not available to this ERP account")
-    identity = await resolve_erp_identity(db, auth.user_id, target)
-    access = issue_access(auth.user_id, target, identity["role"], platform_admin=manager)
-    refresh = issue_refresh(auth.user_id, target, platform_admin=manager)
-    return {**identity, "access_token": access, "refresh_token": refresh, "token_type": "bearer"}

@@ -17,8 +17,8 @@ from thor.execution.invocations import (
     InvocationIdentityError,
     invocation_depth,
 )
-from thor_platform import db as db_mod
-from thor_platform.redis_client import redis_client
+from thor.core import db as db_mod
+from thor.core.redis_client import redis_client
 
 
 log = logging.getLogger(__name__)

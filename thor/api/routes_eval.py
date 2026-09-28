@@ -46,7 +46,7 @@ from thor.api.deps import AuthContext, require_platform_admin
 from thor.domain.eval_models import (EvalRegistryError, EvalRegistryThreshold,
                                     ThresholdApprovalCredential,
                                     ThresholdApprovalError)
-from thor_platform.db import get_db
+from thor.core.db import get_db
 from thor.governance import eval_registry_repo as repo
 from thor.intelligence.eval_registry import service as svc
 from thor.intelligence.eval_registry import regression as regr

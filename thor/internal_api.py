@@ -7,8 +7,8 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from thor.domain.models import AgentDecision
-from thor_platform.config import settings
-from thor_platform.db import get_db
+from thor.core.config import settings
+from thor.core.db import get_db
 
 router = APIRouter(prefix="/internal/agent", tags=["agent-internal"])
 

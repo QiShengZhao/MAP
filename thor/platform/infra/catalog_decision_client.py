@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
-from thor.platform.infra.service_client import ServiceClient
+from thor.platform.infra.service_client import CommerceConnectorClient
 
 
-class CatalogDecisionClient(ServiceClient):
+class CatalogDecisionClient(CommerceConnectorClient):
     url_setting = "CATALOG_SERVICE_URL"
 
     async def context_for_run(self, *, tenant_id: str, run_id: str) -> dict:

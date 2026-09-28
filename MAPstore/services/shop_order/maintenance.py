@@ -15,15 +15,43 @@ from MAPstore.backend.domain.commerce_order_models import (
     Order, ShopFunnelEvent, ShopSession,
 )
 from MAPstore.backend.domain.order_models import CheckoutSaga
-from thor_platform.db import session_for
+from MAPstore.core.database import session_for
 from MAPstore.core.db_bindings import ORDER
-from thor.platform.infra.service_client import catalog_client
-from thor.platform.infra.erp_marketing_client import erp_marketing_client
+from MAPstore.core.maintenance import run_owned_maintenance
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
+from MAPstore.runtime.erp_marketing_client import commerce_erp_marketing_client as erp_marketing_client
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.services.shop_order.api import _restock_order, confirm_shop_order
 from MAPstore.services.shop_common import platform_tenant_id
 
 log = logging.getLogger("shop_order.maintenance")
+SHOP_PAYMENT_TIMEOUT_MINUTES = 30
+
+
+async def cancel_unpaid_tick() -> dict | None:
+    """Owner-side scheduled payment precheck and timeout cancellation."""
+    async def work():
+        cutoff = datetime.utcnow() - timedelta(
+            minutes=SHOP_PAYMENT_TIMEOUT_MINUTES)
+        async with session_for(ORDER) as db:
+            return await cancel_unpaid(db, cutoff.isoformat())
+
+    return await run_owned_maintenance(
+        "order.cancel_unpaid", work, interval_seconds=60,
+        lease_seconds=900)
+
+
+async def cancel_unpaid_loop() -> None:
+    import asyncio
+
+    while True:
+        try:
+            await cancel_unpaid_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Order unpaid cancellation tick failed")
+        await asyncio.sleep(30)
 
 
 def _parse_cutoff(value: str) -> datetime:
@@ -368,7 +396,7 @@ async def publish_abandoned_checkouts(db, *, now: datetime | None = None,
 async def abandoned_checkout_loop() -> None:
     """Continuously turn stale unpaid checkouts into ERP Flow triggers."""
     import asyncio
-    from thor_platform.config import settings
+    from MAPstore.core.config import settings
 
     interval = max(30, settings.SHOP_ABANDONED_CHECKOUT_POLL_SECONDS)
     while True:

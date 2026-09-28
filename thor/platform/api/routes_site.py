@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.platform.i18n.site_texts import DEFAULT_LANG, LANGUAGES, TEXTS, resolve_lang
 
 

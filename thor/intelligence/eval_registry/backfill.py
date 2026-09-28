@@ -13,7 +13,7 @@
 执行载体：本函数是纯逻辑（接收一个同步 DBAPI 连接/Connection，不关心
 调用方是 alembic 迁移还是脚本），被
 ``backend/alembic/versions/20260817_0137_eval_cases_backfill.py`` 的
-``upgrade()`` 调用，同时也被 ``backend/tests/test_eval_cases_migration.py``
+``upgrade()`` 调用，同时也被 ``integration/legacy/backend_tests/test_eval_cases_migration.py``
 直接调用做单测——不写两份逻辑（同 ``20260813_0084_shipment_items.py`` /
 ``test_shipment_items.py`` 的先例）。选 alembic 数据迁移而不是独立脚本
 （对照 ``backend/scripts/split_databases.py`` 的先例）的理由见迁移文件

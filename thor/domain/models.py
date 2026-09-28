@@ -5,7 +5,7 @@ from sqlalchemy import (String, ForeignKey, JSON, Enum, Index, Integer, Boolean,
                         DateTime, UniqueConstraint, Text, BigInteger, Float,
                         LargeBinary, CheckConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
-from thor_platform.db_base import Base, now, uid
+from thor.core.db_base import Base, now, uid
 
 
 def tracking_event_fingerprint(occurred_at, location, description) -> str:
@@ -22,18 +22,9 @@ def tracking_event_fingerprint(occurred_at, location, description) -> str:
 # ---------- 租户 / 用户 ----------
 class Tenant(Base):
     __tablename__ = "tenants"
-    __table_args__ = (
-        CheckConstraint("commerce_kind IN ('merchant', 'self_operated')",
-                        name="ck_tenants_commerce_kind"),
-        Index("ix_tenants_commerce_kind", "commerce_kind"),
-    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     name: Mapped[str] = mapped_column(String(128))
     slug: Mapped[str] = mapped_column(String(64), unique=True)
-    # Explicit commerce ownership.  The canonical ``platform`` slug is only
-    # a migration seed; authorization must use this field thereafter.
-    commerce_kind: Mapped[str] = mapped_column(
-        String(24), nullable=False, default="merchant", server_default="merchant")
     plan: Mapped[str] = mapped_column(String(32), default="free")
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -60,32 +51,6 @@ class TenantMember(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     role: Mapped[str] = mapped_column(String(32), default="member")
 
-class SellerShop(Base):
-    """商家店铺：一商家租户一店（Shopify 式多商家）。
-
-    - 平台自营 = 平台租户对应的默认店铺（status=active, 抽成 0）。
-    - 商家入驻：apply(申请) → approved(审核通过) → active(营业) /
-      suspended(冻结：商品不可售)。
-    - 商品归属即卖家租户（Product.tenant_id），店铺只是对外门面与状态。
-    """
-    __tablename__ = "seller_shops"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
-    tenant_id: Mapped[str] = mapped_column(String(36), unique=True, index=True)
-    store_name: Mapped[str] = mapped_column(String(128))
-    store_slug: Mapped[str] = mapped_column(String(64), unique=True)
-    store_logo: Mapped[str] = mapped_column(String(512), default="")
-    # 多语言店铺名：names 存 {locale: 名}，缺省回退 store_name
-    names: Mapped[dict] = mapped_column(JSON, default=dict)
-    description: Mapped[str] = mapped_column(Text, default="")
-    # apply / approved / active / suspended
-    status: Mapped[str] = mapped_column(String(24), default="apply",
-                                        index=True)
-    commission_rate_bps: Mapped[int] = mapped_column(Integer,
-                                                     default=0)  # 平台抽成
-    contact_email: Mapped[str] = mapped_column(String(255), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
-                                                 onupdate=now)
 
 
 
@@ -887,6 +852,27 @@ class DecisionOutcomeEventOutbox(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class VersionOperationOutbox(Base):
+    """Thor-owned durable event intent for Agent version lifecycle changes."""
+
+    __tablename__ = "version_operation_outbox"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_version_operation_outbox_key"),
+        Index("ix_version_operation_outbox_tenant", "tenant_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    aggregate_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    aggregate_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    trace_id: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 class AgentTrajectory(Base):

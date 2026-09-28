@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
-from thor_platform.db import get_db
+from thor.core.db import get_db
 from thor.api.deps import check_session_access, get_auth, require_admin
 from thor.domain.models import SandboxSession, Session, WorkspaceMember
 from thor.llm_runtime.sandbox import SandboxManager, Sandbox

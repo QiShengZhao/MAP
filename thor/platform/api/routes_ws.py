@@ -2,8 +2,8 @@ import asyncio, json, logging
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
-from thor_platform.db import SessionLocal, set_tenant_context
-from thor_platform.redis_client import redis_client
+from thor.core.db import SessionLocal, set_tenant_context
+from thor.core.redis_client import redis_client
 from thor.api.deps import AuthContext, check_run_access, check_session_access
 from thor.security.access_denial import is_platform_admin_denied, is_user_denied
 from thor.security.jwt_keys import verify
@@ -18,7 +18,7 @@ from thor.execution.run_creation import (
 from thor.execution.dispatch_outbox import ExecutionDispatchOutboxRelay
 from thor.runtime.agents import AgentRegistry
 from thor.llm_runtime.approval import ApprovalService
-from thor_platform.config import settings
+from thor.core.config import settings
 
 router = APIRouter()
 log = logging.getLogger(__name__)

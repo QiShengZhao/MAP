@@ -72,8 +72,8 @@ from thor.engine.rsi.guard_metrics import GuardMetric
 from thor.engine.rsi.rollback import AnyApplyResult
 from thor.engine.rsi.structure_path import PlaybookStructureChange, StructureApplyResult
 from thor.engine.rsi.text_path import PromptVariant, TextApplyResult
-from thor_platform import db as db_mod
-from thor_platform.db_bindings import PLATFORM
+from thor.core import db as db_mod
+from thor.core.db_bindings import PLATFORM
 
 log = logging.getLogger("guard-models")
 

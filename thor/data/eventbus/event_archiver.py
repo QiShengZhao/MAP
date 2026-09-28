@@ -71,7 +71,7 @@ from datetime import datetime, timezone
 
 from aiokafka import AIOKafkaConsumer
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.data.eventbus.bus import decode_value
 from thor.data.eventbus.dlq import send_to_dlq
 from thor.data.eventbus.kafka_client import _security_kwargs
@@ -184,7 +184,7 @@ async def _flush_bucket(key: tuple[str, str, str, datetime],
     if not lines:
         return
     from thor.data import lake
-    from thor_platform.object_storage import object_storage
+    from thor.core.object_storage import object_storage
 
     topic, env, tenant_id, hour = key
     batch_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"

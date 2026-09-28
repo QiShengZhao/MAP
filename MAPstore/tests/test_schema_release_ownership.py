@@ -8,12 +8,12 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPECTED_COMMAND = ["python", "-m", "MAPstore.scripts.commerce_schema_release",
-                    "apply-and-verify"]
+EXPECTED_COMMAND = ["python", "-m", "MAPstore.scripts.commerce_release",
+                    "apply-and-verify", "--owners", "order", "erp"]
 
 
 def test_commerce_release_modules_are_owned_by_commerce():
-    for name in ("commerce_schema_release", "product_types_schema_release"):
+    for name in ("commerce_release", "commerce_schema_release", "product_types_schema_release"):
         module = importlib.import_module(f"MAPstore.scripts.{name}")
         assert Path(module.__file__).is_relative_to(ROOT / "MAPstore")
     rls = importlib.import_module("MAPstore.core.owned_schema")
@@ -21,7 +21,7 @@ def test_commerce_release_modules_are_owned_by_commerce():
 
 
 def test_commerce_release_runners_do_not_import_thor_code():
-    for name in ("commerce_schema_release", "product_types_schema_release"):
+    for name in ("commerce_release", "commerce_schema_release", "product_types_schema_release"):
         source = ROOT / "MAPstore" / "scripts" / f"{name}.py"
         tree = ast.parse(source.read_text(encoding="utf-8"))
         imports = [node.module or "" for node in ast.walk(tree)
@@ -38,7 +38,9 @@ def test_commerce_release_image_and_deploy_commands_use_commerce_owner():
     dockerfile = (ROOT / "MAPstore/services/Dockerfile.microservice").read_text()
     order_stage = dockerfile.split("FROM shop_runtime AS shop_order", 1)[1]
     assert "COPY MAPstore/scripts/" in order_stage
-    assert "MAPstore/scripts/commerce_schema_release.py" in order_stage
+    assert "COPY MAPstore/scripts /srv/backend/MAPstore/scripts" in order_stage
+    assert (ROOT / "MAPstore/scripts/commerce_release.py").is_file()
+    assert (ROOT / "MAPstore/scripts/commerce_schema_release.py").is_file()
     assert "COPY MAPstore/core/" in dockerfile
     assert "MAPstore/core/owned_schema.py" in dockerfile
     assert "COPY thor/scripts/commerce_schema_release.py" not in dockerfile

@@ -104,8 +104,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from thor_platform.config import settings
-from thor_platform.object_storage import object_storage
+from thor.core.config import settings
+from thor.core.object_storage import object_storage
 
 log = logging.getLogger("infra.lake")
 

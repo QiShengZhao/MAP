@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Button } from "@shop/shared";
 import { useCommerceAuth } from "../commerceAuth";
+import { canEditOwnStorefront } from "../storefront/permissions";
 import { storefrontEditorApi } from "../storefront/api";
 import { inputCls } from "./ui";
 
@@ -10,7 +11,7 @@ export function OpeningPolicySetup() {
   const { api, session } = useCommerceAuth();
   const cache = useQueryClient();
   const [form, setForm] = useState({ code: "", name: "", title: "" });
-  const canEdit = session?.role === "owner" || session?.role === "admin";
+  const canEdit = canEditOwnStorefront(session);
   const pages = useQuery({ queryKey: ["erp", "opening-policy-pages", session?.tenantId],
     queryFn: () => storefrontEditorApi.pages(api), enabled: canEdit, retry: false });
   const policy = pages.data?.pages.find(page => page.slug === "returns");

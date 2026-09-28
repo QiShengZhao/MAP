@@ -75,8 +75,8 @@ async def _record_variant_usage(tenant_id: str, model: str, result, *,
     旁路，不能把已经成功的生成调用变成失败。
     """
     from thor.domain.models import UsageRecord
-    from thor_platform.db import session_for
-    from thor_platform.db_bindings import PLATFORM
+    from thor.core.db import session_for
+    from thor.core.db_bindings import PLATFORM
 
     usage = getattr(result, "usage", None) or {}
     prompt = int(usage.get("prompt") or 0)

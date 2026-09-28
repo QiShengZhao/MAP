@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.models import (ApprovalRequest, ApprovalStatus,
                                 ExecutionDispatchOutbox, ExecutionInvocation,
                                 Run, RunStatus, Session)
@@ -13,8 +13,8 @@ from thor.execution.dispatch_outbox import (
     ExecutionDispatchOutboxService,
 )
 from thor.execution.run_statemachine import InvalidTransition, StaleTransition, transition
-from thor_platform import db as db_mod
-from thor_platform.redis_client import get_redis, redis_client
+from thor.core import db as db_mod
+from thor.core.redis_client import get_redis, redis_client
 from thor.platform_services.notifications import send_webhook
 from thor.scheduling import registry
 # import 本行触发各泳道 job 模块的顶层注册副作用（parallel-plan §3-4）；
@@ -263,16 +263,6 @@ registry.register(registry.Job("recover_unqueued_runs", _recover_unqueued_and_lo
 
 registry.register(registry.Job("resume_scanner_loop", resume_scanner_loop, kind="background"))
 registry.register(registry.Job("stale_paused_scanner_loop", stale_paused_scanner_loop, kind="background"))
-
-# Commerce jobs are registered conditionally — only when X-application clients
-# are available (monolith/backend). The standalone agent skips them; X apps
-# connect via the control plane instead.
-try:
-    from thor.scheduling.commerce_jobs import register_commerce_jobs
-    register_commerce_jobs(registry)
-except ImportError:
-    pass
-
 
 async def main():
     logging.basicConfig(level=logging.INFO)

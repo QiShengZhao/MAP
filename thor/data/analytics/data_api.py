@@ -469,7 +469,7 @@ class DatabaseMetricRegistry:
         from sqlalchemy.ext.asyncio import (AsyncSession, async_sessionmaker,
                                              create_async_engine)
         from sqlalchemy.pool import NullPool
-        from thor_platform.config import settings
+        from thor.core.config import settings
 
         @asynccontextmanager
         async def _opened():

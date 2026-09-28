@@ -20,7 +20,7 @@ def signing_key(legacy_internal_token: str) -> bytes:
 
 
 def replay_redis_url() -> str:
-    """Require a dedicated Commerce replay store; no shared REDIS_URL fallback."""
+    """Require a dedicated Commerce replay store without Thor config fallback."""
     value = os.environ.get("COMMERCE_AFTER_SALES_REPLAY_REDIS_URL", "").strip()
     try:
         parsed = urlsplit(value)
@@ -37,7 +37,7 @@ def replay_redis_url() -> str:
     # A separate env var is not isolation if it resolves to Thor's same Redis
     # logical database. Ignore URL credentials here: even different ACL users
     # can share keys in one DB. Dev may deliberately use DB 1 vs 0.
-    shared = os.environ.get("REDIS_URL", "").strip()
+    shared = os.environ.get("COMMERCE_REDIS_URL", "").strip()
     if shared:
         try:
             old = urlsplit(shared)

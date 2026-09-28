@@ -18,12 +18,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.core.db_bindings import ERP
-from thor.governance.readiness import check_readiness
-from thor_platform.observability.tracing import setup_tracing
-from thor_platform.observability.http_contract import install_http_contract
-from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from MAPstore.core.database import check_database_readiness, dispose_engines
+from MAPstore.core.redis_client import get_redis
+from MAPstore.core.tracing import setup_tracing
+from MAPstore.core.http_contract import install_http_contract
+from MAPstore.core.security import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_erp import api as erp_api
 # MCP is the sole optional Agent↔commerce boundary.  It is deliberately kept
 # as a narrow adapter; the commerce app never imports the Agent/Workflow
@@ -37,6 +38,7 @@ from MAPstore.services.shop_erp import merchant_api as erp_merchant_api
 from MAPstore.services.shop_erp import inventory_integrity_api
 from MAPstore.services.shop_erp import inventory_internal_api
 from MAPstore.services.shop_erp import events_internal_api
+from MAPstore.services.shop_erp import connector_api
 from MAPstore.services.shop_erp import notifications_internal_api
 from MAPstore.services.shop_erp import data_transfer_api
 from MAPstore.services.shop_erp import storefront_internal_api
@@ -49,7 +51,7 @@ from MAPstore.services.shop_erp import customer_internal_api
 from MAPstore.services.shop_erp import fulfillment_rules_api
 from MAPstore.services.shop_erp import yunexpress_api
 from MAPstore.services.shop_erp import trade_documents_api
-from MAPstore.services.shop_erp.events import outbox_loop
+from MAPstore.services.shop_erp.events import load_signal_provenance_mapper, outbox_loop
 from MAPstore.services.shop_erp.customer_sync import customer_sync_loop
 from MAPstore.services.shop_erp.supplier_follow_up import follow_up_loop
 from MAPstore.services.shop_erp.purchase_tracking import purchase_tracking_loop
@@ -63,9 +65,10 @@ from MAPstore.services.shop_erp.storefront_publishing import storefront_publicat
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    load_signal_provenance_mapper()  # opted-in owner scopes fail before startup IO
     setup_tracing("shop-erp")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from thor_platform.nacos_registry import deregister_app, register_app
+    from MAPstore.core.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-erp", port=8040)
     worker = asyncio.create_task(outbox_loop())
     follow_up = asyncio.create_task(follow_up_loop())
@@ -100,7 +103,10 @@ async def lifespan(app: FastAPI):
                              customer_worker, fulfillment_worker,
                              marketing_worker, storefront_publication_worker,
                              return_exceptions=True)
-        deregister_app(nacos_handle)
+        try:
+            deregister_app(nacos_handle)
+        finally:
+            await dispose_engines(ERP)
 
 
 app = FastAPI(title="MAP Shop ERP Service", version="1.0.0",
@@ -132,6 +138,7 @@ app.include_router(erp_merchant_api.router)
 app.include_router(inventory_integrity_api.router)
 app.include_router(inventory_internal_api.router)
 app.include_router(events_internal_api.router)
+app.include_router(connector_api.router)
 app.include_router(notifications_internal_api.router)
 app.include_router(data_transfer_api.router)
 app.include_router(storefront_internal_api.router)
@@ -205,4 +212,9 @@ async def healthz():
 
 @app.get("/readyz")
 async def readyz():
-    return await check_readiness(ERP)
+    await check_database_readiness(ERP)
+    try:
+        await (await get_redis()).ping()
+    except Exception as exc:
+        raise HTTPException(503, "dependencies unavailable") from exc
+    return {"ok": True}

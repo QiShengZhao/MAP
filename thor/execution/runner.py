@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.engine.contracts import Snapshot
 from thor.engine.harness.context import (AssembledContext, ContextBudget,
                                         ContextMaterial, DefaultContextStrategy,
@@ -41,9 +41,9 @@ from thor.execution.run_context import (EffectSignal, EffectSignalLedger,
 from thor.engine.failure.contracts import VersionQuadruple
 from thor.execution.tool_registry_bridge import resolve_tool_registry
 from thor.execution.waits import ExecutionWaitService
-from thor_platform.db import tenant_session
-from thor_platform.redis_client import redis_client
-from thor_platform.observability.tracing import tracer
+from thor.core.db import tenant_session
+from thor.core.redis_client import redis_client
+from thor.core.observability.tracing import tracer
 from thor.platform_services.cost_timeseries import CostTimeseries
 from thor.platform_services.policy import PolicyService
 from thor.platform_services.usage import UsageMeter

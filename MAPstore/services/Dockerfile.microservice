@@ -8,71 +8,10 @@ COPY MAPstore/services/product_edit_version.py /srv/backend/MAPstore/services/pr
 COPY MAPstore/services/${SERVICE}/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
-# Explicit shared runtime allow-list. Never copy thor/ or thor_platform/ as a
-# whole directory: that would embed platform and sibling implementations.
-# The thor/__init__.py stub is intentionally empty so importing
-# thor.platform.infra.* does not pull in the agent runtime.
-
-# --- thor_platform package (config, db, redis, nacos, observability) ---
-COPY thor_platform/__init__.py thor_platform/config.py thor_platform/nacos_client.py /srv/thor_platform/
-COPY thor_platform/db.py thor_platform/db_base.py thor_platform/db_bindings.py /srv/thor_platform/
-COPY thor_platform/redis_client.py thor_platform/simple_cache.py /srv/thor_platform/
-COPY thor_platform/nacos_registry.py thor_platform/object_storage.py /srv/thor_platform/
-COPY thor_platform/observability/__init__.py thor_platform/observability/tracing.py /srv/thor_platform/observability/
-# Commerce's persisted T15 exception and storefront-publish signals remain
-# isolated in thor_platform and must ship with every service that imports them.
-COPY thor_platform/observability/http_contract.py thor_platform/observability/shop_t15_signals.py /srv/thor_platform/observability/
-COPY thor_platform/observability/t15_signal_outbox.py thor_platform/observability/t15_signal_dispatcher.py thor_platform/observability/t15_signal_worker.py /srv/thor_platform/observability/
-
-# --- thor stub __init__.py (avoids pulling agent runtime) ---
-RUN mkdir -p /srv/thor/platform/infra /srv/thor/platform/platform_services \
-    /srv/thor/security /srv/thor/data/analytics/metrics /srv/thor/data/eventbus \
-    /srv/thor/governance /srv/thor/analytics /srv/thor/llm_runtime /srv/thor/domain
-RUN touch /srv/thor/__init__.py
-
-# --- thor/platform/infra (service clients, crawlers, schema guards) ---
-COPY thor/platform/__init__.py /srv/thor/platform/__init__.py
-COPY thor/platform/infra/__init__.py /srv/thor/platform/infra/
-COPY thor/platform/infra/service_client.py thor/platform/infra/trace.py /srv/thor/platform/infra/
-COPY thor/platform/infra/erp_customer_client.py thor/platform/infra/erp_inventory_client.py /srv/thor/platform/infra/
-COPY thor/platform/infra/erp_marketing_client.py thor/platform/infra/erp_storefront_client.py /srv/thor/platform/infra/
-COPY thor/platform/infra/erp_events_client.py thor/platform/infra/waffo.py /srv/thor/platform/infra/
-
-# --- thor/platform/platform_services (ratelimit) ---
-COPY thor/platform/platform_services/__init__.py thor/platform/platform_services/ratelimit.py /srv/thor/platform/platform_services/
-
-# --- thor/security (hardening, jwt, mailer, secret_box, access_denial) ---
-COPY thor/security/__init__.py thor/security/access_denial.py /srv/thor/security/
-COPY thor/security/hardening.py thor/security/jwt_keys.py /srv/thor/security/
-COPY thor/security/mailer.py thor/security/secret_box.py /srv/thor/security/
-
-# --- thor/data/analytics (query service + metric registry) ---
-COPY thor/data/__init__.py /srv/thor/data/__init__.py
-COPY thor/data/analytics/__init__.py thor/data/analytics/data_api.py /srv/thor/data/analytics/
-COPY thor/data/analytics/service.py /srv/thor/data/analytics/service.py
-COPY thor/data/analytics/metrics/__init__.py thor/data/analytics/metrics/registry.py /srv/thor/data/analytics/metrics/
-
-# --- thor/data/eventbus (kafka bus, avro, schemas) ---
-COPY thor/data/eventbus/__init__.py thor/data/eventbus/bus.py /srv/thor/data/eventbus/
-COPY thor/data/eventbus/avro_serde.py thor/data/eventbus/kafka_client.py /srv/thor/data/eventbus/
-COPY thor/data/eventbus/schemas.py /srv/thor/data/eventbus/schemas.py
-
-# --- thor/governance (readiness, storage guard, metric repo) ---
-COPY thor/governance/__init__.py thor/governance/readiness.py /srv/thor/governance/
-COPY thor/governance/lx_storage_guard.py thor/governance/metric_repo.py /srv/thor/governance/
-
-# --- thor/analytics (doris client) ---
-COPY thor/analytics/__init__.py thor/analytics/doris_client.py /srv/thor/analytics/
-
-# --- thor/llm_runtime (budget, model_router — function-level imports in Shop) ---
-COPY thor/llm_runtime/__init__.py thor/llm_runtime/budget.py /srv/thor/llm_runtime/
-COPY thor/llm_runtime/guardrails.py thor/llm_runtime/model_provider.py /srv/thor/llm_runtime/
-COPY thor/llm_runtime/model_stats.py thor/llm_runtime/model_router.py /srv/thor/llm_runtime/
-
-# --- thor/domain (shared ORM models) ---
-COPY thor/domain/__init__.py thor/domain/models.py /srv/thor/domain/
-COPY thor/domain/metric_models.py thor/domain/optimization_models.py /srv/thor/domain/
+# Commerce-owned DTO clients call Thor over authenticated internal HTTP.
+# No Thor Python source is packaged into a Commerce service image.
 RUN pip install --no-cache-dir python-multipart==0.0.12
+RUN pip install --no-cache-dir alembic==1.13.2
 
 COPY MAPstore/__init__.py MAPstore/__init__.py
 COPY MAPstore/contracts MAPstore/contracts
@@ -84,7 +23,12 @@ COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/__init__.py /srv/backend/MAPstore/backend/__init__.py
 COPY MAPstore/contracts /srv/backend/MAPstore/contracts
 COPY MAPstore/runtime /srv/backend/MAPstore/runtime
-COPY MAPstore/core/__init__.py MAPstore/core/owned_schema.py MAPstore/core/db_bindings.py /srv/backend/MAPstore/core/
+COPY MAPstore/core/__init__.py MAPstore/core/owned_schema.py MAPstore/core/db_base.py MAPstore/core/db_bindings.py MAPstore/core/database.py /srv/backend/MAPstore/core/
+COPY MAPstore/core/config.py MAPstore/core/nacos_client.py MAPstore/core/nacos_registry.py MAPstore/core/redis_client.py MAPstore/core/secret_box.py MAPstore/core/cache.py MAPstore/core/tracing.py MAPstore/core/trace.py MAPstore/core/http_contract.py MAPstore/core/object_storage.py MAPstore/core/security.py MAPstore/core/dto.py /srv/backend/MAPstore/core/
+COPY MAPstore/core/service_credentials.py MAPstore/core/after_sales_security.py MAPstore/core/t15_signals.py MAPstore/core/maintenance.py MAPstore/core/audit_storage.py /srv/backend/MAPstore/core/
+# Public identity facts and token verification, not identity ORM/authority.
+COPY MAPstore/identity/__init__.py MAPstore/identity/tokens.py MAPstore/identity/dto.py /srv/backend/MAPstore/identity/
+COPY MAPstore/core/mailer.py /srv/backend/MAPstore/core/
 COPY MAPstore/packs /srv/backend/MAPstore/packs
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/content_attribution.py MAPstore/services/sale_policy.py MAPstore/services/product_edit_version.py /srv/backend/MAPstore/services/
@@ -96,9 +40,11 @@ EXPOSE 8000
 
 FROM shop_runtime AS shop_catalog
 # Marketplace runtime checks its narrow public Catalog RLS scope.
-COPY thor/platform/infra/public_catalog.py /srv/thor/platform/infra/public_catalog.py
 # Product market-price display uses the pure tax calculator with Order's DTO.
 COPY MAPstore/backend/platform_services/shop_tax.py /srv/backend/MAPstore/backend/platform_services/shop_tax.py
+# The Catalog lifespan owns low-stock patrol. Include its bounded mail path,
+# not the complete Order/ERP platform-service package.
+COPY MAPstore/backend/platform_services/shop_automation.py MAPstore/backend/platform_services/shop_mail.py MAPstore/backend/platform_services/shop_fx.py /srv/backend/MAPstore/backend/platform_services/
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/catalog_models.py MAPstore/backend/domain/c4_product_model.py MAPstore/backend/domain/c6_ugc_models.py MAPstore/backend/domain/d6_data_transfer.py /srv/backend/MAPstore/backend/domain/
 COPY MAPstore/services/shop_catalog MAPstore/services/shop_catalog
@@ -110,6 +56,9 @@ COPY MAPstore/static/robots.txt /srv/backend/MAPstore/static/robots.txt
 CMD ["uvicorn", "MAPstore.services.shop_catalog.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_order
+# The operator adoption CLI uses a synchronous read-only PG connection;
+# this is separate from the service's asyncpg runtime pool.
+RUN pip install --no-cache-dir psycopg2-binary==2.9.10
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/commerce_order_models.py MAPstore/backend/domain/order_models.py MAPstore/backend/domain/order_event_models.py MAPstore/backend/domain/e4_apac.py /srv/backend/MAPstore/backend/domain/
 # The one-shot Order/ERP release image imports this PostgreSQL-only receipt
@@ -122,7 +71,8 @@ COPY MAPstore/services/shop_order MAPstore/services/shop_order
 # Dedicated, owner-scoped release runner.  It is deliberately shipped in the
 # Order image rather than the platform image so a Compose/K8s commerce schema
 # release cannot fall back to `scripts/init_db.py` or the Agent migration head.
-COPY MAPstore/scripts/__init__.py MAPstore/scripts/commerce_schema_release.py MAPstore/scripts/product_types_schema_release.py /srv/backend/MAPstore/scripts/
+COPY MAPstore/scripts /srv/backend/MAPstore/scripts
+COPY MAPstore/migrations /srv/backend/MAPstore/migrations
 # Manual, read-only Order ledger CLI. Runtime execution additionally requires
 # a dedicated database reader credential; it is not part of the service CMD.
 COPY MAPstore/scripts/refund_tax_ledger.py /srv/backend/MAPstore/scripts/

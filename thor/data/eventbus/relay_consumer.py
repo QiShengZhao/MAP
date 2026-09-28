@@ -5,11 +5,11 @@ import logging
 
 from aiokafka import AIOKafkaConsumer
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.data.eventbus.bus import _legacy_event_dict, decode_value
 from thor.data.eventbus.dlq import send_to_dlq
 from thor.data.eventbus.kafka_client import _security_kwargs
-from thor_platform.redis_client import get_redis
+from thor.core.redis_client import get_redis
 
 log = logging.getLogger("eventbus.relay")
 GROUP = "event-relay"

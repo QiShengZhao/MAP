@@ -38,9 +38,9 @@ from thor.control_plane.runtime import (
     TransportRuntimeError, UnsupportedConnectorError,
 )
 from thor.api.deps import AuthContext, get_auth
-from thor_platform.config import settings
-from thor_platform.db import get_db_for
-from thor_platform.db_bindings import AGENT_CONTROL
+from thor.core.config import settings
+from thor.core.db import get_db_for
+from thor.core.db_bindings import AGENT_CONTROL
 
 
 router = APIRouter(prefix="/v1/agent-control", tags=["agent-control-plane"])

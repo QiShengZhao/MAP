@@ -2,8 +2,8 @@ import json
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sse_starlette.sse import EventSourceResponse
 from sqlalchemy import select
-from thor_platform.db import tenant_session
-from thor_platform.redis_client import redis_client
+from thor.core.db import tenant_session
+from thor.core.redis_client import redis_client
 from thor.api.deps import check_run_access, get_auth_sse
 from thor.domain.models import Run, RunEvent, RunStatus
 

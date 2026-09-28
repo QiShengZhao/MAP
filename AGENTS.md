@@ -3,14 +3,14 @@
 ## Application split: Thor + Commerce (2026-09-11)
 
 - The repository contains two independent applications: **Thor** (数据中台 + AI Agent) and **Commerce** (Shop/MAPstore, cross-border retail marketplace).
-- Thor Python packages: `thor/` (agent + domain + platform API + data middleware) and `thor_platform/` (shared platform kernel: config, DB, Redis, Nacos, tracing).
+- Thor Python package: `thor/` (agent + domain + platform API + data middleware); its platform kernel lives in `thor/core/` (config, DB, Redis, Nacos, tracing).
 - Commerce Python package: `MAPstore/` (catalog, order, support, ERP microservices + commerce ORM).
 - Thor frontend: `thor/webfront/` with `@thor/*` npm workspaces. Commerce frontend: `MAPstore/webfront/` with `@shop/*` npm workspaces. Each app has its own `packages/shared/` copy — no cross-app frontend dependency.
 - Environment variables: Thor uses `THOR_AGENT_ENV`, `THOR_CONTROL_PLANE_POLICY_ENABLED`, `THOR_SECRET_RESOLVER_TYPE`, `THOR_SECRET_FILE_DIR`. Nacos data ID is `thor-config`. Doris DB is `thor_analytics`. MinIO buckets are `thor-*`.
 - Deployment: `docker-compose.yml` (full stack), `docker-compose.thor.yml` (Thor only), `docker-compose.shop.yml` (Commerce only). K8s: `thor/deploy/k8s.yaml` (namespace `thor`), `MAPstore/deploy/k8s-shop.yaml` (namespace `shop`).
 - Docker images: Thor Platform API built from `thor/Dockerfile.platform`, Agent from `thor/Dockerfile`. Commerce services from `MAPstore/services/Dockerfile.microservice`. Image names: `thor:latest`, `shop-catalog:local`, `shop-order:local`, etc.
-- The `backend/` directory is eliminated. All real logic moved to `thor/`. Only `backend/tests/` remains (test split deferred).
-- Commerce packs (cart_recovery, pricing, erp_tools, etc.) live in `thor/packs/commerce/` with try/except optional import for MAPstore ORM models.
+- The former `backend/tests/` mixed suite is preserved in `integration/legacy/backend_tests/`; new owner tests belong in `thor/tests/` or `MAPstore/tests/`. The `backend/` directory is no longer an application source root.
+- Historical Commerce packs (cart_recovery, pricing, erp_tools, etc.) live in `integration/commerce/packs/`; Thor's production tool assembly does not import them implicitly. Commerce release and acceptance scripts live in `MAPstore/scripts/`.
 
 ## Shop product direction (2026-09-07)
 

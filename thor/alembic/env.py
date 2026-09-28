@@ -7,53 +7,28 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-# Alembic is invoked from both the repository root and ``backend/`` (CI and
-# the production runbook use the latter).  Register both import roots before
-# loading models so top-level ``thor``/``thor_platform``/``MAPstore`` packages
-# are available without relying on an ambient PYTHONPATH.
-BACKEND_ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY_ROOT = BACKEND_ROOT.parent
-for import_root in (str(REPOSITORY_ROOT), str(BACKEND_ROOT)):
+# The active Thor migration tree is Thor-only. Register the repository root
+# for the ``thor`` package; archived mixed revisions live outside this tree.
+THOR_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = THOR_ROOT.parent
+for import_root in (str(REPOSITORY_ROOT),):
     if import_root not in sys.path:
         sys.path.insert(0, import_root)
 
-from thor_platform.config import settings
-from thor_platform.db_base import Base
+from thor.core.config import settings
+from thor.core.db_base import Base
 
 # Import models module so all tables register on Base.metadata.
-import thor.domain.models  # noqa: F401
-# Commerce models are owned by MAPstore; importing them here is required for
-# the initial create_all revision and for Alembic autogenerate to see their
-# tables without relying on route/service import order.
-from MAPstore.backend.domain import (  # noqa: F401,E402
-    catalog_models,
-    commerce_order_models,
-    c4_product_model,
-    c5_storefront_models,
-    c6_ugc_models,
-    d3_inventory_integrity,
-    d4_openapi_models,
-    d6_data_transfer,
-    e1_notifications,
-    e2_customers,
-    e3_b2b,
-    e4_apac,
-    erp_models,
-    fulfillment_saga_models,
-    order_event_models,
-    order_models,
-    support_models,
+from thor.domain import (  # noqa: F401,E402
+    agent_control_models, annotation_models, billing_webhook_models,
+    connector_models, d5_roles, data_quality_models, dataset_deletion_governance_models,
+    dataset_models, dataset_publication_request_models, deletion_ledger_models,
+    eval_models, execution_wait_models, experiment_execution_models,
+    guard_models, intelligence_models, lineage_models, metric_models,
+    model_registry_models, models, optimization_models, preference_models,
+    report_models, reward_models, rsi_models, training_models,
+    version_models,
 )
-from thor.domain import models as agent_models  # noqa: F401,E402
-from thor.domain import dataset_models  # noqa: F401,E402
-from thor.domain import model_registry_models  # noqa: F401,E402
-from thor.domain import training_models  # noqa: F401,E402
-from thor.domain import agent_control_models  # noqa: F401,E402
-from thor.domain import deletion_ledger_models  # noqa: F401,E402
-from thor.domain import dataset_deletion_governance_models  # noqa: F401,E402
-from thor.domain import dataset_publication_request_models  # noqa: F401,E402
-from thor.domain import billing_webhook_models  # noqa: F401,E402
-from thor.domain import execution_wait_models  # noqa: F401,E402
 
 config = context.config
 

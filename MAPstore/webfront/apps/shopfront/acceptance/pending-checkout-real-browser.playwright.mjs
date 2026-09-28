@@ -14,7 +14,7 @@ const acceptanceDir = dirname(fileURLToPath(import.meta.url));
 const artifactDir = process.env.SHOPFRONT_T13_ARTIFACT_DIR || `/tmp/map-t13-pending-checkout-real-browser-${Date.now()}`;
 mkdirSync(artifactDir, { recursive: true });
 const evidence = { base, order_no: "", lookup: [], states: [], network: [], diagnostics: [], console: [], runtime: [], artifact_dir: artifactDir, boundary: "real Order lookup only; no response substitution, payment, or charge" };
-const fixtureResult = spawnSync(python, [resolve(acceptanceDir, "pending-checkout-fixture.py")], { env: process.env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+const fixtureResult = spawnSync(python, [resolve(acceptanceDir, "../../../../../integration/commerce/pending-checkout-fixture.py")], { env: process.env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
 if (fixtureResult.status !== 0) throw new Error("T13 pending order fixture failed");
 const fixture = JSON.parse(fixtureResult.stdout);
 const statusHelper = resolve(acceptanceDir, "pending-checkout-status-fixture.py");

@@ -1,8 +1,8 @@
 import asyncio, json, logging
 from datetime import datetime, timezone
 from sqlalchemy import select
-from thor_platform.db import SessionLocal
-from thor_platform.redis_client import redis_client
+from thor.core.db import SessionLocal
+from thor.core.redis_client import redis_client
 from thor.domain.models import TenantPolicy
 from thor.platform_services.cost_timeseries import CostTimeseries
 

@@ -64,7 +64,7 @@ def fetch(out_dir: str) -> None:
 def push(dir_path: str) -> None:
     import asyncio
 
-    from thor_platform.object_storage import object_storage
+    from thor.core.object_storage import object_storage
 
     src = Path(dir_path)
     manifest_file = src / "latest.json"

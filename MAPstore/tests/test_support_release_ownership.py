@@ -20,11 +20,16 @@ def test_support_schema_release_uses_commerce_module_and_image():
     dockerfile = (ROOT / "MAPstore/services/Dockerfile.microservice").read_text()
     assert "COPY thor/scripts/support_schema_release.py" not in dockerfile
     assert "COPY MAPstore/services/shop_support MAPstore/services/shop_support" in dockerfile
+    assert "MAPstore/core/database.py" in dockerfile
 
     compose = yaml.safe_load((ROOT / "docker-compose.shop.yml").read_text())
-    command = compose["services"]["support-schema-release"]["command"]
-    assert command == ["python", "-m", "MAPstore.services.shop_support.schema_release",
-                       "apply-and-verify"]
+    services = compose["services"]
+    command = services["catalog-support-schema-release"]["command"]
+    assert command == ["python", "-m", "MAPstore.scripts.commerce_release",
+                       "apply-and-verify", "--owners", "catalog", "support"]
+    assert services["shop-support"]["depends_on"]["catalog-support-schema-release"] == {
+        "condition": "service_completed_successfully"}
+    assert "support-schema-release" not in services
 
 
 def test_support_schema_release_cli_help_from_commerce_package():

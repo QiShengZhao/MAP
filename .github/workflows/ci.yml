@@ -11,135 +11,153 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Do not interrupt an already-authorized production release on main.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   test:
-    name: pytest
-    runs-on: ubuntu-latest
+    name: Unit tests (${{ matrix.coverage }})
+    runs-on: ubuntu-24.04
+    env:
+      APP_TEST_PG_BIN: /usr/lib/postgresql/16/bin
+      COMMERCE_TEST_POSTGRES_IMAGE: postgres:16
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - requirements: thor/requirements-platform.txt
+            extra: thor/requirements.txt
+            migration_dependency: ""
+            test_dependencies: ""
+            tests: thor/tests
+            coverage: thor
+          - requirements: MAPstore/services/shop_order/requirements.txt
+            extra: ""
+            migration_dependency: alembic==1.13.2
+            test_dependencies: python-multipart==0.0.12 psycopg2-binary==2.9.10 PyYAML==6.0.2
+            tests: MAPstore/tests
+            coverage: MAPstore
     steps:
       - uses: actions/checkout@v5
-
+      - name: Prepare real native PG16 and Docker policy fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-16 postgresql-client-16
+          sudo install -d -m 1777 /private/tmp
+          for binary in initdb pg_ctl createdb psql pg_dump pg_restore; do
+            test -x "$APP_TEST_PG_BIN/$binary"
+            "$APP_TEST_PG_BIN/$binary" --version | grep -Eq 'PostgreSQL\) 16\.'
+          done
+          docker info >/dev/null
+          docker pull postgres:16
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-dev.txt
+            thor/requirements-platform.txt
+            thor/requirements.txt
+            thor/requirements-dev.txt
+            MAPstore/services/shop_order/requirements.txt
+      - name: Install owner runtime and test tooling
+        env:
+          REQUIREMENTS: ${{ matrix.requirements }}
+          EXTRA_REQUIREMENTS: ${{ matrix.extra }}
+          MIGRATION_DEPENDENCY: ${{ matrix.migration_dependency }}
+          OWNER_TEST_DEPENDENCIES: ${{ matrix.test_dependencies }}
+        run: |
+          python -m pip install -r "$REQUIREMENTS" -r thor/requirements-dev.txt
+          if [ -n "$EXTRA_REQUIREMENTS" ]; then
+            python -m pip install -r "$EXTRA_REQUIREMENTS"
+          fi
+          if [ -n "$MIGRATION_DEPENDENCY" ]; then
+            python -m pip install "$MIGRATION_DEPENDENCY"
+          fi
+          if [ -n "$OWNER_TEST_DEPENDENCIES" ]; then
+            read -r -a dependencies <<< "$OWNER_TEST_DEPENDENCIES"
+            python -m pip install "${dependencies[@]}"
+          fi
+      - name: Run owner tests with the existing coverage floor
+        run: python -m pytest ${{ matrix.tests }} -q --cov=${{ matrix.coverage }} --cov-report=term-missing --cov-fail-under=40
 
-      - name: Install dependencies
-        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
-
-      - name: Run unit tests
-        run: cd backend && python -m pytest tests/ -q --cov=app --cov-report=term-missing --cov-fail-under=40
+  artifacts:
+    name: Source, image and CI boundary gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install artifact-test dependencies
+        run: python -m pip install -r MAPstore/services/shop_order/requirements.txt -r thor/requirements-dev.txt alembic==1.13.2 PyYAML==6.0.2
+      - name: Fail on cross-application source or artifacts
+        run: |
+          python scripts/check_application_imports.py --root . --strict
+          python scripts/check_application_artifacts.py --root . --strict
+      - name: Check COPY closure, pruned migration CLI and release contracts
+        run: python -m pytest tests/test_application_artifacts.py tests/test_application_coverage_policy.py tests/test_split_image_artifacts.py tests/test_split_ci_release.py tests/test_split_native_fixture_artifacts.py tests/test_six_block_fixture_config.py -q --no-cov
 
   engine-purity:
-    name: engine purity (0-line diff gate)
+    name: Engine purity (unchanged assertions and 0-line diff gate)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
-          # diff 判据要看 base..head 的提交历史，浅克隆下 diff 会退化——
-          # 见下方 "PR diff gate" 步骤里的局限说明。
           fetch-depth: 0
-
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-dev.txt
-
-      - name: Install dependencies
-        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
-
-      - name: Run engine purity tests (domain-literal ban + six invariants)
-        run: cd backend && python -m pytest tests/test_engine_purity.py -v --no-cov
-
-      - name: PR diff gate — packs change must not touch engine/
-        shell: bash
+      - name: Install Thor test dependencies
+        run: python -m pip install -r thor/requirements-platform.txt -r thor/requirements.txt -r thor/requirements-dev.txt
+      - name: Run relocated purity assertions without widening allowlists
+        run: python -m pytest tests/test_split_engine_artifacts.py -v --no-cov
+      - name: Pack changes must not change thor/engine/
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.sha }}
         run: |
           set -euo pipefail
-
-          # 局限 1（两种触发路径）：
-          #   - pull_request：用 PR 的 base/head SHA 做 diff，覆盖面完整，
-          #     包括跨多个 commit 的改动。
-          #   - push（含直接推到 main、codex/** 分支）：只能退化为
-          #     HEAD~1..HEAD，即"只看这一次 push 的最后一个 commit"。
-          #     一次 push 带多个 commit 时，更早的 commit 引入的 engine/
-          #     改动不会被本判据看到——这是本判据在 push 触发下已知的盲区，
-          #     没有更便宜的修法（更精确需要记录"上一次 CI 跑到哪个 SHA"
-          #     这类跨次状态，超出本次 3A0-2 范围）。
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
-            HEAD="${{ github.event.pull_request.head.sha }}"
-          elif [ "${{ github.event_name }}" = "push" ]; then
-            BASE="HEAD~1"
-            HEAD="HEAD"
+          if [ "$EVENT" = pull_request ]; then
+            BASE="$PR_BASE"
+            HEAD="$PR_HEAD"
           else
-            echo "unrecognized event ${{ github.event_name }}, skipping diff gate"
-            exit 0
-          fi
-
-          # 局限 2：base ref 取不到时（首个 commit 无父提交、fork PR 极端情况
-          # 下 checkout 没能拿到 base SHA 等），判据整体跳过而不是报错——
-          # 这意味着这类边缘情况下即使 packs+engine 同时改动也不会被拦截。
-          # 显式打印原因，不静默过。
-          if ! git rev-parse "$BASE" >/dev/null 2>&1; then
-            echo "::warning::base ref '$BASE' not resolvable (首个 commit 或历史不完整) — 0 行引擎改动判据本次跳过，未做检查"
-            exit 0
-          fi
-
-          CHANGED="$(git diff --name-only "$BASE" "$HEAD")"
-          echo "changed files ($BASE..$HEAD):"
-          echo "$CHANGED"
-
-          PACKS_CHANGED="$(echo "$CHANGED" | grep -c '^backend/app/packs/' || true)"
-          ENGINE_CHANGED="$(echo "$CHANGED" | grep -c '^agent/engine/' || true)"
-
-          if [ "$PACKS_CHANGED" -eq 0 ]; then
-            echo "backend/app/packs/** 未变更，0 行引擎改动判据本次不适用（跳过）"
-            exit 0
-          fi
-
-          if [ "$ENGINE_CHANGED" -eq 0 ]; then
-            echo "backend/app/packs/** 有变更，agent/engine/** 无变更 — 判据满足"
-            exit 0
-          fi
-
-          # engine/ 确实被动了；检查 [engine-change] 豁免标记（对 base..head
-          # 范围内的每个 commit message 逐一检查，而不只是最后一个 commit，
-          # 因为 push 场景下 BASE=HEAD~1 时该范围本就只有一个 commit，
-          # PR 场景下范围可能覆盖多个 commit）。
-          EXEMPT=0
-          for sha in $(git log --format=%H "$BASE".."$HEAD"); do
-            MSG="$(git log -1 --format=%B "$sha")"
-            if echo "$MSG" | grep -qF '[engine-change]'; then
-              EXEMPT=1
+            BASE="$PUSH_BASE"
+            HEAD="$PUSH_HEAD"
+            if [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+              BASE="$(git hash-object -t tree /dev/null)"
             fi
-          done
-
-          if [ "$EXEMPT" -eq 1 ]; then
-            echo "::warning::[engine-change] 豁免已使用 —— packs 改动伴随的 engine/ 改动本次放行。这是引擎自身合法演进的通道，非自动免检：请人工复核这次改动是否真的是引擎层本身的合法演进，而不是把领域逻辑泄漏进了引擎。"
-            echo "=================================================="
-            echo "  [engine-change] EXEMPTION USED — manual review required"
-            echo "=================================================="
+          fi
+          if ! git cat-file -e "$BASE"; then
+            echo "::error::base ref unavailable; engine diff gate was not verified"
+            exit 1
+          fi
+          CHANGED="$(git diff --name-only "$BASE" "$HEAD")"
+          if ! printf '%s\n' "$CHANGED" | grep -Eq '^(MAPstore/packs/|integration/commerce/packs/|thor/packs/)'; then
             exit 0
           fi
-
-          echo "::error::backend/app/packs/** 有变更，但 agent/engine/** 也被改动 — 0 行引擎改动判据失败。若这确实是引擎自身的合法演进（而非领域逻辑泄漏进引擎)，请在提交信息中加入 [engine-change] 显式豁免。"
-          echo "engine/ 下被改动的文件："
-          echo "$CHANGED" | grep '^agent/engine/' || true
+          if ! printf '%s\n' "$CHANGED" | grep -q '^thor/engine/'; then
+            exit 0
+          fi
+          # Keep the existing explicit commit-message exemption, not a skip.
+          if git log --format=%B "$BASE".."$HEAD" | grep -qF '[engine-change]'; then
+            echo "::warning::[engine-change] exemption used; manual review required"
+            exit 0
+          fi
+          echo "::error::pack changes also changed thor/engine/ without [engine-change]"
           exit 1
 
   postgres-security:
-    name: PostgreSQL RLS
+    name: Real PostgreSQL forced tenant RLS
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -148,191 +166,422 @@ jobs:
           POSTGRES_USER: agent_admin
           POSTGRES_PASSWORD: agent_admin
           POSTGRES_DB: agent_platform
-        ports:
-          - 5432:5432
+        ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U agent_admin -d agent_platform"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    # These are isolated CI service-container credentials, never production.
     env:
       DATABASE_URL: postgresql+asyncpg://agent_admin:agent_admin@localhost:5432/agent_platform
       RLS_DATABASE_URL: postgresql://agent_runtime:agent_runtime@localhost:5432/agent_platform
+      NACOS_ENABLED: "false"
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - name: Install dependencies
-        run: pip install -r backend/requirements.txt
-      - name: Create non-privileged runtime role
+      - name: Install Thor migration dependencies
+        run: python -m pip install -r thor/requirements-platform.txt
+      - name: Create the existing non-privileged Thor runtime role
         env:
           PGPASSWORD: agent_admin
-        run: >-
-          psql -h localhost -U agent_admin -d agent_platform
-          -v ON_ERROR_STOP=1 -f backend/deploy/postgres-init.sql
-      - name: Apply migrations
-        run: cd backend && python scripts/init_db.py
-      - name: Verify forced tenant isolation
-        run: cd backend && python scripts/check_rls.py
+        run: psql -h localhost -U agent_admin -d agent_platform -v ON_ERROR_STOP=1 -f thor/deploy/postgres-init.sql
+      - name: Apply Thor owner migrations
+        run: python thor/scripts/init_db.py
+      - name: Verify forced tenant read/write isolation
+        run: python thor/scripts/check_rls.py
 
-  image:
-    name: Container image
-    runs-on: ubuntu-latest
-    needs: [test, postgres-security]
+  native-http:
+    name: Private PostgreSQL/Redis and native six-service HTTP
+    # Match the native fixture, with an explicit Homebrew PG-bin contract.
+    runs-on: macos-15
+    needs: [frontend]
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: MAPstore/webfront/package-lock.json
+      - name: Install actual private-cluster binaries
+        run: |
+          brew install postgresql@15 redis
+          PG_BIN="$(brew --prefix postgresql@15)/bin"
+          test -x "$PG_BIN/initdb"
+          printf 'SIX_BLOCK_PG_BIN=%s\n' "$PG_BIN" >> "$GITHUB_ENV"
+          command -v redis-server
+      - name: Install the real Commerce browser harness and Chrome channel
+        working-directory: MAPstore/webfront
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install chrome
+      - uses: actions/download-artifact@v4
+        with:
+          name: thor-platform-static
+          path: ${{ runner.temp }}/native-static-thor
+      - uses: actions/download-artifact@v4
+        with:
+          name: commerce-static
+          path: ${{ runner.temp }}/native-static-commerce
+      - name: Use the current frontend build in real HTTP/browser checks
+        run: |
+          rsync --archive --delete "$RUNNER_TEMP/native-static-thor/" thor/platform/static/
+          rsync --archive --delete "$RUNNER_TEMP/native-static-commerce/" MAPstore/static/
+      - name: Install integration-harness dependencies
+        run: python -m pip install -r thor/requirements-platform.txt -r thor/requirements.txt -r thor/requirements-dev.txt
+      - name: Run real owner HTTP and registered bridge round-trip
+        run: python -m pytest tests/test_hard_split_real_services.py tests/test_registered_signal_real_http.py -v --no-cov
+
+  frontend:
+    name: Build owner static artifacts (${{ matrix.artifact }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - directory: thor/webfront
+            static: thor/platform/static
+            artifact: thor-platform-static
+          - directory: MAPstore/webfront
+            static: MAPstore/static
+            artifact: commerce-static
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.directory }}/package-lock.json
+      - name: Install owner frontend dependencies
+        working-directory: ${{ matrix.directory }}
+        run: npm ci --ignore-scripts
+      - name: Verify and build the owner frontend
+        working-directory: ${{ matrix.directory }}
+        run: |
+          npm run typecheck
+          npm run route-smoke
+          npm run test:boundary
+          npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.static }}
+          if-no-files-found: error
+          retention-days: 3
+
+  image:
+    name: Build and import-check (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    needs: [artifacts, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: thor
+            dockerfile: thor/Dockerfile.platform
+            target: ""
+            build_args: ""
+            imports: thor.platform.main,thor.execution.worker,thor.scheduling.scheduler
+            cli_modules: ""
+          - image: thor-agent
+            dockerfile: thor/Dockerfile
+            target: ""
+            build_args: ""
+            imports: thor.main
+            cli_modules: ""
+          - image: shop-catalog
+            dockerfile: MAPstore/services/Dockerfile.microservice
+            target: shop_catalog
+            build_args: SERVICE=shop_catalog
+            imports: MAPstore.services.shop_catalog.main
+            cli_modules: ""
+          - image: shop-order
+            dockerfile: MAPstore/services/Dockerfile.microservice
+            target: shop_order
+            build_args: SERVICE=shop_order
+            imports: MAPstore.services.shop_order.main,MAPstore.scripts.commerce_migration_baselines,psycopg2
+            cli_modules: MAPstore.scripts.commerce_release,MAPstore.scripts.commerce_migrate,MAPstore.scripts.commerce_adopt,MAPstore.scripts.refund_tax_ledger
+          - image: shop-support
+            dockerfile: MAPstore/services/Dockerfile.microservice
+            target: shop_support
+            build_args: SERVICE=shop_support
+            imports: MAPstore.services.shop_support.main
+            cli_modules: ""
+          - image: shop-erp
+            dockerfile: MAPstore/services/Dockerfile.microservice
+            target: shop_erp
+            build_args: SERVICE=shop_erp
+            imports: MAPstore.services.shop_erp.main
+            cli_modules: ""
+          - image: shop-identity
+            dockerfile: MAPstore/identity/Dockerfile
+            target: ""
+            build_args: ""
+            imports: MAPstore.identity.app,MAPstore.identity.migrate
+            cli_modules: MAPstore.identity.migrate
+          - image: shop-gateway
+            dockerfile: MAPstore/gateway/Dockerfile
+            target: ""
+            build_args: ""
+            imports: MAPstore.gateway.app
+            cli_modules: ""
+          - image: shop-catalog-support-schema
+            dockerfile: MAPstore/scripts/Dockerfile.catalog-support
+            target: ""
+            build_args: ""
+            imports: MAPstore.scripts.catalog_support_schema_release,MAPstore.scripts.commerce_migration_baselines,psycopg2
+            cli_modules: MAPstore.scripts.commerce_release,MAPstore.scripts.commerce_migrate,MAPstore.scripts.commerce_adopt,MAPstore.identity.migrate,MAPstore.scripts.migrate_seller_shops
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: thor-platform-static
+          path: ${{ runner.temp }}/static-thor
+      - uses: actions/download-artifact@v4
+        with:
+          name: commerce-static
+          path: ${{ runner.temp }}/static-commerce
+      - name: Replace checked-in static snapshots with fresh build artifacts
+        run: |
+          rsync --archive --delete "$RUNNER_TEMP/static-thor/" thor/platform/static/
+          rsync --archive --delete "$RUNNER_TEMP/static-commerce/" MAPstore/static/
       - uses: docker/setup-buildx-action@v3
-      - name: Normalize image name
+      - name: Normalize the independent image name
         id: image
-        shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-      - name: Build image
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+      - name: Build the explicit owner Dockerfile with the fresh static artifacts
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          build-args: ${{ matrix.build_args }}
+          load: true
           push: false
           tags: ${{ steps.image.outputs.name }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - name: Import real packaged entrypoints without an upstream network
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}:${{ github.sha }}
+          MODULES: ${{ matrix.imports }}
+        run: |
+          docker run --rm --network none --entrypoint python \
+            -e ENV=test -e NACOS_ENABLED=false -e COMMERCE_NACOS_ENABLED=false \
+            -e MODULES="$MODULES" "$IMAGE" -B -c \
+            'import importlib, os; [importlib.import_module(name) for name in os.environ["MODULES"].split(",")]'
+      - name: Check actual operator CLI help without credentials or a database
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}:${{ github.sha }}
+          CLI_MODULES: ${{ matrix.cli_modules }}
+        run: |
+          if [ -n "$CLI_MODULES" ]; then
+            IFS=',' read -r -a modules <<< "$CLI_MODULES"
+            for module in "${modules[@]}"; do
+              docker run --rm --network none --entrypoint python \
+                -e ENV=test -e NACOS_ENABLED=false -e COMMERCE_NACOS_ENABLED=false \
+                "$IMAGE" -B -m "$module" --help
+            done
+          fi
+      - name: Save exactly the tested image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}:${{ github.sha }}
+        run: docker save "$IMAGE" | gzip > "$RUNNER_TEMP/image.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ runner.temp }}/image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
   publish:
-    name: Publish GHCR
+    name: Publish tested owner image (${{ matrix.image }})
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    needs: [test, postgres-security, image]
+    needs: [test, artifacts, engine-purity, postgres-security, native-http, image]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [thor, thor-agent, shop-catalog, shop-order, shop-support, shop-erp, shop-identity, shop-gateway, shop-catalog-support-schema]
     steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - name: Normalize image name
-        id: image
-        shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ runner.temp }}/tested-image
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and publish
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ steps.image.outputs.name }}:latest
-            ${{ steps.image.outputs.name }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Publish only the tested image bytes
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE_NAME"
+          gzip --decompress --stdout "$RUNNER_TEMP/tested-image/image.tar.gz" | docker load
+          docker image inspect "$IMAGE:$GITHUB_SHA" >/dev/null
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:latest"
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"
 
   deploy:
-    name: Deploy to K8s
-    # 触发条件：main 推送 + 仓库变量 DEPLOY_K8S=true + 配好 KUBE_CONFIG_DATA
-    # （kubeconfig 的 base64）。未配置时本 job 整体跳过，流水线不受影响。
+    name: Authorized release (${{ matrix.namespace }})
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_K8S == 'true'
     runs-on: ubuntu-latest
     needs: [publish]
     environment: production
-    concurrency: { group: deploy-production, cancel-in-progress: false }
+    concurrency:
+      group: deploy-production-${{ matrix.namespace }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - namespace: thor
+            manifest: thor/deploy/k8s.yaml
+          - namespace: shop
+            manifest: MAPstore/deploy/k8s-shop.yaml
     steps:
       - uses: actions/checkout@v5
-
-      - name: Configure kubectl
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install the manifest parser
+        run: python -m pip install PyYAML==6.0.2
+      - name: Configure the existing production kubeconfig
+        env:
+          KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA }}
         run: |
-          mkdir -p ~/.kube
-          echo "${{ secrets.KUBE_CONFIG_DATA }}" | base64 -d > ~/.kube/config
-          chmod 600 ~/.kube/config
+          test -n "$KUBE_CONFIG_DATA"
+          install -d -m 700 "$RUNNER_TEMP/kube"
+          printf '%s' "$KUBE_CONFIG_DATA" | base64 --decode > "$RUNNER_TEMP/kube/config"
+          chmod 600 "$RUNNER_TEMP/kube/config"
+          echo "KUBECONFIG=$RUNNER_TEMP/kube/config" >> "$GITHUB_ENV"
           kubectl version --client
-
-      - name: Apply manifests
+      - name: Render existing owner manifests with commit-pinned images
+        id: render
+        env:
+          RELEASE_NAMESPACE: ${{ matrix.namespace }}
+          RELEASE_MANIFEST: ${{ matrix.manifest }}
         run: |
-          kubectl -n agent-platform delete job commerce-schema-release --ignore-not-found
-          kubectl apply -f backend/deploy/k8s.yaml
-          kubectl apply -f backend/deploy/k8s-shop.yaml
+          export RELEASE_REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import yaml
 
-      - name: Wait for DB migrations
+          namespace = os.environ["RELEASE_NAMESPACE"]
+          manifest = Path(os.environ["RELEASE_MANIFEST"])
+          output = Path(os.environ["RUNNER_TEMP"])
+          images = {"thor", "shop-catalog", "shop-order", "shop-support", "shop-erp",
+                    "shop-identity", "shop-gateway", "shop-catalog-support-schema"}
+          groups = {"namespaces": [], "migrations": [], "services": []}
+          deployments = []
+          for doc in yaml.safe_load_all(manifest.read_text()):
+              if not doc:
+                  continue
+              if doc["kind"] == "Namespace":
+                  if doc["metadata"]["name"] != namespace:
+                      raise ValueError("foreign namespace in owner manifest")
+                  groups["namespaces"].append(doc)
+                  continue
+              if doc["kind"] in {"ClusterRole", "ClusterRoleBinding"}:
+                  # Preserve only the two cluster-scoped Thor sandbox grants
+                  # already present in this manifest, without widening them.
+                  allowed = {("ClusterRole", "sandbox-manager"),
+                             ("ClusterRoleBinding", "thor-sandbox")}
+                  if namespace != "thor" or (doc["kind"], doc["metadata"]["name"]) not in allowed:
+                      raise ValueError("unknown cluster-scoped owner resource")
+                  if doc["kind"] == "ClusterRoleBinding" and (
+                          doc["roleRef"]["name"] != "sandbox-manager"
+                          or any(subject.get("kind") != "ServiceAccount"
+                                 or subject.get("namespace") != namespace
+                                 for subject in doc["subjects"])):
+                      raise ValueError("foreign cluster-role subject")
+              elif doc["metadata"].get("namespace") != namespace:
+                  raise ValueError("foreign resource in owner manifest")
+              if doc["kind"] in {"Deployment", "Job"}:
+                  pod = doc["spec"]["template"]["spec"]
+                  for container in pod.get("initContainers", []) + pod["containers"]:
+                      image = container["image"].rsplit("/", 1)[-1].split(":", 1)[0]
+                      if image not in images or (namespace == "thor") != (image == "thor"):
+                          raise ValueError("unknown or cross-owner release image")
+                      container["image"] = f'{os.environ["RELEASE_REGISTRY"]}/{image}:{os.environ["GITHUB_SHA"]}'
+                  if doc["kind"] == "Deployment":
+                      deployments.append(doc["metadata"]["name"])
+              groups["migrations" if doc["kind"] == "Job" else "services"].append(doc)
+          for name, docs in groups.items():
+              (output / f"{name}.yaml").write_text(yaml.safe_dump_all(docs, sort_keys=False))
+          (output / "deployments.txt").write_text("\n".join(deployments) + "\n")
+          PY
+      - name: Wait for owner migrations before runtime rollout
+        env:
+          NAMESPACE: ${{ matrix.namespace }}
         run: |
-          kubectl -n agent-platform wait --for=condition=complete \
-            job/commerce-schema-release --timeout=300s || {
-              kubectl -n agent-platform logs job/commerce-schema-release --tail=100
-              exit 1
-            }
-
-      - name: Pin image to this commit
-        shell: bash
+          # Wait for owner migrations. Existing admin-only secret references
+          # remain unchanged; no runtime credential is promoted to migration.
+          kubectl apply -f "$RUNNER_TEMP/namespaces.yaml"
+          if [ "$NAMESPACE" = shop ]; then
+            for job in commerce-identity-schema-release commerce-catalog-support-schema-release commerce-schema-release; do
+              kubectl -n shop delete job "$job" --ignore-not-found
+            done
+            kubectl -n shop apply -f "$RUNNER_TEMP/migrations.yaml"
+            for job in job/commerce-identity-schema-release job/commerce-catalog-support-schema-release job/commerce-schema-release; do
+              kubectl -n shop wait --for=condition=complete "$job" --timeout=300s
+            done
+          fi
+          # Thor's manifest has no admin-only migration Job. Its owner must
+          # provision/migrate the DB; the read-only head gate below enforces it.
+      - name: Roll out owner services and check real readiness
+        env:
+          NAMESPACE: ${{ matrix.namespace }}
         run: |
-          IMG="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
-          # 平台进程（k8s.yaml 里可能只部署了一部分，缺失的忽略）
-          for d in api worker scheduler sandbox-reaper billing-reporter burn-monitor; do
-            kubectl -n agent-platform set image "deployment/$d" "*=$IMG" 2>/dev/null || true
-          done
-          for d in shop-catalog shop-order shop-support shop-erp; do
-            kubectl -n agent-platform set image "deployment/$d" "*=$IMG"
-          done
-
-      - name: Wait for rollout
-        run: |
-          for d in api shop-catalog shop-order shop-support shop-erp; do
-            kubectl -n agent-platform rollout status "deployment/$d" --timeout=300s
-          done
-
-      - name: Smoke check via Ingress services
-        run: |
-          for d in shop-catalog shop-order shop-support shop-erp; do
-            kubectl -n agent-platform run "smoke-$d" --rm -i --restart=Never \
-              --image=curlimages/curl:8.10.1 -- \
-              -fsS "http://$d:8000/healthz"
-          done
-
-  smoke:
-    name: compose smoke
-    runs-on: ubuntu-latest
-    needs: [test, postgres-security]
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Prepare environment
-        run: cp .env.example .env
-
-      - name: Start core services
-        run: docker compose up -d postgres redis minio
-
-      - name: Wait for PostgreSQL
-        run: |
-          for i in $(seq 1 30); do
-            docker compose exec -T postgres pg_isready -U agent_admin -d agent_platform && exit 0
-            sleep 2
-          done
-          echo "postgres not ready"
-          exit 1
-
-      - name: Migrate database
-        run: docker compose --profile platform-tools run --rm platform-db-migrate
-
-      - name: Start API
-        run: docker compose up -d api
-
-      - name: Smoke test /healthz
-        run: |
-          for i in $(seq 1 30); do
-            if curl -fs http://localhost:8000/healthz; then
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "API health check failed"
-          docker compose logs --no-color api
-          exit 1
-
-      - name: Smoke test dual entries
-        run: |
-          curl -fs -o /dev/null -w "/ -> %{http_code} %{redirect_url}\n" http://localhost:8000/
-          curl -fs http://localhost:8000/desktop/ | grep -q 'id="root"'  # React 版客户端 SPA 入口
-          curl -fs http://localhost:8000/admin/ | grep -q 'id="root"'  # React 版管理端 SPA 入口
-          curl -fs http://localhost:8000/client-config.js | grep -q 'window.API_BASE'
-          curl -fs http://localhost:8000/v1/auth/oauth/providers | grep -q '"providers"'
-
-      - name: Dump logs on failure
+          # Roll out owner services only after all selected migration Jobs.
+          kubectl -n "$NAMESPACE" apply -f "$RUNNER_TEMP/services.yaml"
+          while IFS= read -r deployment; do
+            test -n "$deployment"
+            kubectl -n "$NAMESPACE" rollout status "deployment/$deployment" --timeout=300s
+            case "$deployment" in
+              api|shop-*)
+                kubectl -n "$NAMESPACE" exec "deployment/$deployment" -- python -B -c \
+                  'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:8000/readyz", timeout=10).status == 200'
+                ;;
+            esac
+          done < "$RUNNER_TEMP/deployments.txt"
+          if [ "$NAMESPACE" = thor ]; then
+            kubectl -n thor exec -i deployment/api -- python -B - <<'PY'
+          from alembic.config import Config
+          from alembic.migration import MigrationContext
+          from alembic.script import ScriptDirectory
+          from sqlalchemy import create_engine
+          from thor.core.config import settings
+          config = Config("/srv/thor/alembic.ini")
+          expected = set(ScriptDirectory.from_config(config).get_heads())
+          url = settings.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql+psycopg2://", 1).replace("ssl=require", "sslmode=require")
+          engine = create_engine(url)
+          with engine.connect() as connection:
+              actual = set(MigrationContext.configure(connection).get_current_heads())
+          engine.dispose()
+          assert actual == expected, "Thor owner must migrate its DB to the release head"
+          PY
+          fi
+      - name: Owner migration diagnostics
         if: failure()
-        run: docker compose logs --no-color
+        env:
+          NAMESPACE: ${{ matrix.namespace }}
+        run: |
+          kubectl -n "$NAMESPACE" get jobs,pods
+          if [ "$NAMESPACE" = shop ]; then
+            for job in commerce-identity-schema-release commerce-catalog-support-schema-release commerce-schema-release; do
+              kubectl -n shop logs "job/$job" --tail=100
+            done
+          fi

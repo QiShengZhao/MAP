@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from MAPstore.backend.domain.erp_models import (ErpChannelConnection, ErpSupplier,
                                    ErpSupplierFollowUpTask)
-from thor_platform import db as db_mod
+from MAPstore.core import database as db_mod
 from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.events import enqueue_event
 from MAPstore.services.shop_erp.webhooks import (

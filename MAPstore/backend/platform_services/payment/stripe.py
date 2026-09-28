@@ -12,7 +12,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 
 from .base import CheckoutResult, PaymentError, PaymentProvider
 

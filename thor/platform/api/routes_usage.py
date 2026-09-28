@@ -1,8 +1,8 @@
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends
 from sqlalchemy import select, func
-from thor_platform.db import get_db
-from thor_platform.config import settings
+from thor.core.db import get_db
+from thor.core.config import settings
 from thor.api.deps import get_auth
 from thor.domain.models import UsageRecord
 from thor.data.analytics.data_api import data_api, shape_endpoint_response

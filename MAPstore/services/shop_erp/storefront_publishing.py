@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from thor_platform.db import session_for, set_service_context
+from MAPstore.core.database import session_for
 from MAPstore.core.db_bindings import ERP
 from MAPstore.backend.domain.c5_storefront_models import (
     ErpStorefrontPageDraft, ErpStorefrontPageRelease,
@@ -310,7 +310,7 @@ async def _validate_catalog_bindings(*, tenant_id: str, modules: list,
         known = {str(row.id) for row in rows
                  if row.tenant_id == tenant_id and bool(row.active)}
     else:
-        from thor.platform.infra.service_client import catalog_client
+        from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
         try:
             categories = await catalog_client.categories(tenant_id)
         except HTTPException as exc:
@@ -1038,7 +1038,6 @@ async def storefront_publication_loop() -> None:
             async with session_for(ERP) as db:
                 # Keep this explicit even though session_for currently sets it;
                 # scheduled publication must never depend on an implicit RLS path.
-                await set_service_context(db)
                 result = await run_due_publications(db)
                 if result["executed"] or result["conflicted"]:
                     log.info("storefront scheduled publications %s", result)

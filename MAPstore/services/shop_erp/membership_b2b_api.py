@@ -13,9 +13,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from MAPstore.runtime.auth import AuthContext, require_role
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
-from thor.platform.infra.service_client import CatalogClient
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.backend.domain.e3_b2b import B2bQuoteLine
 from MAPstore.services.shop_erp import membership_b2b as service
 from MAPstore.services.shop_erp.audit import record_audit

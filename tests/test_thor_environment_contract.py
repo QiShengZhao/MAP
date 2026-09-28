@@ -20,7 +20,7 @@ def test_production_requires_prod_agent_environment():
 
 
 def test_thor_api_and_worker_fail_before_starting_in_wrong_environment(monkeypatch):
-    from thor_platform.config import settings
+    from thor.core.config import settings
     from thor.platform.main import app as platform_app, lifespan as platform_lifespan
     from thor.main import app as agent_app, lifespan as agent_lifespan
     from thor.execution.worker import main as worker_main

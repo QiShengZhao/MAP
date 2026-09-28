@@ -25,6 +25,7 @@ export interface JwtPayload {
   tid: string;
   role: Role;
   typ: string;
+  commerce_admin?: boolean;
   padm?: boolean;
   exp?: number;
   iat?: number;
@@ -390,6 +391,7 @@ export interface AdminShop {
   commission_rate_bps: number;
   contact_email: string;
   commerce_kind: "merchant" | "self_operated";
+  version: number;
   created_at: string;
   updated_at: string;
 }

@@ -7,7 +7,7 @@ import uuid
 
 import jwt
 
-from thor_platform.config import settings
+from thor.core.config import settings
 
 
 def _keys() -> dict[str, str]:
@@ -65,7 +65,7 @@ def verify(token: str) -> dict:
 
 
 async def revoke(jti: str, exp: int) -> None:
-    from thor_platform.redis_client import get_redis
+    from thor.core.redis_client import get_redis
     ttl = max(exp - int(time.time()), 1)
     r = await get_redis()
     await r.set(f"jwt:revoked:{jti}", "1", ex=ttl)

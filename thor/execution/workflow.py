@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
                                Skill, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
@@ -39,8 +39,8 @@ from thor.execution.invocations import InvocationService
 from thor.execution.runner import RunOutcome, Runner
 from thor.execution.waits import ExecutionWaitService
 from thor.execution.session_discipline import SessionDiscipline
-from thor_platform.db import tenant_session
-from thor_platform.redis_client import redis_client
+from thor.core.db import tenant_session
+from thor.core.redis_client import redis_client
 from thor.platform_services.billing import BillingService
 from thor.platform_services.policy import PolicyService
 from thor.platform_services.usage import UsageMeter

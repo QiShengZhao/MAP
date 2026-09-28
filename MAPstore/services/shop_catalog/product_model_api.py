@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import CATALOG
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.services.shop_common import resolve_shop_id

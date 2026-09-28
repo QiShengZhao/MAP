@@ -39,11 +39,10 @@ from typing import Any, Iterable
 from aiokafka import AIOKafkaConsumer
 from sqlalchemy import select
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from thor.data.eventbus.avro_serde import avro_decode
-from thor.data.eventbus.kafka_client import _security_kwargs
-from thor_platform import db as db_mod
+from MAPstore.runtime.domain_events import avro_decode, _security_kwargs
+from MAPstore.core import database as db_mod
 from MAPstore.core.db_bindings import ERP
 
 log = logging.getLogger("eventbus.domain_events_shadow")
@@ -224,7 +223,8 @@ async def _drain_kafka(*, timeout_sec: float = DRAIN_TIMEOUT_SEC) -> list[dict]:
     的 DLQ 流混在一起制造噪音）。
     """
     consumer = AIOKafkaConsumer(
-        settings.KAFKA_TOPIC_DOMAIN_EVENTS, bootstrap_servers=settings.KAFKA_BOOTSTRAP,
+        settings.COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS,
+        bootstrap_servers=settings.COMMERCE_KAFKA_BOOTSTRAP,
         group_id=SHADOW_GROUP, enable_auto_commit=False,
         auto_offset_reset="earliest", **_security_kwargs())
     await consumer.start()

@@ -39,11 +39,9 @@ from sqlalchemy import String, and_, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from MAPstore.services.product_edit_version import edit_version
 
-from thor.data.analytics import service as analytics_service
-from thor.data.analytics.data_api import (data_api as analytics_data_api,
-                                    shape_endpoint_response)
+from MAPstore.runtime.analytics_client import analytics_client as analytics_data_api
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.domain.erp_models import (
     ErpCollectionTask,
     ErpFulfillmentBatch, ErpFulfillmentItem, ErpCarrier,
@@ -75,13 +73,15 @@ from MAPstore.backend.domain.marketing_models import (
     FlowEnrollment, MarketingConsent, MarketingConsentHistory,
     MarketingDelivery, MarketingEvent,
 )
-from thor_platform.db import get_db_for, session_for
+from MAPstore.core.database import get_db_for, session_for
 from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.order_client import erp_order_client
-from thor_platform.object_storage import object_storage
-from thor_platform.redis_client import redis_client
-from thor.platform.infra.service_client import catalog_client, ns, platform_client
-from thor_platform.simple_cache import invalidate_prefix
+from MAPstore.core.object_storage import object_storage
+from MAPstore.core.redis_client import redis_client
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
+from MAPstore.core.dto import ns
+from MAPstore.core.cache import invalidate_prefix
 from MAPstore.services.shop_common import platform_tenant_id
 from MAPstore.contracts import order as order_contract
 from MAPstore.services.shop_erp import erp_pure as pure
@@ -445,7 +445,7 @@ def _ensure_endpoint_metric(name: str) -> None:
 
 
 async def _run_endpoint_data_api(metric: str, auth: AuthContext, db,
-                                 legacy, *, dimensions=(), shaper=None):
+                                 legacy, *, dimensions=()):
     """Run a legacy source adapter behind the common Data API boundary."""
     _ensure_endpoint_metric(metric)
     if _analytics_data_api_enabled():
@@ -454,10 +454,8 @@ async def _run_endpoint_data_api(metric: str, auth: AuthContext, db,
             # legacy callable below is only the explicit opt-in fallback.
             result = await analytics_data_api.query_async(
                 metric, tenant_id=auth.tenant_id, env="prod",
-                dimensions={"dimensions": tuple(dimensions), "_db": db})
-            if shaper is None:
-                return shape_endpoint_response(metric, result)
-            return shaper(result)
+                dimensions={"dimensions": tuple(dimensions)}, shape=True)
+            return result
         except Exception:
             if not _analytics_pg_fallback_enabled():
                 raise
@@ -4774,7 +4772,14 @@ async def ship_batch(batch_id: str, body: ShipIn,
     # of truth if either this call or the downstream RPC is unavailable.
     await dispatch_pending_fulfillment_sagas(db=db)
     await db.refresh(batch)
-    shipped = len([x for x in items if x.status == "shipped"])
+    # Saga retry paths may roll back this request session, expiring all ORM
+    # instances regardless of expire_on_commit.  Count from the owner DB rather
+    # than triggering an implicit async lazy-load from expired ``items``.
+    shipped = int(await db.scalar(select(func.count()).select_from(
+        ErpFulfillmentItem).where(
+            ErpFulfillmentItem.tenant_id == tid,
+            ErpFulfillmentItem.batch_id == batch_id,
+            ErpFulfillmentItem.status == "shipped")) or 0)
     return {"ok": True, "status": batch.status,
             "shipped": shipped, "queued": len(by_order) - len(skipped),
             "skipped": skipped}
@@ -4955,8 +4960,7 @@ async def commerce_overview(auth: AuthContext = Depends(get_auth),
                             db=Depends(get_db_erp)):
     return await _run_endpoint_data_api(
         "commerce_overview", auth, db, _commerce_overview_legacy,
-        dimensions=("tenant", "env", "day"),
-        shaper=lambda value: shape_endpoint_response("commerce_overview", value))
+        dimensions=("tenant", "env", "day"))
 
 
 class AnalyticsTrackIn(BaseModel):
@@ -5010,7 +5014,7 @@ async def _stats_overview_product_rows(db, tid: str, since: datetime):
         try:
             # 3I3：端点只调用统一 Data API；Metric Registry 通过 metric
             # name 决定查询口径，租户/env/cache/rate-limit 在该入口收口。
-            doris_rows = analytics_data_api.query(
+            doris_rows = await analytics_data_api.query(
                 "sales_by_product", tenant_id=tid, env="prod",
                 since=since, status_in=order_contract.PAID_STATUSES,
                 limit=100_000)
@@ -5094,7 +5098,7 @@ async def _stats_trend_daily_agg(db, tid: str, since: datetime) -> dict:
     """
     if _analytics_data_api_enabled():
         try:
-            doris_rows = analytics_data_api.query(
+            doris_rows = await analytics_data_api.query(
                 "sales_trend", tenant_id=tid, env="prod", since=since,
                 status_in=order_contract.PAID_STATUSES, limit=90)
             return {str(r["dt"]): (int(r["total_qty"] or 0),
@@ -5162,7 +5166,7 @@ async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
     }
     if _analytics_data_api_enabled():
         try:
-            rows = analytics_data_api.query(
+            rows = await analytics_data_api.query(
                 "sales_by_product", tenant_id=tid, env="prod", since=since,
                 status_in=order_contract.PAID_STATUSES, limit=20)
             data = "\n".join(
@@ -5213,7 +5217,7 @@ async def _analytics_overview_erp_agg(db, tid: str, since: datetime) -> dict:
     """
     if _analytics_data_api_enabled():
         try:
-            return analytics_data_api.query(
+            return await analytics_data_api.query(
                 "analytics_overview_erp", tenant_id=tid, env="prod",
                 since=since, limit=1000)
         except Exception:  # noqa: BLE001
@@ -5246,7 +5250,7 @@ async def _analytics_overview_buyer_agg(db, ptid: str,
     """
     if _analytics_data_api_enabled():
         try:
-            return analytics_data_api.query(
+            return await analytics_data_api.query(
                 "analytics_overview_buyer", tenant_id=ptid, env="prod",
                 since=since, limit=1000)
         except Exception:  # noqa: BLE001
@@ -7225,10 +7229,10 @@ async def erp_shop_profile(auth: AuthContext = Depends(get_auth),
     - 平台自营租户 → 使用平台默认店铺，不进入商家入驻流程
     """
     tid = auth.tenant_id
-    is_platform_shop = tid == await platform_tenant_id(db)
-    # 自营店是平台默认门面。它由 Platform 服务惰性创建，不能因为尚未
-    # 创建 SellerShop 行而被错误展示成“未入驻商家”。
-    shop = (await platform_client.ensure_platform_shop(db=db)
+    is_platform_shop = auth.account_type == "self_operated"
+    # Identity approves self-store identities; Catalog alone provisions their
+    # storefront authority, idempotently, without cross-database writes.
+    shop = (await platform_client.ensure_self_operated_shop(tid, db=db)
             if is_platform_shop
             else await platform_client.seller_shop_by_tenant(tid, db=db))
     product_stats = await catalog_client.product_stats(tenant_id=tid, db=db)
@@ -7294,7 +7298,8 @@ async def erp_shop_apply(body: ShopApplyIn,
         raise HTTPException(400, "store_slug must be 3-64 chars, "
                                  "lowercase letters/digits/hyphens")
     result = await platform_client.apply_seller_shop(
-        tenant_id=tid, store_name=body.store_name.strip(), store_slug=slug,
+        tenant_id=tid, actor_id=auth.user_id, actor_kind=auth.actor_kind,
+        store_name=body.store_name.strip(), store_slug=slug,
         store_logo=body.store_logo.strip(), description=body.description.strip(),
         contact_email=body.contact_email.strip(), names=body.store_names, db=db)
     record_audit(db, auth, action="website.shop.apply",
@@ -7414,7 +7419,7 @@ async def _erp_settlement_report_legacy(
     - limit/offset: 按日分桶长区间分页（limit 上限 500）
     - 基础频控：单租户 60 次/分钟，防高频拉取
     """
-    from thor.platform.platform_services.ratelimit import allow
+    from MAPstore.core.security import allow
     if not allow(f"income_report:{auth.tenant_id}", limit=60):
         from fastapi import HTTPException
         raise HTTPException(429, "请求过于频繁，请稍后再试")
@@ -7447,8 +7452,7 @@ async def erp_settlement_report(
         "settlement_report", auth, db,
         lambda a, d: _erp_settlement_report_legacy(
             period, from_date, to_date, preset, currency, limit, offset,
-            fmt, a, d), dimensions=("tenant", "env", "day"),
-        shaper=lambda value: shape_endpoint_response("settlement_report", value))
+        fmt, a, d), dimensions=("tenant", "env", "day"))
 
 
 @router.get("/payouts")

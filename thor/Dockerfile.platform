@@ -2,10 +2,7 @@ FROM python:3.12-slim
 WORKDIR /srv
 COPY thor/requirements-platform.txt thor/requirements-platform.txt
 RUN pip install --no-cache-dir -r thor/requirements-platform.txt
-COPY . .
-# MAPstore 是电商代码与静态产物的 canonical 运行时树；显式保留该目录，
-# 让镜像构建不依赖 thor/platform 或 services 下的兼容 symlink。
-COPY MAPstore MAPstore
+COPY thor thor
 # 仅仓库包根进入 sys.path；/srv/thor 会遮蔽 Python 标准库 platform。
 ENV PYTHONPATH=/srv
 ENV PYTHONUNBUFFERED=1

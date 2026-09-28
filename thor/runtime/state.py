@@ -9,9 +9,9 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.models import RunState
-from thor_platform.object_storage import object_storage
+from thor.core.object_storage import object_storage
 
 log = logging.getLogger("runtime.state")
 

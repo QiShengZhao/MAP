@@ -1,6 +1,6 @@
 import time
 from datetime import datetime, timezone
-from thor_platform.redis_client import redis_client
+from thor.core.redis_client import redis_client
 
 class CostTimeseries:
     """分钟粒度成本时序（Redis Hash 按天分桶）"""

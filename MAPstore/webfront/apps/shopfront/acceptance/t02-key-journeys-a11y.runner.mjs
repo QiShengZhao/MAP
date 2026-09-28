@@ -31,7 +31,7 @@ const ready = child => new Promise((resolveReady, reject) => {
   child.once("error", reject); child.once("exit", code => { if (code !== null && code !== 0) reject(new Error(`T02 harness exited ${code}`)); });
 });
 const waitHttp = async url => { for (let i = 0; i < 240; i += 1) { try { const r = await fetch(url); if (r.status < 500) return; } catch {} await new Promise(r => setTimeout(r, 100)); } throw new Error(`T02 service not ready: ${url}`); };
-const harness = start(python, [resolve(root, "MAPstore/webfront/apps/shopfront/acceptance/t06-complete-vertical-harness.py")], {
+const harness = start(python, [resolve(root, "integration/commerce/t06-complete-vertical-harness.py")], {
   PYTHONPATH: `${root}/backend:${root}`,
   PYTHONUNBUFFERED: "1",
   SHOPFRONT_T06_VERTICAL_GATEWAY_PORT: gatewayPort,

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
-from thor.platform.infra.service_client import ServiceClient
+from thor.platform.infra.service_client import CommerceConnectorClient
 from thor.platform.infra.trace import get_trace_id
 
 
-class ErpEventsClient(ServiceClient):
+class ErpEventsClient(CommerceConnectorClient):
     """Call the ERP authority without opening an ERP session locally."""
 
     url_setting = "ERP_SERVICE_URL"

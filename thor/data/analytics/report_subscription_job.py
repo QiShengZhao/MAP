@@ -9,8 +9,8 @@ from sqlalchemy import select
 
 from thor.data.analytics.reports import report_service
 from thor.domain.report_models import ReportSubscription
-from thor_platform import db as db_mod
-from thor_platform.db_bindings import SUPPORT
+from thor.core import db as db_mod
+from thor.core.db_bindings import PLATFORM
 from thor.scheduling import registry
 
 log = logging.getLogger("report-subscriptions")
@@ -18,7 +18,7 @@ log = logging.getLogger("report-subscriptions")
 
 async def dispatch_report_subscriptions(db=None) -> int:
     owns = db is None
-    context = db_mod.session_for(SUPPORT) if owns else None
+    context = db_mod.session_for(PLATFORM) if owns else None
     if owns:
         db = await context.__aenter__()
     try:

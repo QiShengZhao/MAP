@@ -9,13 +9,13 @@ from fastapi.responses import (FileResponse, RedirectResponse, Response,
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from thor_platform.config import settings
-from thor_platform.object_storage import object_storage
-from thor_platform.db_bindings import PLATFORM
+from thor.core.config import settings
+from thor.core.object_storage import object_storage
+from thor.core.db_bindings import PLATFORM
 from thor.governance.readiness import check_readiness
 from thor.governance.environment import validate_agent_environment
-from thor_platform.observability.tracing import setup_tracing
-from thor_platform.observability.http_contract import install_http_contract
+from thor.core.observability.tracing import setup_tracing
+from thor.core.observability.http_contract import install_http_contract
 from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from thor.platform.infra.ai_crawler import AICrawlerMiddleware, ga_ai_crawler_gtag_snippet
 from thor.platform.api import (routes_auth, routes_workspace, routes_usage,
@@ -24,8 +24,7 @@ from thor.platform.api import (routes_auth, routes_workspace, routes_usage,
                                routes_platform, routes_platform_ops, routes_site,
                                routes_mcp, routes_platform_agent,
                                routes_agent_accounts, routes_data_platform,
-                               routes_metrics, routes_dataset_metadata,
-                               routes_store_gateway)
+                               routes_metrics, routes_dataset_metadata)
 from thor.api import (routes_run, routes_stream, routes_approval, routes_artifact,
                       routes_skill, routes_agent, routes_sandbox,
                       routes_memory, routes_workflow, routes_eval,
@@ -40,28 +39,11 @@ async def bootstrap_platform_admins():
     try:
         from sqlalchemy import update
         from thor.domain.models import User
-        from thor_platform.db import session_factory
+        from thor.core.db import session_factory
         async with session_factory() as db:
             await db.execute(update(User).where(User.email.in_(emails))
                              .values(is_platform_admin=True))
             await db.commit()
-    except Exception:
-        pass
-
-
-async def bootstrap_platform_tenant():
-    """确保平台租户存在（承载自营商城商品与运费模板）。失败不影响启动。"""
-    try:
-        from sqlalchemy import select
-        from thor.domain.models import Tenant, PLATFORM_TENANT_SLUG
-        from thor_platform.db import session_factory
-        async with session_factory() as db:
-            t = await db.scalar(select(Tenant).where(
-                Tenant.slug == PLATFORM_TENANT_SLUG))
-            if not t:
-                db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                              plan="enterprise", commerce_kind="self_operated"))
-                await db.commit()
     except Exception:
         pass
 
@@ -73,11 +55,10 @@ async def lifespan(app: FastAPI):
     from thor.platform_services.log_buffer import install_log_buffer
     install_log_buffer()
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from thor_platform.nacos_registry import deregister_app, register_app
+    from thor.core.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "thor-api", port=8000)
     await object_storage.ensure_bucket()
     await bootstrap_platform_admins()
-    await bootstrap_platform_tenant()
     if settings.EVENT_BUS == "kafka":
         from thor.data.eventbus.kafka_client import ensure_topics
         await ensure_topics()
@@ -94,10 +75,6 @@ app = FastAPI(title="Thor Platform",
               version="1.0.0", lifespan=lifespan)
 install_http_contract(app, include_trace_middleware=False)
 
-# ERP and Shop are MAPstore-owned applications. Keep their static roots
-# independent from the legacy backend/app/static tree so a clean checkout can
-# build and serve them without compatibility symlinks.
-_MAPSTORE_STATIC_ROOT = Path(__file__).resolve().parents[2] / "MAPstore" / "static"
 _STATIC_ROOT = Path(__file__).resolve().parent / "static"
 
 app.add_middleware(SecurityHeadersMiddleware)
@@ -123,7 +100,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
           routes_memory, routes_platform, routes_platform_ops, routes_site,
-          routes_store_gateway, routes_workflow, routes_mcp, routes_platform_agent,
+          routes_workflow, routes_mcp, routes_platform_agent,
           routes_agent_accounts, routes_eval, routes_annotation,
           routes_data_platform, routes_metrics, routes_dataset_metadata, routes_rsi,
           routes_experiment):
@@ -141,11 +118,11 @@ async def readyz():
     return await check_readiness(PLATFORM)
 
 # 子域名入口：admin.metaflowing.com 直达管理端（重定向到 /admin/ 路径）、
-# erp.metaflowing.com 直达商家后台（重定向 /erp/）。www 走官网/桌面端。
+# Commerce ERP has its own public gateway; Thor only rewrites its admin host.
 # 页面路径用 307 重定向而非透明改写：浏览器 URL 必须与 SPA basename 对齐，
 # 否则 React Router 匹配不到路由导致白屏。API / 共享静态资源 / 健康检查
 # 保持原样，否则子域下的 /v1、/js、/css 请求会被错误加前缀导致 404。
-_SUBDOMAIN_PREFIXES = {"admin.": "/admin/", "erp.": "/erp/"}
+_SUBDOMAIN_PREFIXES = {"admin.": "/admin/"}
 _BARE_PUBLIC_HOST = "metaflowing.com"
 _CANONICAL_PUBLIC_ORIGIN = "https://www.metaflowing.com"
 _SUBDOMAIN_SKIP = ("/v1/", "/internal/", "/js/", "/css/", "/releases/",
@@ -249,41 +226,6 @@ async def desktop_spa_head(rest: str):
 async def admin_legacy():  # 旧入口兼容（拆分前的单页管理端地址）
     return RedirectResponse("/admin/")
 
-@app.get("/shop", include_in_schema=False)
-async def shop_entry():  # 商城独立站门面（React 商城前台 SPA）
-    return RedirectResponse("/store/", status_code=301)
-
-
-@app.get("/shopfront", include_in_schema=False)
-async def shopfront_legacy():  # 旧版静态商城入口（已下线）→ 新前台
-    return RedirectResponse("/store/", status_code=301)
-
-
-@app.get("/shopfront/", include_in_schema=False)
-async def shopfront_legacy_slash():  # 旧版静态商城（已下线）→ 新前台
-    return RedirectResponse("/store/", status_code=301)
-
-
-@app.get("/erp", include_in_schema=False)
-async def erp_entry():  # ERP 工作台（与 shop 同源同库，商家后台）
-    return RedirectResponse("/erp/")
-
-
-@app.head("/erp", include_in_schema=False)
-async def erp_head_entry():
-    return RedirectResponse("/erp/")
-
-
-@app.get("/erp/{rest:path}", include_in_schema=False)
-async def erp_spa(rest: str):
-    # ERP 为 React SPA：带后缀的静态资源按文件返回，其余深链回退入口 HTML
-    root = (_MAPSTORE_STATIC_ROOT / "erp").resolve()
-    p = (root / rest).resolve()
-    if rest and p.is_relative_to(root) and p.is_file():
-        return FileResponse(p)
-    return FileResponse(root / "index.html")
-
-
 def _spa_head(root: Path, rest: str) -> Response:
     """Return SPA/static status metadata without reading an HTML body."""
     root = root.resolve()
@@ -297,11 +239,6 @@ def _spa_head(root: Path, rest: str) -> Response:
     if media_type:
         headers["Content-Type"] = media_type
     return Response(status_code=200, headers=headers)
-
-
-@app.head("/erp/{rest:path}", include_in_schema=False)
-async def erp_spa_head(rest: str):
-    return _spa_head(_MAPSTORE_STATIC_ROOT / "erp", rest)
 
 
 @app.get("/admin/{rest:path}", include_in_schema=False)
@@ -320,10 +257,6 @@ async def admin_spa(rest: str):
 async def admin_spa_head(rest: str):
     return _spa_head(_STATIC_ROOT / "admin", rest)
 
-
-@app.get("/orders", include_in_schema=False)
-async def orders_entry():
-    return RedirectResponse("/desktop/#/orders")
 
 @app.get("/latest-release", include_in_schema=False)
 async def latest_release():

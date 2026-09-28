@@ -10,7 +10,7 @@ from sqlalchemy import func, or_, select
 from thor.api.deps import AuthContext, get_auth, get_db, require_role
 from thor.domain.models import RiskIncident, RiskRule, Run, RunStatus
 from thor.data.eventbus.risk_consumer import EXPECTED_METRICS
-from thor_platform.redis_client import get_redis
+from thor.core.redis_client import get_redis
 from thor.risk.engine import RiskEngine, VALID_ACTIONS
 from thor.risk.expression import ExpressionError, compile_expr, evaluate_compiled
 

@@ -1,7 +1,7 @@
 """Explicit sandbox booking without exposing test orders to physical dispatch."""
 from fastapi import HTTPException
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.platform_services.yunexpress_client import yunexpress_setting
 from MAPstore.services.shop_erp.carrier_routing import _api_type
 from MAPstore.services.shop_erp.yunexpress_integration import parse_carrier_config

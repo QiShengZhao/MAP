@@ -7,12 +7,12 @@ from datetime import datetime
 from aiokafka import AIOKafkaConsumer
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.models import RunEvent
 from thor.data.eventbus.bus import decode_value
 from thor.data.eventbus.dlq import send_to_dlq
 from thor.data.eventbus.kafka_client import _security_kwargs
-from thor_platform.db import SessionLocal
+from thor.core.db import SessionLocal
 
 log = logging.getLogger("eventbus.audit")
 GROUP = "audit-writer"

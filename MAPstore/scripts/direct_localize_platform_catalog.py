@@ -153,7 +153,7 @@ async def main() -> None:
             if not names[locale].strip():
                 raise RuntimeError(f"empty generated name: {row['slug']} {locale}")
         request_json("PUT", f"{endpoint}/{row['id']}", headers, {"names": names})
-    from thor_platform.simple_cache import invalidate_prefix
+    from MAPstore.core.cache import invalidate_prefix
     await invalidate_prefix("cat:tree:")
     await invalidate_prefix(f"cat:list:{tenant_id}|")
     final = request_json("GET", endpoint, headers)

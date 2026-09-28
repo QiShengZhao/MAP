@@ -8,42 +8,41 @@
 from contextlib import asynccontextmanager
 import asyncio
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.core.db_bindings import CATALOG
-from thor.governance.readiness import check_readiness
+from MAPstore.core.database import check_database_readiness, dispose_engines
+from MAPstore.core.redis_client import get_redis
+from MAPstore.core.tracing import setup_tracing
 from MAPstore.services.shop_catalog.ai_crawler import AICrawlerMiddleware
-from thor_platform.observability.tracing import setup_tracing
-from thor_platform.observability.http_contract import install_http_contract
-from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from MAPstore.core.http_contract import install_http_contract
+from MAPstore.core.security import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_catalog import api as catalog_api
 from MAPstore.services.shop_catalog import content_products_api
 from MAPstore.services.shop_catalog import seo as catalog_seo
 from MAPstore.services.shop_catalog import product_model_api, storefront_api, ugc_api, offers_api, content_governance_api
+from MAPstore.services.shop_catalog.maintenance import low_stock_loop
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_tracing("shop-catalog")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from thor_platform.nacos_registry import deregister_app, register_app
+    from MAPstore.core.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-catalog", port=8010)
-    signal_worker = None
-    if settings.EVENT_SIGNAL_FEED_ENABLED:
-        # Signals are Catalog-owned; their consumer must run with the Catalog
-        # lifecycle, never inside the platform process.
-        from thor.packs.commerce.event_signal_feed import event_signal_feed_loop
-        signal_worker = asyncio.create_task(event_signal_feed_loop())
+    low_stock_worker = asyncio.create_task(low_stock_loop())
     try:
         yield
     finally:
-        if signal_worker is not None:
-            signal_worker.cancel()
-            await asyncio.gather(signal_worker, return_exceptions=True)
-        deregister_app(nacos_handle)
+        low_stock_worker.cancel()
+        await asyncio.gather(low_stock_worker, return_exceptions=True)
+        try:
+            deregister_app(nacos_handle)
+        finally:
+            await dispose_engines(CATALOG)
 
 
 app = FastAPI(title="MAP Shop Catalog Service", version="1.0.0",
@@ -90,7 +89,12 @@ from MAPstore.services.shop_catalog import content_products_api
 
 app.include_router(content_products_api.public_router)
 app.include_router(content_products_api.admin_router)
-app.include_router(platform_admin_api.router)
+from MAPstore.services.shop_catalog import seller_api
+app.include_router(seller_api.router)
+app.include_router(seller_api.admin_router)
+app.include_router(platform_admin_api.router)  # catch-all after specific shop routes
+from MAPstore.services.shop_catalog import management_audit_api  # noqa: E402
+app.include_router(management_audit_api.router)
 
 
 @app.get("/healthz")
@@ -100,4 +104,9 @@ async def healthz():
 
 @app.get("/readyz")
 async def readyz():
-    return await check_readiness(CATALOG)
+    await check_database_readiness(CATALOG)
+    try:
+        await (await get_redis()).ping()
+    except Exception as exc:
+        raise HTTPException(503, "dependencies unavailable") from exc
+    return {"ok": True}

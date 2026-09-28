@@ -9,7 +9,7 @@ imported here.  It is activated only by the Agent runtime entrypoints
 (``thor.main`` and ``thor.execution.worker``) so that X applications (e.g.
 Commerce) which only reuse platform models do not reverse-activate the Agent
 version-snapshot side effect.  The test suite imports it explicitly (see
-``backend/tests/conftest.py``).
+``integration/legacy/backend_tests/conftest.py``).
 """
 # Metric Registry (3I0) is a platform authority.
 from thor.domain import metric_models  # noqa: F401
@@ -35,6 +35,8 @@ from thor.domain import dataset_publication_request_models  # noqa: F401
 from thor.domain import billing_webhook_models  # noqa: F401
 # Durable cross-execution wait/result facts.
 from thor.domain import execution_wait_models  # noqa: F401
+# Registered application observations and restart-safe connector cursors.
+from thor.domain import connector_models  # noqa: F401
 # L-X storage guard — early-fail ORM listener for optimization writes.
 # Migrated to agent/governance/ (Phase B).
 try:

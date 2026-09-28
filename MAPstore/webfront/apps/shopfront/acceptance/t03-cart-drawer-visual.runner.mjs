@@ -16,7 +16,7 @@ const ready = child => new Promise((resolveReady, reject) => { const rl = create
 const waitHttp = async url => { for (let attempt = 0; attempt < 160; attempt += 1) { try { const response = await fetch(url); if (response.status < 500) return; } catch {} await new Promise(resolveWait => setTimeout(resolveWait, 100)); } throw new Error(`Shopfront not ready: ${url}`); };
 
 const shopfrontPort = await freePort();
-const harness = start(python, [resolve(appDir, "acceptance/t06-complete-vertical-harness.py")], { PYTHONPATH: `${root}/backend:${root}`, SHOPFRONT_T06_VERTICAL_SHOPFRONT_PORT: String(shopfrontPort) }, root);
+const harness = start(python, [resolve(root, "integration/commerce/t06-complete-vertical-harness.py")], { PYTHONPATH: `${root}/backend:${root}`, SHOPFRONT_T06_VERTICAL_SHOPFRONT_PORT: String(shopfrontPort) }, root);
 let vite; let browser; let harnessLogs = "";
 harness.stdout.on("data", chunk => { harnessLogs += chunk.toString(); });
 harness.stderr.on("data", chunk => { harnessLogs += chunk.toString(); });

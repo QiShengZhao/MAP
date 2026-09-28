@@ -1,5 +1,5 @@
 import time
-from thor_platform.redis_client import redis_client
+from thor.core.redis_client import redis_client
 
 STATS_KEY = "router:stats:{name}"
 LOCAL_TTL = 5.0

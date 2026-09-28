@@ -75,7 +75,7 @@ class ObjectStorageSampleContentResolver(SampleContentResolver):
     def __init__(self, storage=None, *, allowed_buckets: set[str] | frozenset[str] | None = None,
                  prefix_factory: Callable[[str, str], str] | None = None) -> None:
         if storage is None:
-            from thor_platform.object_storage import object_storage
+            from thor.core.object_storage import object_storage
             storage = object_storage
         if allowed_buckets is None:
             # Dataset source bytes belong to the Lake raw tier.  Never fall
@@ -276,7 +276,7 @@ class GovernedParquetPublisher:
             raise ParquetScopeError("sample content resolver required")
         self.session = session
         if storage is None:
-            from thor_platform.object_storage import object_storage
+            from thor.core.object_storage import object_storage
             storage = object_storage
         if bucket is None:
             from thor.data.lake import DATASETS_BUCKET

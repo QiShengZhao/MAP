@@ -6,7 +6,7 @@ from sqlalchemy import select
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.c6_ugc_models import ProductQuestion
 from MAPstore.backend.domain.catalog_models import Product
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import CATALOG
 from MAPstore.services.shop_catalog.ugc import (
     create_product_answer, create_product_question, public_qa,

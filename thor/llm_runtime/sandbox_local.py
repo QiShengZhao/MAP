@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.llm_runtime.sandbox_base import ExecResult, SandboxBackend, SandboxHandle
 
 BASE_DIR = Path(settings.SANDBOX_LOCAL_BASE_DIR or "/tmp/agent-sandbox")

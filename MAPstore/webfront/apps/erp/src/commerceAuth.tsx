@@ -17,8 +17,8 @@ import {
 } from "@shop/shared";
 
 type AccountType = "platform_manager" | "self_operated" | "merchant";
-interface AuthSession extends SharedAuthSession { accountType?: AccountType }
-type ErpSessionResponse = LoginResponse & { account_type: AccountType };
+interface AuthSession extends SharedAuthSession { accountType?: AccountType; storeAccess?: boolean }
+type ErpSessionResponse = LoginResponse & { account_type: AccountType; store_access: boolean };
 
 interface CommerceAuthContextValue {
   session: AuthSession | null;
@@ -44,7 +44,8 @@ function sessionFromLogin(response: LoginResponse, email?: string): AuthSession 
     refreshToken: response.refresh_token,
     tenantId: claims?.tid ?? activeTenant?.id ?? tenants[0]?.id ?? "",
     role: claims?.role ?? activeTenant?.role ?? tenants[0]?.role ?? "member",
-    isPlatformAdmin: !!claims?.padm,
+    // Commerce authority is independent of Thor's legacy platform-admin claim.
+    isPlatformAdmin: claims?.commerce_admin === true,
     tenants,
     userEmail: email,
   };
@@ -76,8 +77,9 @@ export function CommerceAuthProvider({ children, storageKey, baseUrl }: Commerce
   const verifiedToken = useRef("");
   const verifiedIdentity = useRef("");
   const verifiedAccountType = useRef<AccountType>();
+  const verifiedStoreAccess = useRef<boolean>();
   const claims = session ? decodeJwt(session.accessToken) : null;
-  const identityKey = claims ? JSON.stringify([claims.sub, claims.tid, claims.role, !!claims.padm]) : "";
+  const identityKey = claims ? JSON.stringify([claims.sub, claims.tid, claims.role, claims.commerce_admin === true]) : "";
   const [identityError, setIdentityError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -86,12 +88,13 @@ export function CommerceAuthProvider({ children, storageKey, baseUrl }: Commerce
     setIdentityError(false);
     api.post<ErpSessionResponse>("/v1/auth/erp-session", {}).then(response => {
       if (cancelled) return;
-      const next = { ...sessionFromLogin(response, session.userEmail), accountType: response.account_type };
+      const next = { ...sessionFromLogin(response, session.userEmail), accountType: response.account_type, storeAccess: response.store_access === true };
       const nextClaims = decodeJwt(next.accessToken);
-      const nextKey = nextClaims ? JSON.stringify([nextClaims.sub, nextClaims.tid, nextClaims.role, !!nextClaims.padm]) : "";
-      if (verifiedIdentity.current !== nextKey || verifiedAccountType.current !== next.accountType) queryClient.clear();
+      const nextKey = nextClaims ? JSON.stringify([nextClaims.sub, nextClaims.tid, nextClaims.role, nextClaims.commerce_admin === true]) : "";
+      if (verifiedIdentity.current !== nextKey || verifiedAccountType.current !== next.accountType || verifiedStoreAccess.current !== next.storeAccess) queryClient.clear();
       verifiedIdentity.current = nextKey;
       verifiedAccountType.current = next.accountType;
+      verifiedStoreAccess.current = next.storeAccess;
       verifiedToken.current = next.accessToken;
       store.set(next);
     }).catch(() => { if (!cancelled) setIdentityError(true); });

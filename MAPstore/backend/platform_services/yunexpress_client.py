@@ -231,7 +231,7 @@ class YunExpressClient:
     def from_settings(cls, config: Any = None) -> "YunExpressClient":
         """Build from process-scoped settings without exposing credentials."""
         if config is None:
-            from thor_platform.config import settings as config
+            from MAPstore.core.config import settings as config
         return cls(
             app_id=yunexpress_setting(config, "YUNEXPRESS_APP_ID"),
             app_secret=yunexpress_setting(config, "YUNEXPRESS_APP_SECRET"),

@@ -1,10 +1,7 @@
-import { platformCommerceApi } from "./platformCommerce";
 import type { ApiClient } from "./client";
 import type {
   AdminRun,
   ApplicationRef,
-  AdminShopList,
-  AdminShopSettlement,
   Agent,
   AnnotationSubmitResult,
   AnnotationTask,
@@ -28,15 +25,11 @@ import type {
   Memory,
   Message,
   PauseStatus,
-  PaymentChannel,
-  PaymentChannelList,
-  PayoutList,
   RiskIncident,
   RiskRule,
   Role,
   Run,
   Sandbox,
-  SellerPayoutRow,
   Session,
   Skill,
   TenantPolicy,
@@ -173,9 +166,12 @@ export function adminApi(api: ApiClient) {
     pauseRun: (runId: string) => api.post<void>(`/v1/risk/runs/${runId}/pause`),
     resumeRun: (runId: string) => api.post<void>(`/v1/risk/runs/${runId}/resume`),
 
-    // platform overview（经营仪表盘）
-    platformOverview: (params?: { tenant_id?: string; by_tenant?: number }) =>
-      api.get<Record<string, any>>("/v1/platform/overview", params),
+    // Thor-owned cross-tenant counters; no Commerce drill-down.
+    platformOverview: () => api.get<{
+      tenants: number; users: number; disabled_users: number;
+      active_runs: number; total_runs: number; total_tokens: number;
+      agent_active_runs: number; agent_total_runs: number; paused_tenants: number;
+    }>("/v1/platform/overview"),
 
     // billing 写
     setSeats: (seats: number) => api.put<BillingOverview>("/v1/billing/seats", { seats }),
@@ -243,39 +239,6 @@ export function adminApi(api: ApiClient) {
         ok: boolean;
         tools: { name: string; description: string }[];
       }>(`/v1/mcp-servers/${id}/test`),
-
-    // 商家店铺（Shopify 式多商家入驻审核）
-    listAdminShops: (params?: { status?: string; keyword?: string; page?: number; page_size?: number }) =>
-      api.get<AdminShopList>("/v1/platform/shops", params),
-    updateAdminShop: (tenantId: string, body: Record<string, unknown>) =>
-      api.put<{ ok: boolean }>(`/v1/platform/shops/${tenantId}`, body),
-    approveShop: (tenantId: string) =>
-      api.post<{ ok: boolean; status: string }>(`/v1/platform/shops/${tenantId}/approve`, {}),
-    rejectShop: (tenantId: string) =>
-      api.post<{ ok: boolean }>(`/v1/platform/shops/${tenantId}/reject`, {}),
-    suspendShop: (tenantId: string) =>
-      api.post<{ ok: boolean; status: string }>(`/v1/platform/shops/${tenantId}/suspend`, {}),
-    resumeShop: (tenantId: string) =>
-      api.post<{ ok: boolean; status: string }>(`/v1/platform/shops/${tenantId}/resume`, {}),
-    // 商家结算与提现（平台管理端）
-    listPayouts: (params?: { status?: string; tenant_id?: string; page?: number; page_size?: number }) =>
-      api.get<PayoutList>("/v1/platform/payouts", params),
-    settlePayout: (payoutId: string, body: { approve: boolean; admin_note?: string }) =>
-      api.post<{ ok: boolean; payout: SellerPayoutRow }>(`/v1/platform/payouts/${payoutId}/settle`, body),
-    shopSettlement: (tenantId: string) =>
-      api.get<AdminShopSettlement>(`/v1/platform/shops/${tenantId}/settlement`),
-    ...platformCommerceApi(api),
-    // 支付通道（平台管理端配置收单，密钥加密入库）
-    listPaymentChannels: () =>
-      api.get<PaymentChannelList>("/v1/platform/payment-channels"),
-    createPaymentChannel: (body: Record<string, unknown>) =>
-      api.post<PaymentChannel>("/v1/platform/payment-channels", body),
-    updatePaymentChannel: (provider: string, body: Record<string, unknown>) =>
-      api.put<PaymentChannel>(`/v1/platform/payment-channels/${provider}`, body),
-    deletePaymentChannel: (provider: string) =>
-      api.del<{ ok: boolean }>(`/v1/platform/payment-channels/${provider}`),
-    probePaymentChannel: (provider: string) =>
-      api.post<PaymentChannel>(`/v1/platform/payment-channels/${provider}/probe`, {}),
 
     // 标注任务（3B5-2，backend/app/api/routes_annotation.py，padm 鉴权；
     // tenant_id 惯例同 routes_eval：留空即落 PLATFORM 库的跨租户桶，见该

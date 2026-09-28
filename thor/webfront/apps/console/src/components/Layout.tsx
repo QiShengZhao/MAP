@@ -14,7 +14,6 @@ const NAV = CONSOLE_NAVIGATION.map((n) => ({
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.label]));
 const GROUP_LABELS = {
   platform: "平台治理",
-  commerce: "电商监管",
   operations: "系统运维",
 } as const;
 
@@ -94,7 +93,7 @@ export function Layout() {
 
       {/* 主内容区：固定毛玻璃顶栏 + 独立滚动 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className={`${pathname === "/screen" ? "hidden" : "flex"} sticky top-0 z-30 h-12 shrink-0 items-center gap-3 border-b border-border/70 bg-white/70 px-4 backdrop-blur-[40px]`}>
+        <header className="flex sticky top-0 z-30 h-12 shrink-0 items-center gap-3 border-b border-border/70 bg-white/70 px-4 backdrop-blur-[40px]">
           <button
             onClick={toggle}
             title={collapsed ? "展开侧边栏" : "收起侧边栏"}

@@ -35,14 +35,15 @@ from MAPstore.backend.domain.e3_b2b import B2bPriceTier, B2bQuoteLine, B2bQuoteR
 from MAPstore.backend.domain.e4_apac import (PAYMENT_METHODS, TAX_REGIMES,
                                               ApacCarrierRoute,
                                               ApacSetupRequest)
-from thor_platform import db as db_mod
+from MAPstore.core import database as db_mod
 from MAPstore.core.db_bindings import ERP
-from thor_platform.config import settings
-from thor.security.mailer import MailNotConfigured, send_email
-from thor.security.secret_box import SecretBoxError
+from MAPstore.core.config import settings
+from MAPstore.core.mailer import (MailNotConfigured, send_email,
+                                  smtp_configuration_status)
+from MAPstore.core.secret_box import SecretBoxError
 from MAPstore.services.shop_erp.order_client import ErpOrderClient
 from MAPstore.services.shop_erp.membership_b2b import require_active_contact
-from thor.security.secret_box import require_secret_box
+from MAPstore.core.secret_box import require_secret_box
 
 log = logging.getLogger("shop_erp.apac_market")
 
@@ -817,8 +818,8 @@ def _provider_secret(provider: NotificationProvider, channel: str) -> str:
     reference = str(config.get("secret_ref") or
                     config.get("access_token_ref") or "").strip()
     settings_by_channel = {
-        "line": ("LINE_CHANNEL_ACCESS_TOKEN", "LINE_ACCESS_TOKEN"),
-        "whatsapp": ("WHATSAPP_ACCESS_TOKEN", "WHATSAPP_CLOUD_ACCESS_TOKEN"),
+        "line": ("COMMERCE_LINE_CHANNEL_ACCESS_TOKEN",),
+        "whatsapp": ("COMMERCE_WHATSAPP_ACCESS_TOKEN",),
     }
     allowed = settings_by_channel.get(channel, ())
     if reference:
@@ -957,25 +958,10 @@ class EmailNotificationAdapter:
 
     @staticmethod
     def _smtp_ready() -> tuple[bool, str]:
-        # ``send_email`` intentionally keeps a dev log fallback for OTP
-        # development.  Notification delivery cannot use that fallback: an
-        # outbox row is sent only after a real SMTP attempt is possible.
-        if not str(getattr(settings, "SMTP_HOST", "") or "").strip():
-            return False, "SMTP configuration invalid (missing_host)"
-        try:
-            port = int(getattr(settings, "SMTP_PORT", 465))
-        except (TypeError, ValueError):
-            return False, "SMTP configuration invalid (invalid_port)"
-        if not 1 <= port <= 65535:
-            return False, "SMTP configuration invalid (invalid_port)"
-        if not str(getattr(settings, "SMTP_FROM", "") or
-                   getattr(settings, "SMTP_USER", "") or "").strip():
-            return False, "SMTP configuration invalid (missing_sender)"
-        user = bool(str(getattr(settings, "SMTP_USER", "") or "").strip())
-        password = bool(str(getattr(settings, "SMTP_PASSWORD", "") or "").strip())
-        if user != password:
-            return False, "SMTP configuration invalid (incomplete_auth)"
-        return True, ""
+        status = smtp_configuration_status(require_configured=True)
+        if status["ready"]:
+            return True, ""
+        return False, f"Commerce SMTP configuration invalid ({status['reason']})"
 
     async def deliver(self, message: NotificationMessage,
                       provider: NotificationProvider) -> DeliveryResult:
@@ -1064,11 +1050,11 @@ class WhatsAppCloudAdapter(_HttpNotificationAdapter):
         if not token:
             return DeliveryResult.permanent("WhatsApp provider not configured")
         phone_number_id = str(config.get("phone_number_id") or
-                              getattr(settings, "WHATSAPP_PHONE_NUMBER_ID", "") or "").strip()
+                              getattr(settings, "COMMERCE_WHATSAPP_PHONE_NUMBER_ID", "") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", phone_number_id):
             return DeliveryResult.permanent("WhatsApp phone_number_id is required")
         version = str(config.get("api_version") or
-                      getattr(settings, "WHATSAPP_API_VERSION", "v20.0") or "v20.0").strip()
+                      getattr(settings, "COMMERCE_WHATSAPP_API_VERSION", "v20.0") or "v20.0").strip()
         if not re.fullmatch(r"v[0-9]+(?:\.[0-9]+)?", version):
             return DeliveryResult.permanent("WhatsApp API version is invalid")
         endpoint = str(config.get("endpoint") or

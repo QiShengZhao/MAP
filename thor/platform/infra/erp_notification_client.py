@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
-from thor.platform.infra.service_client import ServiceClient
+from thor.platform.infra.service_client import CommerceConnectorClient
 
 
-class ErpNotificationClient(ServiceClient):
+class ErpNotificationClient(CommerceConnectorClient):
     url_setting = "ERP_SERVICE_URL"
 
     async def enqueue(self, *, tenant_id: str, user_id: str = "",

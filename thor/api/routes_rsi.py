@@ -20,8 +20,8 @@ from thor.domain.model_registry_models import ModelRoutePolicy
 from thor.domain.rsi_models import RsiDeploymentRecord
 from thor.domain.version_models import PlaybookVersion
 from thor.engine.rsi.pacing import PacingPolicy
-from thor_platform.db import get_db
-from thor_platform.config import settings
+from thor.core.db import get_db
+from thor.core.config import settings
 from thor.governance.model_route_rollout import (
     ModelRouteRolloutConflict,
     ModelRouteRolloutError,

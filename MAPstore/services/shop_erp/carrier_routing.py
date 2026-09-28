@@ -16,7 +16,7 @@ import json
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.platform_services.yunexpress_client import (
     yunexpress_setting,
 )

@@ -11,10 +11,10 @@ from dataclasses import dataclass, field
 import httpx
 from sqlalchemy import select
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.models import RiskIncident, RiskRule
-from thor_platform import db as db_mod
-from thor_platform.redis_client import get_redis
+from thor.core import db as db_mod
+from thor.core.redis_client import get_redis
 from thor.risk.expression import compile_expr, evaluate_compiled, ExpressionError
 
 log = logging.getLogger("risk.engine")

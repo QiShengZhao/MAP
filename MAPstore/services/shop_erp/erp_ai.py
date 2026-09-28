@@ -33,9 +33,8 @@
 import json
 import logging
 import time
-from uuid import uuid4
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 
 log = logging.getLogger("api.shop.erp.ai")
 
@@ -79,13 +78,8 @@ async def _record_token_usage(tenant_id: str, model: str, result) -> None:
     后果不只是 Console 看不到用量——**这部分 token 成本平台自己吃了，租户侧
     收不到钱**（验收 #1「Console 可按租户查 ERP AI token 用量与花费」）。
 
-    **自开平台会话，不用调用方传进来的 ERP 会话**：``usage_records`` 绑
-    PLATFORM，而 ERP 的 ``get_db_erp`` 是 CATALOG 会话；用后者写，分库那天
-    这行就落进没有这张表的库（backend/tests/test_db_boundaries.py 现已把
-    shop_erp 纳入核算，同类错绑不会再静默溜过）。
-
-    独立事务另有一层好处：token 已经花掉了，计费凭据不该因为业务请求随后
-    回滚而一并消失。
+    ``usage_records`` 属于 Thor 平台数据，ERP 只能经平台 RPC 写入；不能在
+    Commerce 进程中建立 PLATFORM 会话或直接导入平台 ORM。
 
     ``run_id`` 留空：ERP 智能点不隶属任何平台 Run，硬塞一个假 id 会让按 run
     归集的报表出现查不到的孤儿引用。``detail.source`` 标记来源，便于把 ERP AI
@@ -93,10 +87,7 @@ async def _record_token_usage(tenant_id: str, model: str, result) -> None:
 
     不落库失败不抛：计量是旁路，绝不能反过来打断已经成功的业务调用。
     """
-    from thor_platform.db import session_for
-    from thor_platform.db_bindings import PLATFORM
-    from thor.platform.infra.service_client import platform_client
-
+    from MAPstore.runtime.thor_agent_connector import thor_agent_connector as platform_client
     usage = getattr(result, "usage", None) or {}
     prompt = int(usage.get("prompt") or 0)
     completion = int(usage.get("completion") or 0)
@@ -104,16 +95,17 @@ async def _record_token_usage(tenant_id: str, model: str, result) -> None:
     if total <= 0:
         return
     try:
-        async with session_for(PLATFORM) as pdb:
-            await platform_client.record_usage({
-                "tenant_id": tenant_id, "workspace_id": "", "run_id": "",
-                "kind": "tokens",
-                "detail": {"prompt": prompt, "completion": completion,
-                        "by_model": {model: total},
-                        "cost_usd": round(
-                            getattr(result, "cost_usd", 0.0) or 0.0, 6),
-                        "source": "erp_ai"},
-                "quantity": total}, db=pdb)
+        if not platform_client.remote:
+            raise RuntimeError("platform usage RPC is not configured")
+        await platform_client.record_usage({
+            "tenant_id": tenant_id, "workspace_id": "", "run_id": "",
+            "kind": "tokens",
+            "detail": {"prompt": prompt, "completion": completion,
+                    "by_model": {model: total},
+                    "cost_usd": round(
+                        getattr(result, "cost_usd", 0.0) or 0.0, 6),
+                    "source": "erp_ai"},
+            "quantity": total})
     except Exception:  # noqa: BLE001 —— 计量失败不阻断业务
         log.warning("erp_ai usage record failed tenant=%s", tenant_id,
                     exc_info=True)
@@ -127,13 +119,8 @@ async def _agent_complete_meta(tenant_id: str, db, system: str, user: str, *,
         return None, {"fallback": True, "reason": "ai_disabled",
                       "latency_ms": 0}
 
-    import asyncio
-
-    from thor.platform_services.billing import BillingService
-    from thor.platform_services.cost_timeseries import CostTimeseries
-    from thor.platform_services.policy import PolicyService
-    from thor.llm_runtime.budget import BudgetExceeded, BudgetGuard
-    from thor.llm_runtime.model_router import ModelRouter
+    from MAPstore.runtime.model_client import (
+        CommerceModelBudgetExceeded, model_client)
 
     if json_mode:
         system = system + \
@@ -142,33 +129,11 @@ async def _agent_complete_meta(tenant_id: str, db, system: str, user: str, *,
                {"role": "user", "content": user}]
     model = _default_model()
 
-    router = ModelRouter.get()
-    est_p, est_c = router.estimate_tokens(messages)
-    est_cost = router.estimate_cost_usd("", model, est_p, est_c)
-    call_scope = f"erp-ai:{tenant_id}:{uuid4().hex[:12]}"
-
     try:
-        policy = await PolicyService.get(db, tenant_id)
-        await BudgetGuard.reserve(tenant_id, call_scope, est_cost, policy)
-    except BudgetExceeded as e:
-        log.warning("erp_ai budget exceeded tenant=%s scope=%s used=%s "
-                    "limit=%s", tenant_id, e.scope, e.used, e.limit)
-        return None, {"fallback": True,
-                      "reason": f"budget_exceeded:{e.scope}",
-                      "latency_ms": int((time.perf_counter() - started)
-                                        * 1000)}
-
-    try:
-        tenant_token = await BillingService.get_tenant_newapi_token(
-            db, tenant_id)
-        result = await asyncio.wait_for(
-            router.chat(model, messages, None, tenant_id=tenant_id,
-                       tenant_token=tenant_token),
-            timeout=settings.ERP_AI_TIMEOUT)
-        await BudgetGuard.settle(tenant_id, call_scope, est_cost,
-                                 result.cost_usd)
-        await CostTimeseries.record(tenant_id, result.cost_usd)
-        await _record_token_usage(tenant_id, model, result)
+        result = await model_client.chat(
+            tenant_id=tenant_id, model=model, purpose="erp_ai",
+            messages=messages,
+            timeout_seconds=max(1, min(90, int(settings.ERP_AI_TIMEOUT))))
         return result.content, {
             "model": model, "fallback": False,
             "latency_ms": int((time.perf_counter() - started) * 1000),
@@ -177,9 +142,11 @@ async def _agent_complete_meta(tenant_id: str, db, system: str, user: str, *,
             "total_tokens": int(result.usage.get("prompt") or 0)
                           + int(result.usage.get("completion") or 0),
         }
+    except CommerceModelBudgetExceeded as e:
+        return None, {"fallback": True,
+                      "reason": f"budget_exceeded:{e.scope}",
+                      "latency_ms": int((time.perf_counter() - started) * 1000)}
     except Exception as e:  # noqa: BLE001 —— 任何异常都降级，不阻断业务
-        # 调用失败：预占的预算按 0 实际花费结算（释放预占额度）。
-        await BudgetGuard.settle(tenant_id, call_scope, est_cost, 0.0)
         log.warning("agent_complete failed, fallback to rule: %s", e)
         return None, {"fallback": True, "reason": str(e)[:2000],
                       "latency_ms": int((time.perf_counter() - started)

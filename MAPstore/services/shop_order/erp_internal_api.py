@@ -26,16 +26,17 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem, PaymentRefundReceipt, RefundRequest, ReturnRequest, SellerLedgerEntry, SellerPayout, Shipment, ShipmentItem, ShopCoupon, ShopSession, TrackingEvent, tracking_event_fingerprint
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 from MAPstore.backend.domain.order_models import B2bOrderHandoff, SubscriptionOrderHandoff
-from thor_platform.db import get_db_for, set_tenant_context
+from MAPstore.core.database import get_db_for, set_tenant_context
 from MAPstore.core.db_bindings import ORDER
 from MAPstore.runtime.internal_service_auth import (
     InternalServiceContext, verify_after_sales_internal,
 )
-from thor.platform.infra.service_client import catalog_client, platform_client
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.backend.platform_services.shop_settlement import (
     apply_payout_webhook, income_report, request_payout, seller_balance,
@@ -98,9 +99,10 @@ def _redact_sensitive_config(value: Any) -> Any:
     return value
 
 
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
 
 
 def _tenant_order_filter(tenant_id: str):

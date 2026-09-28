@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from thor.data.analytics.metrics.registry import registry
 from thor.api.deps import AuthContext, get_auth, require_platform_admin
-from thor_platform.db import get_db
+from thor.core.db import get_db
 from thor.governance.metric_repo import MetricAlreadyExistsError, MetricApproval, MetricApprovalRequired, MetricDefinitionError, MetricNotFoundError
 
 router = APIRouter(prefix="/v1/metrics", tags=["metric-registry"])

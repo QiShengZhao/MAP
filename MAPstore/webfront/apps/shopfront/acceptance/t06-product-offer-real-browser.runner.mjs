@@ -41,7 +41,7 @@ async function waitForHttp(url) {
 
 const processLog = `${artifactDir}/process.log`;
 writeFileSync(processLog, "");
-const harness = start(python, [resolve(appDir, "acceptance/t06-product-offer-harness.py")], { PYTHONPATH: `${root}/backend:${root}` }, root, processLog);
+const harness = start(python, [resolve(root, "integration/commerce/t06-product-offer-harness.py")], { PYTHONPATH: `${root}/backend:${root}` }, root, processLog);
 let vite;
 try {
   const readyLine = await waitForReady(harness);

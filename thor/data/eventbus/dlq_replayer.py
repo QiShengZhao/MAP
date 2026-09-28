@@ -5,7 +5,7 @@ import logging
 
 from aiokafka import AIOKafkaConsumer
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.data.eventbus.kafka_client import KafkaProducerHolder, _security_kwargs
 
 log = logging.getLogger("eventbus.dlq_replayer")

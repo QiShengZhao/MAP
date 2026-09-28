@@ -1,6 +1,20 @@
 # Thor — 数据中台 + AI Agent
 
-Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数据隔离，支持以插件形式接入多个垂直应用。
+Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数据隔离，支持以注册连接器接入多个应用。
+
+## 当前拆分与连接器状态（2026-09-28）
+
+运行内核只在 `thor/core/`，数据库路由只接受 `platform`/`agent_control`。现役 ORM、HTTP 路由和 Console 不再持有 Commerce 店铺、商家用户或资金管理 authority；这些归 Commerce 自有身份、Catalog/Order 与桌面 ERP。两套镜像输入不交叉复制源码，跨应用 HTTP 使用独立 identity/route/scope 许可，不共用内部令牌。
+
+当前活跃 Alembic 为 `thor_0001` → `thor_0002` → **`thor_0003`**：108 表历史空库快照被冻结；0002 把旧 SellerShop/tenant commerce_kind 归档到 `legacy_commerce` 并撤销非 owner 权限；0003 增加持久 ConnectorCheckpoint/SignalObservation，当前 Thor metadata 为 109 表。207 个旧混合 revision 留在 `integration/legacy/thor_alembic_versions/`，不能直接执行或盲目 stamp。旧库必须经过 `python -m thor.scripts.adopt_database inspect|verify|adopt` 的 schema、revision、RLS、角色、备份/冻结收据门禁；Commerce 账号和店铺先完成独立复制/核对，再升级 0002。
+
+注册 HTTP Signals/Outcome 按应用、租户、sim/prod、有效绑定和最小策略授权；游标/观察记录落 PostgreSQL，重启与重复事件保留去重事实。有效期 wire/ORM 保留明确时区，存储边界转换为冻结字段约定的 UTC-naive，修复 asyncpg 注册写入失败。`THOR_SIGNAL_CONNECTORS_ENABLED` 默认关闭；注册之外没有 Commerce 自动 feed 或全局 service-token 通道。模型/分析/Agent assertion 的跨应用接入另有分别限定的凭据。未绑定的 Outcome 保持待结算，不生成永久失败记忆。
+
+真实隔离 PostgreSQL、Commerce Redis/HTTP 测试与发布阻断见[六块交付记录](docs/app-separation/2026-09-28-six-block-delivery.md)。本地源码/测试成功不等于镜像或生产切流；基础镜像 Docker Hub token EOF 和未提供目标环境仍阻止实际发布。下文旧拆分阶段段落与 021x 的历史测试结果是过程记录，不代表当前活跃迁移入口。
+
+纯 Thor 历史回归已从混合测试目录归入 `tests/runtime_regression/` 和 `tests/intelligence_regression/`。owner fixture 只使用 Thor metadata，PLATFORM 与 AGENT_CONTROL 使用两个独立 SQLite 文件，并阻止访问配置中的外部服务；历史 migration 用例仍验证归档的冻结 revision，不改写其 DDL。完整 `thor/tests` **1786 passed, 1 skipped**、源码覆盖率 **57.24%**；唯一原 SQLite 行锁 skip 已由默认执行的真实 PG16 wrapper补证据。CI 对 `thor/tests` 执行 `--cov=thor --cov-fail-under=40`，仅省略测试代码，不省略运行内核、脚本或迁移；不以子集成功替代完整门禁。
+
+`webfront/package-lock.json` 固定 Thor 自有 workspace 依赖，包含 Linux 原生 bundler 包与 registry integrity；两套frontend CI均以对应 owner 的 `npm ci --ignore-scripts` 安装。干净临时项目的锁定安装/typecheck/route/build及4个Console边界用例通过。当前Vite5/esbuild开发依赖audit仍报告2个漏洞（1 moderate、1 high），未未经兼容验证跨主版本升级，不宣称依赖审计全绿；生产静态镜像和目标发布证据仍见交付记录。
 
 ## 下一阶段开发规格
 
@@ -11,7 +25,7 @@ Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数�
 - [已有 webfront 原型开发映射](docs/system-rsi/frontend-integration.md)：逐页承接现有页面，区分已挂载入口与可复用但未挂载的源码，不重新制作原型。
 - [前端标准化 V1 规格](docs/system-rsi/frontend-standardization-v1.md)：统一 Thor 工作上下文，不按用户等级分层；细化主对话页、记忆页、跨视图关联及分阶段接线，详细设计待审阅。
 - [分阶段开发与验收路线](docs/system-rsi/delivery-roadmap.md)：M0–M7 依赖、前后端交付、故障恢复及验收矩阵。
-- [Thor / Commerce 完全拆分设计](docs/app-separation/2026-09-23-thor-commerce-hard-split-design.md)：两套源码、身份、数据库、迁移、镜像和前端独立的目标与发布门禁；当前仅为待审设计，尚未实施。
+- [Thor / Commerce 完全拆分设计](docs/app-separation/2026-09-23-thor-commerce-hard-split-design.md)：两套源码、身份、数据库、迁移、镜像和前端独立的目标与发布门禁；用户已批准，当前按切片实施，尚未完成。
 - [W2W 持久等待实现设计](docs/system-rsi/plans/2026-09-21-m2-w2w-durable-wait-design.md)：ExecutionWait、恢复代数、挂起/唤醒与故障语义。
 - [A2A 持久委派设计](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation-design.md)：`ask_agent_*` 独立 child Run、handoff 保持同一 Run 的书面规格已批准；Task 1–8 已实现 durable 创建、child 隔离和父 Runner 原批次恢复。
 - [A2A 持久委派实施计划](docs/system-rsi/plans/2026-09-22-m2-a2a-durable-delegation.md)：12 个测试先行任务，覆盖 0214、schema-4 checkpoint、Run outbox/wait、child 隔离、恢复代数、取消和故障补偿；Task 1–12 已完成本地实现、生命周期验收与 PostgreSQL 发布门禁。
@@ -19,6 +33,16 @@ Thor 是一个可嵌入的 AI Agent 平台，通过 `application_id` 实现数�
 最新进度以 Task 1–12 为准：Task 5–10 已提供 run→run wait/result/timeout、原子 child start、隔离执行、父原批次恢复、完整派发代数和持久取消/恢复；Task 11 已验证真实 outbox/Redis/Worker/Runner 生命周期、多级委派、丢 marker 重发、漏唤醒恢复、终态重投和兼容边界；Task 12 已完成静态、完整聚焦回归和一次性本机 PostgreSQL 迁移发布门禁。后续长段落中较早任务时点的未接线描述是阶段快照。
 
 当前已落地 M0 调用身份基础、M2 W2W 持久派发/等待切片，以及 A2A Task 1–12：Run/Invocation/outbox/wait、schema-4 完整 tool batch、原子 child delegation、隔离 child 执行、父 Runner 精确挂起/恢复、Queue→Worker 派发、等待态取消、数据库事实恢复、真实生命周期和迁移发布门禁均已完成。`ask_agent_*` 创建独立 child Run，父执行以 `WAITING` 释放资源，并在对应 ready wait 到达后从原 `tool_call_id` 和 cursor 继续；child 还可在深度限制内继续委派。`transfer_to_*` 仍为同一 Run handoff。Task 12 的证据来自一次性本机 PostgreSQL 和本地测试，不是生产上线。其余调用方向、根预算、完整跨类型取消/等待环、稳定公共 Workflow 输出 Schema、经历记忆、动态团队、前端拓扑和 RSI 发布仍待后续任务。
+
+2026-09-27 目录拆分后，Thor 运行内核在 `thor/core/`，Commerce 运行内核在 `MAPstore/core/`；`thor/alembic/versions/` 活跃 head 是只接受空库的 `thor_0001`。原 207 个混合 revision 原样归档在 `integration/legacy/thor_alembic_versions/`，历史链不再由 Thor 镜像执行。已有旧 revision 数据库不能直接接续该新链；adoption、真实 PostgreSQL 演练和生产发布尚未完成。Commerce 历史 pack 位于 `integration/commerce/packs/`，Thor 工具装配只有 Thor 自有工具，其他应用的工具需显式注入/注册。
+
+Thor 已不再挂载旧 Commerce 公网代理与管理 facade，也不再自动注册 Commerce scheduler、Signals feed 或 outcome resolver。Commerce 自有网关已接通部分管理入口，Order/Support/Catalog 各自在服务内启动 Owner 维护任务；`/v1/platform/shops`、管理写审计及 Signals/outcome 正式连接器仍缺失。旧 Shop 支付回调现经远程 Order adapter 转交，不再使用未绑定的本地 stub；共享服务令牌、公网 provider URL 和历史库接续仍是切流门禁。
+
+Outcome 结算对尚未绑定 Resolver 的域保持待结算：即使缺基线或遇外生冲击，也不提前写终态结果；候选查询只扫描当前已绑定域，避免旧未绑定决策占满批次。连接器真正注册与历史决策重新结算仍需后续验收。
+
+Thor 空库初始基线现在包含当前 108 张 Thor 自有表（包括版本/RSI/评测模型），冻结摘要对导入顺序稳定；旧 ERP T15 模型已退出 `thor/core/observability`。应用自有/边界合并回归 289 passed，但仅限本地 SQLite/静态验证，旧库接续与 PostgreSQL RLS 未验证。
+
+Thor 数据库路由只接受 `platform` 与 `agent_control`；所有 Commerce 表映射已从 Thor `db_bindings` 移除，向 Thor `url_of/session_maker` 请求 Commerce owner 数据库会抛错。历史 `service_client` 的 Commerce 业务客户端/本地回退移至 `integration/commerce/legacy_service_client.py`，Thor 只保留 Platform/Agent 传输；Shop 支付使用独立、无本地数据库回退的 Order HTTP adapter，未配置 Order URL 时返回 503。应用自有/边界/Commerce 信号回归的早期 301 passed 是阶段快照；任意应用连接器注册仍需补齐。
 
 Task 3 已完成根交互 Run 创建收敛：HTTP `/v1/messages` 与 WebSocket `message.create` 共用同一异步服务；两条入口在 Session 创建或复用前，均通过 AGENT_CONTROL 逻辑库按调用者租户与 `settings.ENV` 精确解析应用并要求状态为 `active`，同时拒绝复用其他成员的 Session。Agent 注册表按 tenant/application 解析同名定义，Runner 也用同一 application 作用域加载 Agent，避免 Invocation 记录的定义与实际执行定义分叉。未注册、跨租户、错环境、inactive 或 retired 应用使用不泄露存在性的统一错误 fail closed，且不会创建 Session/Run/Invocation/Message 或入队。通过校验后，在一次平台数据库事务中写入 interactive Run、不可变根 ExecutionInvocation 和输入 Message；只有提交成功后才使用精确 workspace/application 身份入队。该服务与路由已通过分库测试夹具及本地定向验证，但不代表生产分库或 A2A durable delegation runtime 已完成验证或部署，也不修复历史缺少 Invocation 的 Run。
 
@@ -50,11 +74,12 @@ thor/
 ├── control_plane/         # 控制面：contracts · registry · policy · runtime · transport
 ├── intelligence/          # Eval Registry · Outcome · Reward · Experiment · Governance
 ├── engine/                # Loop · Graph · Harness · RSI · Eval · Reward
-├── packs/                 # Domain Pack（platform · commerce[条件] · seo）
+├── packs/                 # Thor 自有 Domain Pack；Commerce 历史 pack 在 integration
+├── connectors/            # 注册 Signals/Outcome HTTP 连接器与持久状态
 ├── data/                  # 数据中台（lake · eventbus · analytics）
 ├── analytics/             # 三期数据面（ddl · ingest · doris）
 ├── scheduling/            # 调度注册器与定时任务
-├── alembic/               # 数据库迁移（206 文件，单线性链，head: 0214）
+├── alembic/               # 3 个活跃 revision，head: thor_0003；旧链归档
 ├── Dockerfile             # Agent 独立镜像
 ├── Dockerfile.platform    # Platform API 镜像
 └── deploy/                # K8s 部署（namespace: thor）
@@ -83,7 +108,7 @@ docker-compose -f docker-compose.thor.yml up -d
 | `THOR_SECRET_RESOLVER_TYPE` | 密钥解析器（env/file） | `env` |
 | `NACOS_DATA_ID` | Nacos 配置中心 dataId | `thor-config` |
 
-生产环境样例与 Thor Compose/K8s 清单已显式传 `THOR_AGENT_ENV`。平台镜像的 `PYTHONPATH` 仅指向 `/srv`，避免遮蔽 Python 标准库 `platform`；但平台镜像的跨应用 `COPY`、本机混合 K8s 清单及 Commerce 网关/身份依赖尚未拆完，不能作为两套应用独立部署的验收证据。
+生产环境样例与 Thor Compose/K8s 清单显式传 `THOR_AGENT_ENV`。平台镜像 `PYTHONPATH` 仅为 `/srv`，避免遮蔽 Python 标准库 `platform`；源码输入仅复制 Thor，Commerce 只作为显式可选 HTTP 上游。仍须通过真实镜像构建、目标环境配置、备份和发布后入口验收，才可声明独立部署。
 
 ## application_id 桥接
 
@@ -220,14 +245,28 @@ ASGI 适配器：导入 `semantica.mcp_server._handle` 并在工作线程内调�
 ## 测试
 
 ```bash
-cd thor
-python -m pytest -c pytest.ini ../backend/tests/ -q
+./.venv-test/bin/pytest -q --no-cov thor/tests
 ```
 
+命令从仓库根目录执行。Thor 自有测试位于 `thor/tests/`；Commerce 回归归 `MAPstore/tests/`。原 `backend/tests/` 的历史混合回归已归档到 `integration/legacy/backend_tests/`，不能视为 Thor 或 Commerce 的独立测试套件。
+
 ## 部署
+
+### `report_subscriptions` 所有权切换（尚未执行实库迁移）
+
+此表由 Thor PLATFORM 数据平台拥有，Thor API 与分析任务均使用平台数据库；Commerce Support 的旧表仅为历史遗留。迁移脚本 `thor/scripts/migrate_report_subscriptions.py` 不创建 schema、不删除源表或源记录。须先用 Thor Alembic 在平台库创建目标表，再暂停该表写入并设置仅限本次操作的 `THOR_REPORT_SUBSCRIPTIONS_SOURCE_ADMIN_URL`（旧 Support PostgreSQL）和 `THOR_PLATFORM_DATABASE_ADMIN_URL`（Thor 平台 PostgreSQL）。在受控运维环境按顺序执行：
+
+```bash
+python -m thor.scripts.migrate_report_subscriptions copy
+python -m thor.scripts.migrate_report_subscriptions verify
+```
+
+核对计数及应用读写切换后，再显式执行 `python -m thor.scripts.migrate_report_subscriptions revoke-source`；它会在锁定源表时复核数据一致，再撤销 `support_runtime` 的表权限，权限仍可经继承角色获得时会失败关闭。不要提前撤权。旧 Support 表和数据保留用于回滚/审计，不由 Commerce bootstrap 操作。当前只通过 SQLite 行为测试及静态审阅，未执行 PostgreSQL 演练；必须先在备份可恢复的预生产库验证锁行为、角色继承、权限、写冻结及回滚方案，不能把脚本存在视为迁移完成。
 
 - Docker: `thor/Dockerfile.platform`（Platform API）, `thor/Dockerfile`（Agent）
 - K8s: `thor/deploy/k8s.yaml`（namespace: `thor`）
 - Nacos: dataId `thor-config`
 - Doris: database `thor_analytics`
 - MinIO: buckets `thor-raw`, `thor-datasets`, `thor-models`
+
+Commerce 事件 Signals worker 由 Thor Agent 生命周期管理，通过 `CATALOG_SERVICE_URL` 调用 Commerce `/internal/catalog/signals/published-events`，并使用内部服务令牌；Thor 只接收值 DTO，不导入 Commerce ORM。默认受 `EVENT_SIGNAL_FEED_ENABLED` 关闭。Commerce 端分页/鉴权合同和 Thor 聚合器有本地测试，部署凭据及真实端到端运行仍待验证。当前滚动聚合保存在进程内，尚无跨 worker 共享状态或持久消费 checkpoint。

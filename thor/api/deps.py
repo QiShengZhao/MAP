@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from thor.domain.d5_roles import AgentServiceAccount, TENANT_ROLES
 from thor.domain.models import (Run, Session, TenantMember, User, Workspace,
                                WorkspaceMember, now)
-from thor_platform.db import get_db, set_tenant_context, tenant_session
-from thor_platform.redis_client import get_redis
+from thor.core.db import get_db, set_tenant_context, tenant_session
+from thor.core.redis_client import get_redis
 from thor.security.access_denial import is_platform_admin_denied, is_user_denied
 from thor.security.jwt_keys import verify
 from thor.security.passwords import hash_password, verify_password
@@ -175,7 +175,7 @@ async def get_tenant_allowed_models(tenant_id: str) -> list:
     """租户模型白名单（Tenant.settings.allowed_models），Redis 30s 缓存；
     未配置/为空列表视为不限制。供 ModelRouter 运行期兜底校验。"""
     from thor.domain.models import Tenant
-    from thor_platform.db import SessionLocal
+    from thor.core.db import SessionLocal
     r = await get_redis()
     key = f"model:allowlist:{tenant_id}"
     cached = await r.get(key)

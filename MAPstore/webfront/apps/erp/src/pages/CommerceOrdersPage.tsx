@@ -2,9 +2,12 @@ import { usePlatformCommerce } from "../platformCommerce";
 // 平台全渠道订单列表
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { EmptyState, Spinner, type AdminOrder } from "@shop/shared";
+import { Button, EmptyState, Spinner, type AdminOrder } from "@shop/shared";
 import { fmtMoney } from "../components/ui";
 import { QueryError } from "../components/QueryError";
+import { useCommerceAuth } from "../commerceAuth";
+
+const PAGE_SIZE = 100;
 
 const STATUS: Record<string, { l: string; cls: string }> = {
   pending: { l: "待支付", cls: "bg-yellow-500/15 text-yellow-500" },
@@ -22,14 +25,19 @@ const STATUS: Record<string, { l: string; cls: string }> = {
 
 export function CommerceOrdersPage() {
   const admin = usePlatformCommerce();
+  const { isPlatformAdmin } = useCommerceAuth();
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
+  const [page, setPage] = useState(1);
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ["admin-orders", status, q],
-    queryFn: () => admin.platformOrders({ status: status || undefined, q: q || undefined }),
+    queryKey: ["admin-orders", status, q, page],
+    queryFn: () => admin.platformOrders({ status: status || undefined, q: q || undefined,
+      limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
+    enabled: isPlatformAdmin,
   });
   const orders = data?.orders ?? [];
 
+  if (!isPlatformAdmin) return <p role="alert" className="p-6">仅 Commerce 管理员可查看全平台订单。</p>;
   return (
     <div className="mx-auto max-w-6xl overflow-y-auto p-6">
       <h2 className="mb-1 text-lg font-semibold">全平台订单</h2>
@@ -37,13 +45,18 @@ export function CommerceOrdersPage() {
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <select
           className="rounded-md border border-border bg-panel px-2 py-1.5 text-sm outline-none focus:border-accent"
-          value={status} onChange={(e) => setStatus(e.target.value)}>
+          value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
           <option value="">全部状态</option>
           {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v.l}</option>)}
         </select>
         <input
           className="min-w-[220px] rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-accent"
-          placeholder="订单号 / 买家邮箱" value={q} onChange={(e) => setQ(e.target.value)} />
+          placeholder="订单号 / 买家邮箱" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+      </div>
+      <div aria-label="订单分页" className="mb-4 flex items-center gap-3 text-sm text-dim">
+        <span>共 {data?.total ?? "—"} 单 · 第 {page} 页</span>
+        <Button variant="ghost" disabled={isLoading || page === 1} onClick={() => setPage(value => value - 1)}>上一页</Button>
+        <Button variant="ghost" disabled={isLoading || isError || !data || !Number.isFinite(data.total) || page * PAGE_SIZE >= data.total} onClick={() => setPage(value => value + 1)}>下一页</Button>
       </div>
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>

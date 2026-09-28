@@ -1,0 +1,21 @@
+# One-shot Commerce-only schema release image. Build from repository root.
+FROM python:3.12-slim
+WORKDIR /srv/commerce
+
+COPY MAPstore/services/shop_catalog/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt alembic==1.13.2 psycopg2-binary==2.9.10
+
+COPY MAPstore/__init__.py /srv/commerce/MAPstore/__init__.py
+COPY MAPstore/core/__init__.py MAPstore/core/db_base.py MAPstore/core/db_bindings.py MAPstore/core/owned_schema.py MAPstore/core/audit_storage.py /srv/commerce/MAPstore/core/
+COPY MAPstore/backend/__init__.py /srv/commerce/MAPstore/backend/__init__.py
+COPY MAPstore/backend/domain /srv/commerce/MAPstore/backend/domain
+COPY MAPstore/services/__init__.py /srv/commerce/MAPstore/services/__init__.py
+COPY MAPstore/services/shop_catalog/__init__.py MAPstore/services/shop_catalog/schema_security.py /srv/commerce/MAPstore/services/shop_catalog/
+# Operator cutover CLI carrier: reflected legacy identity/SellerShop adoption.
+# No identity HTTP app, database pool, runtime credentials, or Thor source.
+COPY MAPstore/identity/__init__.py MAPstore/identity/migrate.py MAPstore/identity/models.py MAPstore/identity/tokens.py /srv/commerce/MAPstore/identity/
+COPY MAPstore/scripts /srv/commerce/MAPstore/scripts
+COPY MAPstore/migrations /srv/commerce/MAPstore/migrations
+
+ENV PYTHONPATH=/srv/commerce PYTHONUNBUFFERED=1
+CMD ["python", "-m", "MAPstore.scripts.commerce_release", "apply-and-verify", "--owners", "catalog", "support"]

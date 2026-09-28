@@ -20,7 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
-from thor_platform.config import settings
+from thor.core.config import settings
 
 log = logging.getLogger("ai_crawler")
 

@@ -109,17 +109,17 @@ def main() -> int:
 
     # 3. Real local security/reliability/amount test entrypoints.
     test_nodes = [
-        "backend/tests/test_mapstore_boundary.py::test_erp_navigation_separates_traditional_commerce_from_extensions",
-        "backend/tests/test_erp_api.py::test_erp_requires_auth",
-        "backend/tests/test_erp_api.py::test_erp_member_cannot_mutate_inventory",
-        "backend/tests/test_erp_api.py::test_erp_fulfillment_batch_and_ship",
-        "backend/tests/test_erp_reliability.py::test_outbox_enqueue_is_idempotent",
-        "backend/tests/test_erp_reliability.py::test_oversell_rejected_no_movement",
-        "backend/tests/test_erp_reliability.py::test_ship_rolls_back_on_failure",
-        "backend/tests/test_payment_channels.py::test_create_encrypts_and_never_echoes_plaintext",
-        "backend/tests/test_payment_channels.py::test_missing_master_key_refuses_secret_not_degrades",
-        "backend/tests/test_payment_routing.py::test_named_provider_loads_db_secret_not_env",
-        "backend/tests/test_platform_commerce_contract.py::test_facade_has_every_legacy_commerce_url",
+        "integration/legacy/backend_tests/test_mapstore_boundary.py::test_erp_navigation_separates_traditional_commerce_from_extensions",
+        "integration/legacy/backend_tests/test_erp_api.py::test_erp_requires_auth",
+        "integration/legacy/backend_tests/test_erp_api.py::test_erp_member_cannot_mutate_inventory",
+        "integration/legacy/backend_tests/test_erp_api.py::test_erp_fulfillment_batch_and_ship",
+        "integration/legacy/backend_tests/test_erp_reliability.py::test_outbox_enqueue_is_idempotent",
+        "integration/legacy/backend_tests/test_erp_reliability.py::test_oversell_rejected_no_movement",
+        "integration/legacy/backend_tests/test_erp_reliability.py::test_ship_rolls_back_on_failure",
+        "integration/legacy/backend_tests/test_payment_channels.py::test_create_encrypts_and_never_echoes_plaintext",
+        "integration/legacy/backend_tests/test_payment_channels.py::test_missing_master_key_refuses_secret_not_degrades",
+        "integration/legacy/backend_tests/test_payment_routing.py::test_named_provider_loads_db_secret_not_env",
+        "integration/legacy/backend_tests/test_platform_commerce_contract.py::test_facade_has_every_legacy_commerce_url",
     ]
     test_command = [PYTEST, "-q", "--no-cov", *test_nodes]
     test_code, _test_output = run(test_command, timeout=240)
@@ -211,8 +211,9 @@ def main() -> int:
     release_env = os.environ.copy()
     for secret_or_target in (
         "SHOP_BASE_URL", "SHOP_PUBLIC_URL", "STRIPE_SHOP_KEY",
-        "STRIPE_SHOP_WEBHOOK_SECRET", "SMTP_HOST", "SMTP_FROM",
-        "PLATFORM_ADMIN_EMAILS", "SMTP_USER", "SMTP_PASSWORD",
+        "STRIPE_SHOP_WEBHOOK_SECRET", "COMMERCE_SMTP_HOST",
+        "COMMERCE_SMTP_FROM", "COMMERCE_PLATFORM_ADMIN_EMAILS",
+        "COMMERCE_SMTP_USER", "COMMERCE_SMTP_PASSWORD",
     ):
         release_env.pop(secret_or_target, None)
     release_code, release_output = run(

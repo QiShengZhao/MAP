@@ -5,15 +5,15 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import uuid4
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import case, select, update, func, or_
 from sqlalchemy.exc import IntegrityError
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
-from thor_platform.config import settings
-from thor_platform.db_base import uid
+from MAPstore.core.config import settings
+from MAPstore.core.db_base import uid
 from MAPstore.backend.domain.marketing_models import MarketingSegment, MarketingTemplate, MarketingTemplateRevision, MarketingCampaign, MarketingFlow, FlowEnrollment, MarketingEvent, MarketingDelivery, MarketingConsent, MarketingConsentHistory, MarketingProviderFeedbackReceipt
 from MAPstore.backend.domain.erp_models import CrmContact, ErpAuditEvent
 from MAPstore.services.shop_erp.audit import record_audit
@@ -362,9 +362,10 @@ class ProviderFeedbackIn(BaseModel):
 class InternalProviderFeedbackIn(ProviderFeedbackIn):
     tenant_id: str = Field(min_length=1, max_length=36)
 
-def verify_internal(x_internal_token: str = Header(...)):
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")):
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
 
 def _contact_id(tenant_id: str, email: str) -> str:
     from uuid import NAMESPACE_URL, uuid5

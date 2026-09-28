@@ -2,7 +2,7 @@ import logging
 from datetime import datetime
 import stripe
 from sqlalchemy import select
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.models import BillingAccount, Tenant, TenantPolicy
 
 log = logging.getLogger("billing")

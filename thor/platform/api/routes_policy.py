@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from thor_platform.db import get_db
+from thor.core.db import get_db
 from thor.api.deps import get_auth, require_admin
 from thor.platform_services.policy import PolicyService
 

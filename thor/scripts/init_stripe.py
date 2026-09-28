@@ -1,6 +1,6 @@
 # 幂等创建 Stripe 产品/阶梯价格/年月付/席位价/优惠券
 import stripe
-from thor_platform.config import settings
+from thor.core.config import settings
 
 stripe.api_key = settings.STRIPE_API_KEY
 

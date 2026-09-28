@@ -25,7 +25,7 @@ def test_catalog_crawler_source_and_image_are_commerce_owned():
              if isinstance(node, ast.ImportFrom)]
     names += [alias.name for node in ast.walk(tree)
               if isinstance(node, ast.Import) for alias in node.names]
-    assert not any(name == "thor" or name.startswith(("thor.", "thor_platform"))
+    assert not any(name == "thor" or name.startswith(("thor.", "thor.core"))
                    for name in names)
     for name in ("main.py", "seo.py"):
         assert "from MAPstore.services.shop_catalog.ai_crawler import" in (
@@ -62,17 +62,27 @@ def test_commerce_crawler_ua_and_middleware_contract(monkeypatch):
     assert "X-AI-Crawler-Detected" not in browser.headers
 
 
+def test_commerce_ga_credentials_ignore_generic_thor_environment(monkeypatch):
+    crawler = _module()
+    monkeypatch.setenv("GA_MEASUREMENT_ID", "G-thor")
+    monkeypatch.setenv("GA_API_SECRET", "thor-secret")
+    monkeypatch.setattr(crawler.settings, "COMMERCE_GA_MEASUREMENT_ID", "G-commerce")
+    monkeypatch.setattr(crawler.settings, "COMMERCE_GA_API_SECRET", "commerce-secret")
+
+    assert crawler._ga_credentials() == ("G-commerce", "commerce-secret")
+
+
 async def test_commerce_crawler_ga_no_credentials_is_noop(monkeypatch):
     crawler = _module()
-    monkeypatch.delenv("GA_MEASUREMENT_ID", raising=False)
-    monkeypatch.delenv("GA_API_SECRET", raising=False)
+    monkeypatch.setattr(crawler.settings, "COMMERCE_GA_MEASUREMENT_ID", "")
+    monkeypatch.setattr(crawler.settings, "COMMERCE_GA_API_SECRET", "")
     await crawler.send_ga_crawler_event("GPTBot", "/store/", "GET", 200, 3.0)
 
 
 async def test_commerce_crawler_ga_failure_never_logs_secret(monkeypatch, caplog):
     crawler = _module()
-    monkeypatch.setenv("GA_MEASUREMENT_ID", "G-test")
-    monkeypatch.setenv("GA_API_SECRET", "secret-marker-not-for-log")
+    monkeypatch.setattr(crawler.settings, "COMMERCE_GA_MEASUREMENT_ID", "G-test")
+    monkeypatch.setattr(crawler.settings, "COMMERCE_GA_API_SECRET", "secret-marker-not-for-log")
 
     class FailingClient:
         def __init__(self, **kwargs):

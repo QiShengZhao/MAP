@@ -21,8 +21,8 @@ export function platformCommerceApi(api: ApiClient) {
       api.put<AdminCategory>(`/v1/platform/categories/${id}`, body),
     deletePlatformCategory: (id: string) =>
       api.del<{ ok: boolean }>(`/v1/platform/categories/${id}`),
-    platformOrders: (params?: { status?: string; q?: string }) =>
-      api.get<{ orders: AdminOrder[] }>("/v1/platform/orders", params),
+    platformOrders: (params?: { status?: string; q?: string; limit?: number; offset?: number }) =>
+      api.get<{ orders: AdminOrder[]; total: number }>("/v1/platform/orders", params),
     platformCoupons: () =>
       api.get<{ coupons: AdminCoupon[] }>("/v1/platform/coupons"),
     createPlatformCoupon: (body: Partial<AdminCoupon>) =>

@@ -46,7 +46,7 @@ let api;
 let vite;
 let browser;
 try {
-  api = start(python, [resolve(acceptanceDir, "pending-checkout-harness.py")], {
+  api = start(python, [resolve(root, "integration/commerce/pending-checkout-harness.py")], {
     PYTHONPATH: `${root}/backend:${root}`,
     MAP_STOREFRONT_ACCEPTANCE_DIR: artifactDir,
     SHOPFRONT_T13_API_PORT: apiPort,

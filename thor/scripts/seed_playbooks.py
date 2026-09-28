@@ -34,7 +34,7 @@ from thor.domain.version_models import (  # noqa: E402
     PlaybookVersion, write_playbook_version)
 from thor.engine.contracts import Playbook  # noqa: E402,F401  typing/契约
 from thor.packs.assembly import build_unified_registry  # noqa: E402
-from thor_platform.db import tenant_session  # noqa: E402
+from thor.core.db import tenant_session  # noqa: E402
 
 
 async def seed(tenant_id: str, created_by: str) -> dict:

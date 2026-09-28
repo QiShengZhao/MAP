@@ -7,8 +7,8 @@ from pathlib import Path
 
 
 FORBIDDEN = {
-    "thor": {"MAPstore", "thor_platform"},
-    "MAPstore": {"thor", "thor_platform"},
+    "thor": {"MAPstore", "thor.core"},
+    "MAPstore": {"thor", "thor.core"},
 }
 
 

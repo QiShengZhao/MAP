@@ -30,7 +30,7 @@ from MAPstore.runtime.auth import AuthContext, get_mcp_auth as get_auth
 from MAPstore.backend.domain.commerce_order_models import (
     Order, OrderItem, RefundRequest, Shipment,
 )
-from thor_platform.db import get_db_for, set_service_context
+from MAPstore.core.database import get_db_for, set_service_context
 from MAPstore.core.db_bindings import ORDER
 
 log = logging.getLogger("shop_order.mcp")

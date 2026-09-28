@@ -37,8 +37,8 @@ from thor.intelligence.dataset.metadata_access import (
     MetadataAccessAuthorizer,
 )
 from thor.api.deps import AuthContext, get_auth
-from thor_platform.db import get_db_for
-from thor_platform.db_bindings import PLATFORM
+from thor.core.db import get_db_for
+from thor.core.db_bindings import PLATFORM
 
 
 router = APIRouter(tags=["dataset-metadata"])

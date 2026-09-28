@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from thor.domain.models import ExecutionInvocation
-from thor_platform.db_base import uid
+from thor.core.db_base import uid
 
 
 class InvocationIdentityError(ValueError):

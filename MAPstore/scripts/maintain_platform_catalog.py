@@ -232,7 +232,7 @@ def main() -> None:
             ensure(child_slug, child_en, child_zh, parent["id"], parent_order * 100 + child_order)
 
     if apply:
-        from thor_platform.simple_cache import invalidate_prefix
+        from MAPstore.core.cache import invalidate_prefix
         asyncio.run(invalidate_prefix("cat:tree:"))
         asyncio.run(invalidate_prefix(f"cat:list:{tenant_id}|"))
         final_payload = request_json("GET", endpoint, headers)

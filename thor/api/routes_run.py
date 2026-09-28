@@ -4,10 +4,10 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, func
-from thor_platform import db as db_mod
-from thor_platform.db import get_db
-from thor_platform.db_bindings import AGENT_CONTROL
-from thor_platform.redis_client import get_redis, redis_client
+from thor.core import db as db_mod
+from thor.core.db import get_db
+from thor.core.db_bindings import AGENT_CONTROL
+from thor.core.redis_client import get_redis, redis_client
 from thor.api.deps import (check_run_access, check_session_access,
                           check_workspace, get_auth)
 from thor.domain.models import Session, Message, Run, RunStatus, RunEvent
@@ -24,7 +24,7 @@ from thor.execution.delegation import (
 )
 from thor.runtime.agents import AgentRegistry
 from thor.platform_services.policy import PolicyService
-from thor_platform.config import settings
+from thor.core.config import settings
 
 router = APIRouter(prefix="/v1", tags=["runs"])
 log = logging.getLogger(__name__)

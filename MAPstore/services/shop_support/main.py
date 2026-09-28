@@ -1,38 +1,52 @@
 """shop-support 微服务 —— 电商客服工单服务。
 
 独立 FastAPI 应用，对外提供 /v1/support/*（登录用户 + 访客工单）。
-数据库与平台共享（应用层拆分），复用 backend 的模型与基础设施。
+数据库会话路由归 Commerce 持有；ORM Base、身份、Redis、观测与发现仍依赖共享平台代码。
 
 启动：uvicorn MAPstore.services.shop_support.main:app --port 8020
 """
 from contextlib import asynccontextmanager
+import asyncio
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.core.db_bindings import SUPPORT
-from thor.governance.readiness import check_readiness
-from thor_platform.observability.tracing import setup_tracing
-from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from MAPstore.core.database import (
+    check_database_readiness, dispose_engines)
+from MAPstore.core.redis_client import get_redis
+from MAPstore.core.tracing import setup_tracing
+from MAPstore.core.http_contract import install_http_contract
+from MAPstore.core.security import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_support import api as support_api
 from MAPstore.services.shop_support import desk_api, buyer_api
 from MAPstore.services.shop_support import internal_api as support_internal
+from MAPstore.services.shop_support.maintenance import sla_breach_loop
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_tracing("shop-support")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from thor_platform.nacos_registry import deregister_app, register_app
+    from MAPstore.core.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-support", port=8012)
-    yield
-    deregister_app(nacos_handle)
+    sla_worker = asyncio.create_task(sla_breach_loop())
+    try:
+        yield
+    finally:
+        sla_worker.cancel()
+        await asyncio.gather(sla_worker, return_exceptions=True)
+        try:
+            deregister_app(nacos_handle)
+        finally:
+            await dispose_engines(SUPPORT)
 
 
 app = FastAPI(title="MAP Shop Support Service", version="1.0.0",
               lifespan=lifespan)
+install_http_contract(app)
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
@@ -63,4 +77,9 @@ async def healthz():
 
 @app.get("/readyz")
 async def readyz():
-    return await check_readiness(SUPPORT)
+    await check_database_readiness(SUPPORT)
+    try:
+        await (await get_redis()).ping()
+    except Exception as exc:
+        raise HTTPException(503, "dependencies unavailable") from exc
+    return {"ok": True}

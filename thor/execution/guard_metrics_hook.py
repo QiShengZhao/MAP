@@ -35,7 +35,7 @@ from typing import Mapping, Sequence
 
 from thor.engine.rsi.guard_metrics import (GuardMetric, GuardVerdict,
                                            evaluate_guard_metrics)
-from thor_platform.redis_client import redis_client
+from thor.core.redis_client import redis_client
 
 log = logging.getLogger("guard-metrics-hook")
 

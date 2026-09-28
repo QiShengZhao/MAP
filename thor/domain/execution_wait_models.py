@@ -8,7 +8,7 @@ from sqlalchemy import (CheckConstraint, DateTime, Index, Integer, JSON,
                         String, Text, UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from thor_platform.db_base import Base, now, uid
+from thor.core.db_base import Base, now, uid
 
 
 class ExecutionWait(Base):

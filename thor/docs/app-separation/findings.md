@@ -1,10 +1,32 @@
 # Thor / Commerce 拆分：现状发现
 
+## 2026-09-28 六块收口事实
+
+- 独立人类身份仅由 Commerce identity 权威实时验权，未再保留 Thor JWT fallback；默认部署独立 Identity/Redis/DB。
+- SellerShop 属 Catalog，Commerce 用户与自营授权属 Identity；Catalog/Order 同事务持久管理审计，网关汇总 scoped owner DTO，故障不返回空成功。
+- 注册 Signals/Outcome 有分离凭据、绑定/策略、ERP provenance、持久游标/去重；真实 PostgreSQL16+Redis+HTTP 重启和 Outcome 幂等测试通过。
+- asyncpg 无法把带时区绑定有效期写入冻结的 naive DateTime：改 storage boundary UTC 归一化，read 恢复 aware，不修改旧 baseline。
+- Review 揭示 MCP store_access、provider callback 误入人工鉴权、Unicode audit limit、ensure-self 唯一冲突及镜像依赖遗漏，已修复。policy/trigger/column ACL/definer/enum 安全门禁已在真实 PG 定向复现并验证修复，也包含在最终完整owner命令，不能只检查对象名字。
+- Adoption 的 EXPLAIN 不等于“不执行函数”：IMMUTABLE 和自定义 typinput 可在规划/解析阶段运行。核验只对已验证的冻结期望表达式使用 builtin typed record，installed/catalog SQL 不送 planner，命名 enum 先查 namespace/kind/labels；表达式/类型漂移拒绝数据扫描和证书。真实攻击与合法基线用例最终结果见交付记录。
+- Docker PostgreSQL initdb 先启动临时 Unix server；`pg_isready` 未指定 TCP 可提前成功。fixture 必须查真实 TCP 后读取版本，不能把 server closed 当成业务测试失败，也不能跳过这类测试。前端批量 SSR helper 的无用浏览器优化也可能在 close 后写缓存；`configResolved`并行，post钩子不提供完成屏障。测试helper已按Vite8 resolveConfig完成后/环境构造前、Vite5 configureServer/optimizer初始化前禁用，保留caller hooks、SSR加载与清理断言。
+- 最终完整owner证据：Thor1786 passed、原SQLite skip1（有默认执行PG16补证据）、源码57.24%；Commerce1170 passed、无skip/deselection、源码40.52%，均exit0。源码40%门禁与engine受保护断言未放宽。
+- 发布review发现Thor没有owner锁文件，导致npm ci直接失败；补完整Linux-native/integrity锁文件后干净目录安装/typecheck/route/build通过。CI文本substring会把comment/echo/here-doc当门禁；改为验证无条件可执行命令/工作目录/先后顺序，反例通过，最终静态/CI/purity86通过、前端4/20通过、共享SSR既有组件6通过。Vite5/esbuild开发依赖audit的2漏洞明确记录，未force主版本升级。
+- 0 静态边界违规并不证明镜像启动或已发布。Docker Hub token EOF、未提供生产入口和真实历史备份/冻结收据是实际发布阻断；SMTP 缺失 readiness503 保持 fail closed。
+- 最新证据见[六块交付记录](2026-09-28-six-block-delivery.md)。以下旧数量、路径与待实现项属于过程快照。
+
 ## 已确认要求
 
 - 用户明确要求彻底拆开，不设共享运行包。
 - Thor 和 Commerce 各自拥有源码与运行时；交互经服务接口。
 - 用户进一步确认账号和会话也完全独立，不维持统一登录。
+
+## 2026-09-28 运行契约核对
+
+- Thor billing 的 Shop Waffo/Stripe callback 原先仍调用 `service_client.order_client` 的 unbound 503 stub；现使用远程 Order owner，仍需独立应用服务身份与公网 provider URL 切流。
+- Commerce gateway 原只接 Store/ERP/Shop，不接旧平台管理 facade；现仅恢复明确的 Catalog/Order allowlist，管理身份取 live Commerce identity，平台自营 tenant ID 必须已对账并显式配置。旧 `SellerShop` 管理仍在 Thor Platform DB，Commerce owner 尚未接手，不能代理到错误租户。
+- Commerce Order/Support 的内部维护 handler 已存在但旧 Thor scheduler 卸载后无调度；Owner loop 已接入。Catalog automation 中 `run_fx_reprice` 使用静态兜底汇率，不宜自动改价，当前只调度低库存巡检。
+- `OutcomeSettler` 无 Resolver 曾把已执行决策写为永久 `confounded`，污染拓扑记忆；缺少应用注册现在保留 pending。真实 Commerce Signals 的有状态 feed 仍在 integration，尚未接入持久应用连接器。
+- `PaymentChannel` 顶层类型注解看似未导入，但模块使用延迟注解；Order 主应用导入测试通过，该点不是当前阻断。
 
 ## 代码现状
 
@@ -33,6 +55,10 @@
 - Commerce 的既有 `platform-commerce.contract.mjs` 仍读取旧根级 `webfront/apps/console/src/navigation.tsx`，会因文件已迁入 Thor 目录而 ENOENT；即使改路径也会重新引入跨应用前端源码依赖。该脚本还硬编码旧的 11 条路由，实际是 12。已改为只校验 Commerce 自有路由与当前 12 条事实。
 - Support 模型虽只在 Commerce 包定义，却仍继承 `thor_platform.db_base.Base`；`thor/scripts/split_databases.py`、旧 Alembic 与大量 `backend/tests` 依赖同一 `Base.metadata` 创建/枚举 Commerce 表。因此不能孤立地把 `support_models` 换成新 Base：需先建立 Commerce 自有表注册/基线与测试夹具，再切断旧混合迁移。Support 的专属 schema 发布器不依赖 Thor 源码本身，可先安全移入 Commerce；这一步不证明模型内核独立。
 - `thor/platform/infra/service_client.py` 不只是 HTTP 传输：它还含本地 ORM fallback、Thor 身份表访问与共用配置。Commerce 对它及数个 ERP client 的导入不能用复制文件/机械改 import 解决，否则会把 Thor 权威逻辑重新装入 Commerce。后续需拆为 DTO-only、远程 fail-closed 的 Commerce 客户端，并将身份 RPC 换为 Commerce 自有权威。
+- Commerce 已建立 DTO-only `MAPstore.runtime.service_client.CommerceServiceClient`，并将 ERP→Order、Catalog→ERP marketing 与 Catalog/Order→ERP storefront 三类客户端迁到 Commerce；使用 `COMMERCE_ORDER_SERVICE_URL` / `COMMERCE_ERP_SERVICE_URL`。HTTP token 目前仍是过渡共享协议。`thor.platform.infra.service_client` 仍有 56 条 Commerce 导入位置，其余类含平台身份/本地 ORM fallback，需逐组按 owner 拆，不得整体复制。
+- Storefront DTO regression 已从 `backend/tests/test_erp_storefront_client.py` 迁入 `MAPstore/tests/test_commerce_erp_storefront_client.py`。其余 `backend/tests/` 测试仍包含混合 fixtures，迁移需逐文件判定 Commerce/Thor owner。
+- `MAPstore/services/shop_catalog/storefront_api.py` 的店铺装修分类校验曾通过通用 Thor `catalog_client` RPC 回调 Catalog 自己；Catalog Deployment 未配置自服务 `CATALOG_SERVICE_URL`，该路径会 503。现改为通过 Commerce Catalog session 按租户读取激活分类，并从发布/排期入口传递 session；跨租户绑定仍 fail closed。
+- Catalog storefront 的自营平台 tenant/SellerShop 读取已改用 Commerce-owned `thor_platform_client` DTO，寻址 `THOR_PLATFORM_SERVICE_URL` 并 fail closed；它只调用 Thor owner 的现有 internal API，不在 Commerce 进程导入或回退 Thor 平台 ORM。Thor client 仍留在该模块的 Order promo-rules 路径及其他 Catalog handler，需逐项迁移；当前配置沿用共享 internal token，尚非独立服务身份。
 - Shop SEO 旧测试指向被删除的 `backend/app/static/robots.txt`，实际文件只在 Thor 静态目录；为使 Commerce 入口自有并与 Catalog 镜像一致，需将 Commerce robots 资产放入 `MAPstore/static` 并让 Catalog+网关显式提供，Thor 原文件暂留旧入口。
 - 扩大部署回归时，旧测试仍读取迁移前 `thor/deploy/k8s-shop*.yaml`，镜像名断言沿用 `map-shop-*`，同时把未随 Vite 打包的 `MAPstore/webfront/apps/shopfront/acceptance` Python 验收工具当作浏览器源码扫描，导致 7 项失败。测试路径/命名改为当前 Commerce 部署事实，密钥扫描只排除该单一非交付目录，没有跳过前端源码或静态资产。
 - Order/ERP 与产品类型发布器原位于 `thor/scripts/`，Commerce 镜像 COPY 前者及 Thor 的 `owned_schema.py`；迁入 `MAPstore/scripts/` 和 `MAPstore/core/` 后，仍通过 `thor_platform.db_base.Base` 与混合 `db_bindings` 读取 Commerce 表元数据。这是所有权迁移，不是独立迁移基线。扩大 storefront schedule 测试还暴露 0193/0196/0205 三处指向已删除 `backend/alembic` 的历史路径，真实历史仍在 `thor/alembic`；测试路径已校正，但长期应按设计拆分迁移基线。

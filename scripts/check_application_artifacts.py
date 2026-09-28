@@ -61,8 +61,8 @@ def scan_repository(root):
     root = Path(root)
     violations = []
     forbidden = {
-        "thor": {"MAPstore", "thor_platform"},
-        "MAPstore": {"thor", "thor_platform"},
+        "thor": {"MAPstore", "thor.core"},
+        "MAPstore": {"thor", "thor.core"},
     }
     for owner, blocked in forbidden.items():
         for path in (root / owner).rglob("Dockerfile*"):

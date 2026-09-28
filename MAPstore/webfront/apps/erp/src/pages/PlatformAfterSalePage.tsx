@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, EmptyState, Spinner } from "@shop/shared";
 import { useCommerceAuth } from "../commerceAuth";
-import { erpApi, type PlatformAuditEvent, type PlatformRefundRequest, type PlatformReturnRequest } from "../api";
+import { erpApi, refundDecisionReason, type PlatformAuditEvent, type PlatformRefundRequest, type PlatformReturnRequest } from "../api";
 import { QueryError } from "../components/QueryError";
 import { Card, fmtTime, PageHeader, useToast } from "../components/ui";
 
@@ -21,6 +21,7 @@ export function PlatformAfterSalePage() {
   const client = useQueryClient();
   const [kind, setKind] = useState<"all" | "refund" | "return">("all");
   const [status, setStatus] = useState("pending");
+  const [refundError, setRefundError] = useState("");
   const nativeStatus = status === "pending" ? ["pending", "requested"] : [status, status];
   const query = useQuery({
     queryKey: ["platform-after-sales", kind, status],
@@ -30,8 +31,10 @@ export function PlatformAfterSalePage() {
         kind === "return" ? Promise.resolve({ refund_requests: [] as PlatformRefundRequest[] }) : api.platformRefundRequests(nativeStatus[0]),
         kind === "refund" ? Promise.resolve({ returns: [] as PlatformReturnRequest[] }) : api.platformReturnRequests(nativeStatus[1]),
       ]);
-      const audit = await api.platformAfterSalesAudit();
-      return { refund: refund.refund_requests, returned: returned.returns, audit: audit.events };
+      const tenants = [...new Set([...refund.refund_requests, ...returned.returns].map(row => row.tenant_id))];
+      const feeds = await Promise.all(tenants.map(tenant => api.platformAfterSalesAudit(tenant)));
+      const audit = feeds.flatMap(feed => feed.events).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      return { refund: refund.refund_requests, returned: returned.returns, audit };
     },
   });
   const invalidate = () => client.invalidateQueries({ queryKey: ["platform-after-sales"] });
@@ -47,6 +50,17 @@ export function PlatformAfterSalePage() {
       ...query.data.returned.map((row: PlatformReturnRequest) => ({ kind: "return" as const, row })),
     ].sort((a, b) => new Date(b.row.created_at).getTime() - new Date(a.row.created_at).getTime());
   }, [query.data]);
+  const reviewRefund = (row: PlatformRefundRequest, action: "approve" | "reject") => {
+    setRefundError("");
+    const input = window.prompt(action === "approve" ? "请输入平台退款审核原因（必填，最多1000字符）" : "请输入拒绝退款原因（必填，最多1000字符）", "");
+    if (input === null) return;
+    let reason: string;
+    try { reason = refundDecisionReason(input); }
+    catch (error) { setRefundError(error instanceof Error ? error.message : "退款审核原因无效"); return; }
+    const confirmation = action === "approve" ? `确认执行 ${row.order_no} 的真实退款？` : `确认拒绝 ${row.order_no} 的退款申请？`;
+    if (!window.confirm(confirmation)) return;
+    (action === "approve" ? approveRefund : rejectRefund).mutate({ id: row.id, reason });
+  };
   const approveReturnRequest = (row: PlatformReturnRequest) => {
     let address = row.return_address ?? {};
     if (!Object.keys(address).length) {
@@ -60,13 +74,14 @@ export function PlatformAfterSalePage() {
   const renderRow = (item: QueueRow) => {
     if (item.kind === "refund") {
       const row = item.row;
-      return <tr key={`refund-${row.id}`} className="border-t border-border/60"><td className="px-4 py-3"><div className="font-medium">退款</div><div className="font-mono text-xs text-dim">{row.id}</div></td><td className="px-4 py-3 font-mono text-xs">{row.tenant_id}</td><td className="px-4 py-3">{row.order_no || row.order_id}</td><td className="px-4 py-3"><div>{row.amount_cents} cents</div><div className="max-w-[220px] truncate text-xs text-dim" title={row.reason}>{row.reason || "未填写理由"}</div></td><td className="px-4 py-3"><span className="rounded-full bg-surface px-2 py-0.5 text-xs">{LABELS[row.status] ?? row.status}</span></td><td className="px-4 py-3 text-xs text-dim">{row.reviewed_by ? `${row.reviewed_by} · ${fmtTime(row.reviewed_at)}` : "待审核"}</td><td className="px-4 py-3">{row.status === "pending" ? <div className="flex gap-2"><Button disabled={approveRefund.isPending || rejectRefund.isPending} onClick={() => { const reason = window.prompt("请输入平台审核备注（可选）", "") ?? ""; if (window.confirm(`确认执行 ${row.order_no} 的真实退款？`)) approveRefund.mutate({ id: row.id, reason: reason.trim() }); }}>执行退款</Button><Button disabled={approveRefund.isPending || rejectRefund.isPending} variant="danger" onClick={() => { const reason = window.prompt("请输入拒绝退款原因"); if (!reason?.trim()) { toast.err("拒绝原因不能为空"); return; } if (window.confirm(`确认拒绝 ${row.order_no} 的退款申请？`)) rejectRefund.mutate({ id: row.id, reason: reason.trim() }); }}>拒绝</Button></div> : <span className="text-xs text-dim">已记录</span>}</td></tr>;
+      return <tr key={`refund-${row.id}`} className="border-t border-border/60"><td className="px-4 py-3"><div className="font-medium">退款</div><div className="font-mono text-xs text-dim">{row.id}</div></td><td className="px-4 py-3 font-mono text-xs">{row.tenant_id}</td><td className="px-4 py-3">{row.order_no || row.order_id}</td><td className="px-4 py-3"><div>{row.amount_cents} cents</div><div className="max-w-[220px] truncate text-xs text-dim" title={row.reason}>{row.reason || "未填写理由"}</div></td><td className="px-4 py-3"><span className="rounded-full bg-surface px-2 py-0.5 text-xs">{LABELS[row.status] ?? row.status}</span></td><td className="px-4 py-3 text-xs text-dim">{row.reviewed_by ? `${row.reviewed_by} · ${fmtTime(row.reviewed_at)}` : "待审核"}</td><td className="px-4 py-3">{row.status === "pending" ? <div className="flex gap-2"><Button disabled={approveRefund.isPending || rejectRefund.isPending} onClick={() => reviewRefund(row, "approve")}>执行退款</Button><Button disabled={approveRefund.isPending || rejectRefund.isPending} variant="danger" onClick={() => reviewRefund(row, "reject")}>拒绝</Button></div> : <span className="text-xs text-dim">已记录</span>}</td></tr>;
     }
     const row = item.row;
     return <tr key={`return-${row.id}`} className="border-t border-border/60"><td className="px-4 py-3"><div className="font-medium">退货</div><div className="font-mono text-xs text-dim">{row.rma_no}</div></td><td className="px-4 py-3 font-mono text-xs">{row.tenant_id}</td><td className="px-4 py-3">{row.order_no || row.order_id}</td><td className="px-4 py-3"><span className="max-w-[220px] truncate text-xs text-dim" title={row.reason}>{row.reason || "未填写理由"}</span></td><td className="px-4 py-3"><span className="rounded-full bg-surface px-2 py-0.5 text-xs">{LABELS[row.status] ?? row.status}</span></td><td className="px-4 py-3 text-xs text-dim">{row.audit?.actor_id ? `${row.audit.actor_id} · ${fmtTime(row.audit.decided_at)}` : "待审核"}</td><td className="px-4 py-3">{row.status === "requested" ? <div className="flex gap-2"><Button disabled={approveReturn.isPending || rejectReturn.isPending} onClick={() => approveReturnRequest(row)}>通过</Button><Button disabled={approveReturn.isPending || rejectReturn.isPending} variant="danger" onClick={() => { const reason = window.prompt("请输入拒绝退货原因"); if (!reason?.trim()) { toast.err("拒绝原因不能为空"); return; } if (window.confirm(`确认拒绝 ${row.rma_no || row.order_no} 的退货申请？`)) rejectReturn.mutate({ id: row.id, reason: reason.trim() }); }}>拒绝</Button></div> : <span className="text-xs text-dim">已记录</span>}</td></tr>;
   };
   return <div className="mx-auto max-w-7xl space-y-4">
     <PageHeader title="平台售后审核" desc="平台管理员处理跨商家的真实退款与退货申请；不虚构收入、工单或纠纷数据。" />
+    {refundError && <p role="alert" className="rounded-lg border border-err/25 bg-err/5 px-4 py-3 text-sm text-err">{refundError}</p>}
     <Card bodyClass="p-4"><div className="flex flex-wrap items-center gap-2">
       <select aria-label="售后类型" className="rounded-md border border-border bg-panel px-2 py-1.5 text-sm" value={kind} onChange={e => setKind(e.target.value as typeof kind)}><option value="all">退款与退货</option><option value="refund">退款申请</option><option value="return">退货申请</option></select>
       <select aria-label="售后状态" className="rounded-md border border-border bg-panel px-2 py-1.5 text-sm" value={status} onChange={e => setStatus(e.target.value)}><option value="pending">待处理</option><option value="approved">已通过</option><option value="rejected">已拒绝</option><option value="">全部状态</option></select>

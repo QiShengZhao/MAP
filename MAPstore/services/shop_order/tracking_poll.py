@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from thor_platform.config import settings
-from thor_platform import db as db_mod
+from MAPstore.core.config import settings
+from MAPstore.core import database as db_mod
 from MAPstore.core.db_bindings import ORDER
 from MAPstore.backend.domain.commerce_order_models import (
     Order, Shipment, TrackingEvent, tracking_event_fingerprint)

@@ -10,7 +10,7 @@ from thor.domain.models import (AgentDef, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
 from thor.execution.workflow import (WorkflowEngine, WorkflowGraph,
                                    WorkflowValidationError)
-from thor_platform.redis_client import redis_client
+from thor.core.redis_client import redis_client
 from thor.runtime.tools import ToolRegistry
 from thor.scheduling.queue import RunQueue
 

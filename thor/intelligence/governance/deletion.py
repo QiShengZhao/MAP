@@ -95,9 +95,9 @@ from sqlalchemy import delete, func, select
 
 from thor.domain.models import MemoryItem, Message, RunEvent, uid
 from thor.data.eventbus.schemas import ENV_VALUES
-from thor_platform import db as db_mod
+from thor.core import db as db_mod
 from thor.data import lake
-from thor_platform.db_bindings import PLATFORM
+from thor.core.db_bindings import PLATFORM
 from thor.intelligence.governance.retention import _DENYLIST_KEYWORDS
 
 log = logging.getLogger("governance.deletion")
@@ -205,7 +205,7 @@ PG_TARGETS: tuple[PgTarget, ...] = (
         note="红线（outcome）,同上"),
 
     # ---- 已知缺口（如实记录,不是穷举）：PG 四个逻辑库里带 tenant_id 的
-    # 表还有约 70+ 张（见 thor_platform.db_bindings.TABLE_DB）,本批次没有对
+    # 表还有约 70+ 张（见 thor.core.db_bindings.TABLE_DB）,本批次没有对
     # 全部逐张分类——那是一个独立的、需要跨多个业务域负责人签字的普查
     # 任务,不是本任务能在文件边界内单方面完成的。本计划因此**不是**租户
     # 数据的完整清单,``DeletionPlan`` 的 ``known_incomplete=True`` 字段
@@ -243,7 +243,7 @@ DORIS_TENANT_SCOPED_TABLES: tuple[str, ...] = (
 
 # 已知不能套用同一模式的 Doris 表（如实记录,不是遗漏）：
 #   dim_user：无 tenant_id 列——用户可能跨租户共享成员身份（见
-#     thor_platform.db_bindings 对 tenant_members 的归属注释）,删除前必须先
+#     thor.core.db_bindings 对 tenant_members 的归属注释）,删除前必须先
 #     经 PG tenant_members 反查该租户名下的用户 id、且确认这些用户不属于
 #     其它租户才能删,本批次不处理。
 #   dim_model / dim_model_version / dim_tool / dim_application：全局目录,

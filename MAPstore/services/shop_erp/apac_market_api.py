@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp import apac_market as apac
 

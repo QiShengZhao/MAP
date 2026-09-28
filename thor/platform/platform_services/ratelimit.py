@@ -8,8 +8,8 @@ from __future__ import annotations
 import time
 from collections import defaultdict, deque
 
-from thor_platform.config import settings
-from thor_platform.redis_client import redis_client
+from thor.core.config import settings
+from thor.core.redis_client import redis_client
 
 
 class RateLimitUnavailable(RuntimeError):

@@ -4,14 +4,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
-from thor_platform.config import settings
-from thor_platform.db import get_db_for
+from MAPstore.core.config import settings
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpAuditEvent
+from MAPstore.services.shop_erp.connector_api import (
+    OutcomeConnectorGrant, authorize_outcome_connector)
 from MAPstore.services.shop_erp.events import (
     dead_letter_events, enqueue_event, enqueue_price_changed, replay_event,
 )
@@ -21,9 +23,10 @@ router = APIRouter(prefix="/internal/erp/events", tags=["internal-erp-events"])
 get_db_erp = get_db_for(ERP)
 
 
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
 
 
 class PriceChangedIn(BaseModel):
@@ -183,8 +186,10 @@ async def price_changed(req: PriceChangedIn, db=Depends(get_db_erp)):
     return {"enqueued": req.old_cents != req.new_cents}
 
 
-@router.post("/decision-settled", dependencies=[Depends(verify_internal)])
-async def decision_settled(req: DecisionSettledIn, db=Depends(get_db_erp)):
+@router.post("/decision-settled")
+async def decision_settled(req: DecisionSettledIn, request: Request,
+                          grant: OutcomeConnectorGrant = Depends(authorize_outcome_connector),
+                          db=Depends(get_db_erp)):
     """Idempotently materialize a Platform outcome in the ERP outbox.
 
     Scope fields are checked twice (request envelope and frozen payload) so a
@@ -196,13 +201,23 @@ async def decision_settled(req: DecisionSettledIn, db=Depends(get_db_erp)):
         raise HTTPException(422, "payload tenant_id does not match envelope")
     if payload.get("decision_id") != req.decision_id:
         raise HTTPException(422, "payload decision_id does not match envelope")
+    if req.tenant_id != grant.tenant_id or payload.get("env") != grant.env:
+        raise HTTPException(422, "outcome payload does not match connector scope")
     expected_key = f"decision.settled:{req.decision_id}:{payload.get('window', '')}"
-    if req.idempotency_key != expected_key:
+    if req.idempotency_key != expected_key or request.headers["Idempotency-Key"] != req.idempotency_key:
         raise HTTPException(422, "invalid decision.settled idempotency key")
+    # Persist the authenticated app scope without changing the frozen H2 fields.
+    # A replay cannot reuse the tenant/key under a new grant/application.
+    payload["outcome_provenance"] = grant.model_dump(exclude={"secret_ref"})
     event = await enqueue_event(
         db, tenant_id=req.tenant_id, event_type="decision.settled",
         idempotency_key=req.idempotency_key,
         aggregate_type="agent_decision", aggregate_id=req.decision_id,
         payload=payload)
+    if (event is None or event.event_type != "decision.settled"
+            or event.aggregate_type != "agent_decision" or event.aggregate_id != req.decision_id
+            or event.payload != payload):
+        await db.rollback()
+        raise HTTPException(409, "idempotency key already belongs to a different outcome")
     await db.commit()
     return {"enqueued": True, "event_id": event.id if event else ""}

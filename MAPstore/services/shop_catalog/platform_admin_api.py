@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.domain.catalog_models import (FxRate, OpsAutomationRun,
     PlatformContent, Product, ProductVariant, ShopCategory, ProductReview,
     ShopBlogPost, ShopNewsletterSubscriber, ShopReferral, ShopImage,
@@ -18,18 +18,24 @@ from MAPstore.services.shop_catalog.content_products_api import (
     _public_links, _reference_public)
 from MAPstore.services.shop_catalog.content_governance_api import (
     next_platform_content_status)
-from thor_platform.db import get_db_for
+from MAPstore.runtime.management_audit import (
+    decision_text, get_management_db_for, legacy_audit_feed, management_actor,
+    record_management_event,
+)
 from MAPstore.core.db_bindings import CATALOG
-from thor.platform.infra.service_client import order_client
+from MAPstore.runtime.order_client import order_client
 
 
 router = APIRouter(prefix="/internal/platform-admin", tags=["internal-platform-admin"])
-get_db = get_db_for(CATALOG)
 
 
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                   x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
+
+
+get_db = get_management_db_for(CATALOG, verify_internal)
 
 
 def _blog_public(row: ShopBlogPost) -> dict:
@@ -277,6 +283,21 @@ async def catalog_admin_dispatch(path: str, request: Request,
             and "application/json" in request.headers.get("content-type", "")
             else {})
 
+    audit_resources = {"reviews": (ProductReview, "product_review"),
+                       "content-governance": (ShopBlogPost, "shop_blog_post"),
+                       "content-products": (ShopBlogPost, "shop_blog_post")}
+    if method == "GET" and parts and parts[0] in audit_resources and parts[-1] == "audit":
+        model, kind = audit_resources[parts[0]]
+        if len(parts) == 2:
+            return await legacy_audit_feed(db, CATALOG, request, entity_types=(kind,))
+        if len(parts) == 3:
+            row = await db.get(model, parts[1])
+            tenant = request.query_params.get("tenant_id", "")
+            if row is None and not tenant:
+                raise HTTPException(404, "entity not found; tenant_id required for retained audits")
+            return await legacy_audit_feed(db, CATALOG, request, entity_types=(kind,),
+                                           entity_id=parts[1], tenant_id=row.tenant_id if row else tenant)
+
     if parts == ["data-health"] and method == "GET":
         return await _catalog_data_health(db, tid)
     if parts == ["data-health", "seed-baseline"] and method == "POST":
@@ -514,14 +535,16 @@ async def catalog_admin_dispatch(path: str, request: Request,
             if not row:
                 raise HTTPException(404, "content not found")
             action = parts[2]
-            reason = str(body.get("reason") or "").strip()
-            if not reason:
-                raise HTTPException(422, "content decision reason is required")
+            reason = decision_text(body.get("reason"), required=True)
             before = row.status
             row.status = next_platform_content_status(row.status, action)
             target = row.status
             if target == "published":
                 row.published_at = datetime.utcnow()
+            record_management_event(
+                db, tenant_id=row.tenant_id, entity_type="shop_blog_post", entity_id=row.id,
+                action=f"content.{action}", before={"status": before},
+                after={"status": target}, reason=reason)
             await db.commit()
             return {**(await governance(row)), "decision_reason": reason,
                     "previous_status": before}
@@ -845,6 +868,9 @@ async def catalog_admin_dispatch(path: str, request: Request,
                 ProductReview.id == parts[1]))
             if not row:
                 raise HTTPException(404, "review not found")
+            record_management_event(
+                db, tenant_id=row.tenant_id, entity_type="product_review", entity_id=row.id,
+                action="platform_review.deleted", before={"status": row.status}, after={})
             await db.delete(row)
             await db.commit()
             return {"ok": True, "id": row.id}
@@ -856,15 +882,17 @@ async def catalog_admin_dispatch(path: str, request: Request,
             target = str(body.get("status") or body.get("action") or "").strip()
             if target not in {"published", "rejected"}:
                 raise HTTPException(422, "review status must be published or rejected")
-            reason = str(body.get("reason") or "").strip()
-            if not reason:
-                raise HTTPException(422, "review decision reason is required")
+            reason = decision_text(body.get("reason"), required=True)
             if row.status != "pending":
                 raise HTTPException(409, "review has already been moderated")
+            before = row.status
             row.status = target
-            row.reviewed_by = request.headers.get(
-                "x-platform-admin-id", "platform-admin")
+            row.reviewed_by = management_actor(db).actor_id
             row.updated_at = datetime.utcnow()
+            record_management_event(
+                db, tenant_id=row.tenant_id, entity_type="product_review", entity_id=row.id,
+                action="platform_review.moderated", before={"status": before},
+                after={"status": target}, reason=reason)
             await db.commit()
             return {**(await _review_snapshot(row)), "ok": True,
                     "decision_reason": reason}

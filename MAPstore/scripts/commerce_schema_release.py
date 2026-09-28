@@ -34,15 +34,15 @@ REPOSITORY = COMMERCE_ROOT.parent
 # image also has a lightweight `/srv/MAPstore` tree.
 sys.path.insert(0, str(REPOSITORY))
 
-from sqlalchemy import (CheckConstraint, UniqueConstraint, bindparam, inspect, text)  # noqa: E402
+from sqlalchemy import (CheckConstraint, String, UniqueConstraint, bindparam, inspect, text)  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable  # noqa: E402
 
-from thor_platform.db_base import Base  # noqa: E402
-from thor_platform.db_bindings import ERP, ORDER, tables_of  # noqa: E402
-from MAPstore.core.owned_schema import apply_owner_scoped_rls, owner_scoped_rls_issues  # noqa: E402
-from thor_platform.observability.t15_signal_outbox import T15SignalOutbox  # noqa: F401,E402
+from MAPstore.core.db_base import Base  # noqa: E402
+from MAPstore.core.db_bindings import ERP, ORDER, tables_of  # noqa: E402
+from MAPstore.core.owned_schema import apply_owner_scoped_rls  # noqa: E402
+from MAPstore.backend.domain.t15_signal_outbox import T15SignalOutbox  # noqa: F401,E402
 
 # Register only commerce model metadata.  Do not import app.domain (its package
 # initializer registers platform/Agent authority models) or the ``agent``
@@ -52,10 +52,10 @@ from thor_platform.observability.t15_signal_outbox import T15SignalOutbox  # noq
 # catalog DDL.
 from MAPstore.backend.domain import (  # noqa: F401,E402
     c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
-    commerce_order_models, d3_inventory_integrity, d4_openapi_models,
+    commerce_order_models, content_product_models, d3_inventory_integrity, d4_openapi_models,
     d6_data_transfer, e1_notifications, e2_customers, e3_b2b, e4_apac,
     erp_models, fulfillment_saga_models, marketing_models, order_event_models,
-    order_models,
+    order_models, support_models, seller_models, management_audit_models,
 )
 
 
@@ -431,6 +431,8 @@ async def _grant_owner_runtime(conn, target: ReleaseTarget) -> None:
         await conn.execute(text(
             f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "{table}" '
             f'TO "{role}"'))
+    from MAPstore.core.audit_storage import harden_audit_grants
+    await harden_audit_grants(conn, target.domain)
 
     statement = text("""
         SELECT seq.relname
@@ -536,11 +538,18 @@ async def _runtime_role_issues(conn, target: ReleaseTarget) -> list[str]:
         WHERE n.nspname = 'public'
           AND c.relkind = 'r'
           AND c.relname IN :table_names
-          AND NOT has_table_privilege(:role, c.oid, 'SELECT,INSERT,UPDATE,DELETE')
-    """).bindparams(bindparam("table_names", expanding=True))
+          AND (NOT has_table_privilege(:role, c.oid, 'SELECT')
+               OR NOT has_table_privilege(:role, c.oid, 'INSERT')
+               OR (c.relname NOT IN :append_only_names
+                   AND (NOT has_table_privilege(:role, c.oid, 'UPDATE')
+                        OR NOT has_table_privilege(:role, c.oid, 'DELETE'))))
+    """).bindparams(bindparam("table_names", expanding=True),
+                      bindparam("append_only_names", expanding=True, type_=String()))
+    from MAPstore.core.audit_storage import AUDIT_TABLES
     result = await conn.execute(privileges, {
         "role": target.runtime_role,
         "table_names": list(target.tables),
+        "append_only_names": list(AUDIT_TABLES.get(target.domain, ())),
     })
     issues.extend(f"runtime role lacks DML on {row[0]}" for row in result)
     return issues
@@ -574,13 +583,22 @@ async def apply_target(target: ReleaseTarget) -> dict:
     engine = create_async_engine(target.admin_url)
     try:
         async with engine.begin() as conn:
+            from MAPstore.scripts.commerce_migrate import verify_owner_policy_security
+            issues = await verify_owner_policy_security(
+                conn, target.domain, table_names=target.tables, allow_missing_tables=True)
+            if issues:
+                raise CommerceSchemaReleaseError(
+                    f"{target.domain}: pre-mutation policy/runtime security failed: {issues}")
             await _bootstrap_owner(conn, target)
             hardening = await _receipt_hardening(conn, target, apply=True)
             await apply_owner_scoped_rls(conn, target.tenant_tables)
             await _grant_owner_runtime(conn, target)
             issues = await _schema_contract_issues(conn, target)
-            issues.extend(await owner_scoped_rls_issues(conn, target.tenant_tables))
+            issues.extend(await verify_owner_policy_security(
+                conn, target.domain, table_names=target.tables))
             issues.extend(await _runtime_role_issues(conn, target))
+            from MAPstore.core.audit_storage import audit_storage_issues
+            issues.extend(await audit_storage_issues(conn, target.domain))
             if issues:
                 raise CommerceSchemaReleaseError(
                     f"{target.domain}: owner schema verification failed: {issues}")
@@ -601,9 +619,14 @@ async def verify_target(target: ReleaseTarget) -> dict:
     engine = create_async_engine(target.admin_url)
     try:
         async with engine.connect() as conn:
+            await conn.execute(text("SET TRANSACTION READ ONLY"))
+            from MAPstore.scripts.commerce_migrate import verify_owner_policy_security
             issues = await _schema_contract_issues(conn, target)
-            issues.extend(await owner_scoped_rls_issues(conn, target.tenant_tables))
+            issues.extend(await verify_owner_policy_security(
+                conn, target.domain, table_names=target.tables))
             issues.extend(await _runtime_role_issues(conn, target))
+            from MAPstore.core.audit_storage import audit_storage_issues
+            issues.extend(await audit_storage_issues(conn, target.domain))
             hardening = await _receipt_hardening(conn, target, apply=False)
             if issues:
                 raise CommerceSchemaReleaseError(

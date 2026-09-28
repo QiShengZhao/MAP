@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
-from thor_platform.db import get_db
-from thor_platform.object_storage import object_storage
+from thor.core.db import get_db
+from thor.core.object_storage import object_storage
 from thor.api.deps import check_session_access, get_auth
 from thor.domain.models import Artifact, Session, WorkspaceMember
 

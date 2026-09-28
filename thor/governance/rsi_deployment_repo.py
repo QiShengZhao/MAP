@@ -13,8 +13,8 @@ from sqlalchemy import select
 
 from thor.domain.rsi_models import RsiDeploymentRecord
 from thor.engine.rsi.pacing import DeploymentRecord
-from thor_platform.db import session_for
-from thor_platform.db_bindings import PLATFORM
+from thor.core.db import session_for
+from thor.core.db_bindings import PLATFORM
 
 
 class SqlDeploymentHistoryRepo:

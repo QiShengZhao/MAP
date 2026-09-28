@@ -26,7 +26,7 @@ from thor.api.deps import AuthContext, require_platform_admin
 from thor.domain.annotation_models import DEFAULT_CLAIM_TTL_SECONDS, TASK_TYPES
 from thor.domain.eval_models import EvalRegistryResult
 from thor.governance import annotation_repo as repo
-from thor_platform.db import get_db
+from thor.core.db import get_db
 
 router = APIRouter(prefix="/v1/annotation", tags=["annotation"])
 padm = Depends(require_platform_admin)

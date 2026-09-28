@@ -45,7 +45,7 @@ async function waitForHttp(url) {
   throw new Error(`service health timeout: ${url}`);
 }
 
-const harness = start(python, [resolve(appDir, "acceptance/order-refund-harness.py")], { PYTHONPATH: `${root}/backend:${root}` }, root);
+const harness = start(python, [resolve(root, "integration/commerce/order-refund-harness.py")], { PYTHONPATH: `${root}/backend:${root}` }, root);
 let vite;
 let browser;
 const evidence = { states: [], packages: [], api: {}, console: [], runtime: [], artifact_dir: artifactDir, boundary: "real Order projection; no mock, route interception, deployment, or payment" };

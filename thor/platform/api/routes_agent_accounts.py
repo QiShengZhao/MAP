@@ -14,7 +14,7 @@ from sqlalchemy import select
 from thor.api.deps import AuthContext, require_admin
 from thor.domain.d5_roles import AgentServiceAccount, TENANT_ROLES
 from thor.domain.models import uid
-from thor_platform.db import get_db
+from thor.core.db import get_db
 
 router = APIRouter(prefix="/v1/admin/agent-accounts", tags=["admin-agent"])
 

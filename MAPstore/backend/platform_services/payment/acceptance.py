@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 
 from .base import CheckoutResult, PaymentProvider
 

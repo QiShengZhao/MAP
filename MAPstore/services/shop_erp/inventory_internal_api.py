@@ -7,12 +7,12 @@ returns value DTOs only.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from thor_platform.config import settings
-from thor_platform.db import get_db_for
+from MAPstore.core.config import settings
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpWarehouse
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
@@ -22,9 +22,10 @@ router = APIRouter(prefix="/internal/erp/inventory", tags=["internal-erp-invento
 get_db_erp = get_db_for(ERP)
 
 
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
 
 
 class InventoryLineIn(BaseModel):

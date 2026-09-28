@@ -57,10 +57,18 @@ def _keyring() -> tuple[str, dict[str, str]]:
             raise CommerceTokenConfigError("Commerce JWT keyring is invalid")
         if any(hmac.compare_digest(secret, old) for old in legacy):
             raise CommerceTokenConfigError("Commerce JWT key overlaps legacy authority")
+    if len(set(keys.values())) != len(keys):
+        raise CommerceTokenConfigError("Commerce JWT keyring contains duplicate keys")
     return active, keys
 
 
-def issue_access(user_id: str, tenant_id: str, role: str) -> str:
+def validate_signing_configuration() -> None:
+    """Fail readiness before serving when the Commerce signing authority is absent."""
+    _keyring()
+
+
+def issue_access(user_id: str, tenant_id: str, role: str, *,
+                 commerce_admin: bool = False) -> str:
     """Sign a short-lived token from already-authorized Commerce identity facts."""
     if any(not isinstance(value, str) or not value.strip()
            for value in (user_id, tenant_id, role)):
@@ -70,6 +78,7 @@ def issue_access(user_id: str, tenant_id: str, role: str) -> str:
     return jwt.encode(
         {"iss": ISSUER, "aud": AUDIENCE, "typ": "access",
          "sub": user_id, "tid": tenant_id, "role": role,
+         "commerce_admin": commerce_admin,
          "iat": now, "nbf": now, "exp": now + ACCESS_TTL_SECONDS,
          "jti": uuid.uuid4().hex},
         keys[active], algorithm="HS256", headers={"kid": active},
@@ -89,9 +98,11 @@ def verify_access(token: str) -> dict:
             token, keys[kid], algorithms=["HS256"],
             audience=AUDIENCE, issuer=ISSUER,
             options={"require": ["iss", "aud", "typ", "sub", "tid", "role",
+                                 "commerce_admin",
                                  "iat", "nbf", "exp", "jti"]},
         )
-        if (claims.get("aud") != AUDIENCE or claims.get("typ") != "access" or any(
+        if (claims.get("aud") != AUDIENCE or claims.get("typ") != "access"
+                or not isinstance(claims.get("commerce_admin"), bool) or any(
                 not isinstance(claims.get(name), str) or not claims[name].strip()
                 for name in ("sub", "tid", "role", "jti"))):
             raise jwt.InvalidTokenError("invalid commerce token")

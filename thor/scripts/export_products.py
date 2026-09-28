@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, "/srv")
 
 from sqlalchemy import text  # noqa: E402
-from thor_platform.db import SessionLocal  # noqa: E402
+from thor.core.db import SessionLocal  # noqa: E402
 
 
 async def main() -> None:

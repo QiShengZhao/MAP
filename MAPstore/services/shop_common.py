@@ -10,13 +10,14 @@ from datetime import datetime
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
+from MAPstore.core.database import set_tenant_context
 # Product/ProductVariant 是 catalog 域的表——报价/定价行还在直查（见
 # tests/test_db_boundaries.py 白名单），拆完 order→catalog RPC 后移除
 from MAPstore.backend.domain.commerce_order_models import ShippingZone, ShopCoupon, TaxRule
-from thor_platform.db import get_db, set_tenant_context
-from thor.platform.infra.service_client import catalog_client, order_client, platform_client
-
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
+from MAPstore.runtime.order_client import order_client
 
 async def platform_tenant_id(db) -> str:
     """平台自营租户 id（platform 域数据，经客户端取；不存在则惰性创建）。
@@ -79,7 +80,7 @@ async def resolve_shop_id(db, shop: str | None) -> str:
 # miss 触发跨洋 Neon 查询），Redis 不可用时降级进程内。TTL 300s，
 # 店铺状态变更最多 5 分钟内生效。
 import asyncio as _asyncio
-from thor_platform.simple_cache import get as _cache_get, set as _cache_set
+from MAPstore.core.cache import get as _cache_get, set as _cache_set
 _shopid_locks: dict[str, _asyncio.Lock] = {}
 _SHOPID_TTL = 300.0
 
@@ -108,7 +109,7 @@ async def invalidate_shop_id_cache() -> None:
 
     负结果同样被缓存 300s——不清的话刚通过的店铺前台最长 5 分钟仍 404。
     """
-    from thor_platform.simple_cache import invalidate_prefix
+    from MAPstore.core.cache import invalidate_prefix
     await invalidate_prefix("shopid:")
     _shopid_locks.clear()
 

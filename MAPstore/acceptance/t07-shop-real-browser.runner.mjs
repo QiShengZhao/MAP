@@ -40,7 +40,7 @@ async function waitForHttp(url) {
 
 const processLog = `${artifactDir}/process.log`;
 writeFileSync(processLog, "");
-const harness = start(python, [resolve(acceptanceDir, "t07-shop-harness.py")], { SHOPFRONT_T07_GATEWAY_PORT: gatewayPort }, projectRoot, processLog);
+const harness = start(python, [resolve(projectRoot, "integration/commerce/t07-shop-harness.py")], { SHOPFRONT_T07_GATEWAY_PORT: gatewayPort }, projectRoot, processLog);
 let vite;
 try {
   const readyLine = await waitForReady(harness);

@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 
 log = logging.getLogger(__name__)
 

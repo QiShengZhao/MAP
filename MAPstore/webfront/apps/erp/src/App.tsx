@@ -6,6 +6,7 @@ import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { Layout } from "./components/Layout";
 import { LegacyWorkspaceRedirect } from "./components/LegacyWorkspaceRedirect";
 import { canAccessErpPermission, canAccessErpRoute, ERP_LEGACY_ROUTE_COMPAT } from "./navigation";
+import { canEditOwnStorefront } from "./storefront/permissions";
 
 // Keep the shell, session guard, and redirect rules in the entry chunk. Each
 // operational screen is independently fetched only after its route matches.
@@ -32,7 +33,7 @@ const ToolsPage = lazy(() => import("./pages/ToolsPage").then(m => ({ default: m
 function WorkspaceRoute() {
   const { session } = useAuth();
   const { pathname } = useLocation();
-  const canOpenOwnStorefrontEditor = pathname === "/store/design" && (session?.accountType === "merchant" || session?.accountType === "self_operated");
+  const canOpenOwnStorefrontEditor = pathname === "/store/design" && canEditOwnStorefront(session);
   return session && (canOpenOwnStorefrontEditor || canAccessErpRoute(pathname, session.role, session.isPlatformAdmin)) ? <Outlet /> : <Navigate to="/" replace />;
 }
 
@@ -74,6 +75,8 @@ function ErpHome() {
   const { isPlatformAdmin } = useAuth();
   if (!isPlatformAdmin) return <DashboardPage />;
   return <div className="space-y-6 p-6"><h1 className="text-2xl font-semibold">平台管理工作台</h1><p className="text-dim">审核商家商品、维护公共内容、查看全平台订单并处理平台客服。店铺经营请使用独立的自营或商户账号。</p><div className="grid gap-4 sm:grid-cols-2">{[
+    ["商家与自营商城", "/store?tab=shops"], ["Commerce 用户", "/store?tab=users"],
+    ["支付通道", "/store?tab=payments"], ["提现管理", "/store?tab=payouts"],
     ["商品审核", "/stock?tab=review"], ["公共分类", "/stock?tab=categories"],
     ["全平台订单", "/orders?tab=platform"], ["平台客服", "/customers?tab=support"],
     ["公共内容", "/store?tab=content"],

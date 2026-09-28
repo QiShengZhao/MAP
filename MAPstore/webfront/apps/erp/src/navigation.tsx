@@ -214,6 +214,10 @@ export const ERP_WORKSPACE_TABS: Record<string, ErpWorkspaceTab[]> = {
 
   ],
   "/store": [
+    { key: "shops", label: "商家与自营商城", description: "Commerce 店铺审核、冻结、抽成与自营经营账号授权", permission: "platform.commerce", platformOnly: true },
+    { key: "users", label: "Commerce 用户", description: "Commerce 身份的管理员授权与账号禁用，不影响 Thor 用户", permission: "platform.commerce", platformOnly: true },
+    { key: "payments", label: "支付通道", description: "Commerce 收单通道与密钥配置", permission: "platform.commerce", platformOnly: true },
+    { key: "payouts", label: "提现管理", description: "跨商家提现审批与结算明细", permission: "platform.commerce", platformOnly: true },
     {
       "key": "profile",
       "label": "店铺资料",
@@ -306,6 +310,8 @@ export const ERP_LEGACY_ROUTE_COMPAT: Record<string, string> = {
   "/order-operations": "/orders?tab=operations",
   "/coupons": "/marketing?tab=coupons", "/website": "/store?tab=profile",
   "/settlement": "/store?tab=settlement", "/channels": "/store?tab=channels",
+  "/shops": "/store?tab=shops", "/users": "/store?tab=users",
+  "/payments": "/store?tab=payments", "/payouts": "/store?tab=payouts",
   "/apac-setup": "/store?tab=channels", "/apac-payments": "/store?tab=settlement",
 };
 

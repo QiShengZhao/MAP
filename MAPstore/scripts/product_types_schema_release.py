@@ -15,8 +15,9 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import CreateColumn, CreateTable
 from MAPstore.scripts.commerce_schema_release import Base, _url_identity
-from thor_platform.db_bindings import tables_of
-from MAPstore.core.owned_schema import apply_owner_scoped_rls, owner_scoped_rls_issues
+from MAPstore.core.db_bindings import tables_of
+from MAPstore.core.owned_schema import apply_owner_scoped_rls
+from MAPstore.scripts.commerce_migrate import verify_owner_policy_security
 
 COLUMNS = {
     'catalog': {'products': ('sale_policy', 'sale_review', 'preorder_reserved'), 'product_variants': ('barcode',)},
@@ -55,6 +56,10 @@ async def migrate(conn, domain, apply):
     changed = tuple(COLUMNS[domain]) + NEW_TABLES[domain]
     if not set(changed) <= set(tables_of(domain)):
         raise ValueError('release table ownership mismatch')
+    issues = await verify_owner_policy_security(
+        conn, domain, table_names=changed, allow_missing_tables=apply)
+    if issues:
+        raise ValueError('pre-mutation policy/runtime security failed: ' + '; '.join(issues))
     role = domain + '_runtime'
     safe_role = await conn.scalar(text('SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname=:role'), {'role':role})
     if safe_role is not True:
@@ -107,7 +112,7 @@ async def migrate(conn, domain, apply):
             if not expected_indexes <= actual_indexes: issues.append(name + ': missing unique index')
         granted = await conn.scalar(text("SELECT bool_and(has_table_privilege(:role, :table, privilege)) FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS privilege"), {'role':role,'table':name})
         if not granted: issues.append(name + ': missing runtime grant')
-    issues.extend(await owner_scoped_rls_issues(conn, changed))
+    issues.extend(await verify_owner_policy_security(conn, domain, table_names=changed))
     if issues:
         raise ValueError('; '.join(issues))
     return {'owner':domain,'tables':changed,'verified':True,'applied':apply}
@@ -118,6 +123,8 @@ async def run(command, selected):
         engine = create_async_engine(url, echo=False)
         try:
             async with engine.begin() as conn:
+                if command == 'verify':
+                    await conn.execute(text('SET TRANSACTION READ ONLY'))
                 result = await migrate(conn, domain, command == 'apply-and-verify')
             print(json.dumps(result))
         finally:

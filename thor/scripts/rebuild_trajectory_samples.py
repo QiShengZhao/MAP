@@ -74,7 +74,7 @@ async def _steps_from_db(limit: int, env: str) -> list[list[dict]]:
     from sqlalchemy import select
 
     from thor.domain.models import AgentTrajectory
-    from thor_platform import db as db_mod
+    from thor.core import db as db_mod
 
     async with db_mod.session_factory() as db:
         rows = (await db.scalars(
@@ -86,8 +86,8 @@ async def _steps_from_db(limit: int, env: str) -> list[list[dict]]:
 
 
 async def _steps_from_s3(env: str, date: str, tenant: str) -> list[list[dict]]:
-    from thor_platform.config import settings
-    from thor_platform.object_storage import object_storage
+    from thor.core.config import settings
+    from thor.core.object_storage import object_storage
 
     yyyy, mm, dd = date.split("-")
     prefix = f"trajectories/{env}/"

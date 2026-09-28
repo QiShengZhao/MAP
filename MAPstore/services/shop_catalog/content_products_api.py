@@ -14,9 +14,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from thor_platform.config import settings
-from thor.platform.infra.public_catalog import public_catalog_scope
-from thor.platform.infra.service_client import platform_client
+from MAPstore.core.config import settings
+from MAPstore.core.db_bindings import CATALOG
+from MAPstore.runtime.management_audit import get_management_db_for, record_management_event
+from MAPstore.services.shop_catalog.schema_security import public_catalog_scope
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant, ShopBlogPost
 from MAPstore.backend.domain.content_product_models import ShopBlogProductLink
 from MAPstore.services.shop_catalog.api import (
@@ -36,9 +38,13 @@ admin_router = APIRouter(prefix="/internal/platform-admin/shop/blog",
                          tags=["platform-content-products"])
 
 
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
+
+
+get_db_admin = get_management_db_for(CATALOG, verify_internal)
 
 
 class ProductReferenceIn(BaseModel):
@@ -273,7 +279,7 @@ async def blog_products(slug: str, shop: str | None = Query(None),
 @admin_router.get("/{post_id}/products", dependencies=[Depends(verify_internal)])
 async def admin_blog_products(post_id: str,
                               x_platform_tenant_id: str = Header(...),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_admin)):
     post = await db.scalar(select(ShopBlogPost).where(
         ShopBlogPost.id == post_id,
         ShopBlogPost.tenant_id == x_platform_tenant_id).with_for_update())
@@ -289,7 +295,7 @@ async def admin_blog_products(post_id: str,
 @admin_router.put("/{post_id}/products", dependencies=[Depends(verify_internal)])
 async def replace_admin_blog_products(post_id: str, body: ProductReferencesIn,
                                       x_platform_tenant_id: str = Header(...),
-                                      db=Depends(get_db)):
+                                      db=Depends(get_db_admin)):
     post = await db.scalar(select(ShopBlogPost).where(
         ShopBlogPost.id == post_id,
         ShopBlogPost.tenant_id == x_platform_tenant_id))
@@ -310,5 +316,10 @@ async def replace_admin_blog_products(post_id: str, body: ProductReferencesIn,
             merchant_tenant_id=ref.merchant_tenant_id,
             product_id=ref.product_id, variant_id=ref.variant_id or "",
         ))
+    record_management_event(
+        db, tenant_id=post.tenant_id, entity_type="shop_blog_post", entity_id=post.id,
+        action="content.products.replace", before={"status": post.status},
+        after={"status": post.status}, before_refs=[_reference_public(row) for row in existing],
+        after_refs=[ref.model_dump() for ref in refs])
     await db.commit()
     return {"refs": [ref.model_dump() for ref in refs]}

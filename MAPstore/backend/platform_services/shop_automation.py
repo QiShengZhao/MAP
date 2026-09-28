@@ -263,10 +263,10 @@ async def _emit_price_changed(*, tenant_id: str, product_id: str,
     价格已经改成功了，事件发不出去不该让整个自动化作业失败——那会把一次成功
     的调价变成一次回滚。
     """
-    from thor.platform.infra.erp_events_client import erp_events_client
+    from MAPstore.runtime.erp_events_client import commerce_erp_events_client
 
     try:
-        await erp_events_client.enqueue_price_changed(
+        await commerce_erp_events_client.enqueue_price_changed(
             tenant_id=tenant_id, product_id=product_id,
             old_cents=old_cents, new_cents=new_cents,
             currency=currency, source=source)

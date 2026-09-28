@@ -1,5 +1,5 @@
 import asyncio, json
-from thor_platform.redis_client import redis_client
+from thor.core.redis_client import redis_client
 
 class ApprovalService:
     @staticmethod

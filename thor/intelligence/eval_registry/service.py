@@ -22,7 +22,7 @@ Registry 行的列），不重新计算任何「过 / 不过」的判断，也�
 ``runner.run_suite`` 需要一个 ``Decider``（``Snapshot -> DecisionRecord``
 的可调用对象）才能真的跑起来。全仓目前只有 ``commerce`` 一个 domain 有
 经过测试验证、可安全复用的 live Decider
-（``thor.packs.commerce.cart_recovery.default_decider``，见 ``rsi_round.
+（``integration.commerce.packs.cart_recovery.default_decider``，见 ``rsi_round.
 run_first_rsi_round``/``apply_round`` 的既有用法）——把「给任意 domain
 接一个真实策略/模型」纳入本任务范围，既超出 3B0-3（持久化 + API）的边界，
 也没有可复用的先例可循（SEO pack 目前没有 default_decider）。
@@ -233,17 +233,8 @@ def register_live_decider(domain: str, decider: Decider) -> None:
     _LIVE_DECIDERS[domain] = decider
 
 
-def _register_known_deciders() -> None:
-    try:
-        from thor.packs.commerce.cart_recovery import \
-            default_decider as commerce_decider
-        _LIVE_DECIDERS.setdefault("commerce", commerce_decider)
-    except Exception:  # noqa: BLE001 —— commerce pack 不可用不该拖垮整个
-        # eval API 模块的加载（防守性质，正常环境下不会触发）。
-        pass
-
-
-_register_known_deciders()
+# Application deciders are registered by their connector, never imported from
+# a bundled Commerce simulation pack during Thor startup.
 
 
 # ------------------------------------------------------------ Registry 接线（3B2-3b）
@@ -253,7 +244,7 @@ _register_known_deciders()
 # 拿不出一份——这不是"这个动作查不到"（那是 facts.py 缺失语义场景 1，
 # 显式判 False），是"这次 eval 调用还没接线到统一注册表"（场景 2，退回
 # 过渡期默认值）。目前只有 commerce 域有一份可安全复用的真实注册表：
-# ``thor.packs.commerce.rsi_round.cart_recovery_eval_registry``，装配自
+# ``integration.commerce.packs.rsi_round.cart_recovery_eval_registry``，装配自
 # cart_recovery pack 的工具/信号声明，与该域的 live Decider（同样在
 # cart_recovery.py）是同一条剧本谱系，两者一起注册是自然的。
 
@@ -269,16 +260,7 @@ def register_live_registry(domain: str, registry: ToolRegistry) -> None:
     _LIVE_REGISTRIES[domain] = registry
 
 
-def _register_known_registries() -> None:
-    try:
-        from thor.packs.commerce.rsi_round import cart_recovery_eval_registry
-        _LIVE_REGISTRIES.setdefault("commerce", cart_recovery_eval_registry())
-    except Exception:  # noqa: BLE001 —— 同 _register_known_deciders 的防守
-        # 理由：commerce pack 不可用不该拖垮整个 eval API 模块的加载。
-        pass
-
-
-_register_known_registries()
+# Domain registries likewise arrive from explicit application registration.
 
 
 async def _resolve_tenant_policy(session: AsyncSession, tenant_id: str

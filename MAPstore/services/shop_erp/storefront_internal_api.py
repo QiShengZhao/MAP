@@ -13,12 +13,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 
-from thor_platform.config import settings
-from thor_platform.db import get_db_for, set_service_context
+from MAPstore.core.config import settings
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
-from thor.platform.infra.trace import get_trace_id
+from MAPstore.core.trace import get_trace_id
 from MAPstore.runtime.auth import AuthContext
-from thor_platform.observability.shop_t15_signals import (
+from MAPstore.core.t15_signals import (
     default_t15_emitter,
     emit_persisted_t15_exception,
     emit_storefront_publish_conflict,
@@ -32,19 +32,13 @@ from MAPstore.backend.domain.erp_models import ErpWebsitePage, ErpWebsiteSite
 from MAPstore.services.shop_erp import storefront_publishing
 router = APIRouter(prefix="/internal/erp/storefront", tags=["internal-erp-storefront"])
 log = logging.getLogger("shop_erp.storefront_internal")
-_raw_get_db = get_db_for(ERP)
+get_db = get_db_for(ERP)
 
 
-async def get_db(request: Request):
-    """Internal storefront calls are service-authorized ERP operations under RLS."""
-    async for db in _raw_get_db(request):
-        await set_service_context(db)
-        yield db
-
-
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
 
 
 def _iso(value):
@@ -475,7 +469,7 @@ class DeliveryFileIn(BaseModel):
 @router.post('/delivery-file', dependencies=[Depends(verify_internal)])
 async def private_delivery_file(req: DeliveryFileIn):
     import base64
-    from thor_platform.object_storage import object_storage
+    from MAPstore.core.object_storage import object_storage
     if not req.key.startswith(f'deliverables/{req.tenant_id}/') or '..' in req.key:
         raise HTTPException(404, 'file not found')
     try:
@@ -495,7 +489,7 @@ class SaleReadinessIn(BaseModel):
 async def sale_readiness(req: SaleReadinessIn, db=Depends(get_db)):
     from datetime import timedelta
     from sqlalchemy import func
-    from thor.platform.infra.service_client import catalog_client
+    from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
     from MAPstore.services.sale_policy import validate_sale_policy
     from MAPstore.backend.domain.erp_models import ErpCarrier
     from MAPstore.backend.domain.d3_inventory_integrity import ErpInventoryLot
@@ -542,7 +536,7 @@ async def lot_availability(tenant_id: str, product_id: str, variant_id: str = ''
 @router.post('/verify-document', dependencies=[Depends(verify_internal)])
 async def verify_document(req: DeliveryFileIn):
     import hashlib
-    from thor_platform.object_storage import object_storage
+    from MAPstore.core.object_storage import object_storage
     if not req.key.startswith(f'certificates/{req.tenant_id}/') or '..' in req.key:
         raise HTTPException(404, 'document not found')
     try:

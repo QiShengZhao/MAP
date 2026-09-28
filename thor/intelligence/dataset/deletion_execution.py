@@ -20,7 +20,7 @@ from sqlalchemy import delete, select
 from thor.intelligence.dataset.deletion_eligibility import DatasetDeletionEligibilityRequest
 from thor.intelligence.dataset.deletion_governance import DatasetDeletionGovernanceAuthority
 from thor.intelligence.dataset.parquet import DATASET_PUBLISHED_BUCKET
-from thor_platform.object_storage import object_storage
+from thor.core.object_storage import object_storage
 from thor.domain.dataset_deletion_governance_models import (
     DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
 )

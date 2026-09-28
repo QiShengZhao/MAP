@@ -1,125 +1,434 @@
-# Independent Postgres 16 instances for the shop domains. Apply alongside
-# k8s-shop.yaml; each PVC is deliberately separate.
+# Independent Commerce Postgres/Redis instances; runtime roles never own schemas.
 apiVersion: v1
 kind: List
 items:
-  - apiVersion: v1
-    kind: ConfigMap
-    metadata: { name: shop-db-runtime-roles, namespace: shop }
-    data:
-      init.sql: |
-        -- Fresh-database bootstrap. Runtime accounts are never owners.
-        DO $$
-        DECLARE db_name text := current_database(); runtime_name text;
-        BEGIN
-          runtime_name := CASE db_name
-            WHEN 'shop_catalog' THEN 'catalog_runtime'
-            WHEN 'shop_order' THEN 'order_runtime'
-            WHEN 'shop_support' THEN 'support_runtime'
-            WHEN 'shop_erp' THEN 'erp_runtime'
-            ELSE NULL END;
-          IF runtime_name IS NULL THEN RAISE EXCEPTION 'unexpected shop database: %', db_name; END IF;
-          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = runtime_name) THEN
-            EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS', runtime_name, runtime_name);
-          ELSE
-            EXECUTE format('ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS', runtime_name);
-          END IF;
-          EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', db_name, runtime_name);
-          EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', runtime_name);
-          EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', runtime_name);
-          EXECUTE format('GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO %I', runtime_name);
-          EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', runtime_name);
-          EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO %I', runtime_name);
-        END $$;
-  - apiVersion: v1
-    kind: Service
-    metadata: { name: shop-catalog-db, namespace: shop }
-    spec: { selector: { app: shop-catalog-db }, ports: [{ port: 5432 }] }
-  - apiVersion: v1
-    kind: Service
-    metadata: { name: shop-order-db, namespace: shop }
-    spec: { selector: { app: shop-order-db }, ports: [{ port: 5432 }] }
-  - apiVersion: v1
-    kind: Service
-    metadata: { name: shop-support-db, namespace: shop }
-    spec: { selector: { app: shop-support-db }, ports: [{ port: 5432 }] }
-  - apiVersion: v1
-    kind: Service
-    metadata: { name: shop-erp-db, namespace: shop }
-    spec: { selector: { app: shop-erp-db }, ports: [{ port: 5432 }] }
-  - apiVersion: apps/v1
-    kind: StatefulSet
-    metadata: { name: shop-catalog-db, namespace: shop }
-    spec:
-      serviceName: shop-catalog-db
-      replicas: 1
-      selector: { matchLabels: { app: shop-catalog-db } }
-      template:
-        metadata: { labels: { app: shop-catalog-db } }
-        spec:
-          containers:
-            - name: postgres
-              image: postgres:16
-              env: [{ name: POSTGRES_USER, value: catalog_admin }, { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: shop-catalog-db-admin, key: password } } }, { name: POSTGRES_DB, value: shop_catalog }]
-              volumeMounts: [{ name: runtime-role-init, mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql, subPath: init.sql, readOnly: true }]
-              ports: [{ containerPort: 5432 }]
-              readinessProbe: { exec: { command: [pg_isready, -U, catalog_admin, -d, shop_catalog] } }
-          volumes: [{ name: runtime-role-init, configMap: { name: shop-db-runtime-roles } }]
-      volumeClaimTemplates: [{ metadata: { name: data }, spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } } }]
-  - apiVersion: apps/v1
-    kind: StatefulSet
-    metadata: { name: shop-order-db, namespace: shop }
-    spec:
-      serviceName: shop-order-db
-      replicas: 1
-      selector: { matchLabels: { app: shop-order-db } }
-      template:
-        metadata: { labels: { app: shop-order-db } }
-        spec:
-          containers:
-            - name: postgres
-              image: postgres:16
-              env: [{ name: POSTGRES_USER, value: order_admin }, { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: shop-order-db-admin, key: password } } }, { name: POSTGRES_DB, value: shop_order }]
-              volumeMounts: [{ name: runtime-role-init, mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql, subPath: init.sql, readOnly: true }]
-              ports: [{ containerPort: 5432 }]
-              readinessProbe: { exec: { command: [pg_isready, -U, order_admin, -d, shop_order] } }
-          volumes: [{ name: runtime-role-init, configMap: { name: shop-db-runtime-roles } }]
-      volumeClaimTemplates: [{ metadata: { name: data }, spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } } }]
-  - apiVersion: apps/v1
-    kind: StatefulSet
-    metadata: { name: shop-support-db, namespace: shop }
-    spec:
-      serviceName: shop-support-db
-      replicas: 1
-      selector: { matchLabels: { app: shop-support-db } }
-      template:
-        metadata: { labels: { app: shop-support-db } }
-        spec:
-          containers:
-            - name: postgres
-              image: postgres:16
-              env: [{ name: POSTGRES_USER, value: support_admin }, { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: shop-support-db-admin, key: password } } }, { name: POSTGRES_DB, value: shop_support }]
-              volumeMounts: [{ name: runtime-role-init, mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql, subPath: init.sql, readOnly: true }]
-              ports: [{ containerPort: 5432 }]
-              readinessProbe: { exec: { command: [pg_isready, -U, support_admin, -d, shop_support] } }
-          volumes: [{ name: runtime-role-init, configMap: { name: shop-db-runtime-roles } }]
-      volumeClaimTemplates: [{ metadata: { name: data }, spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } } }]
-  - apiVersion: apps/v1
-    kind: StatefulSet
-    metadata: { name: shop-erp-db, namespace: shop }
-    spec:
-      serviceName: shop-erp-db
-      replicas: 1
-      selector: { matchLabels: { app: shop-erp-db } }
-      template:
-        metadata: { labels: { app: shop-erp-db } }
-        spec:
-          containers:
-            - name: postgres
-              image: postgres:16
-              env: [{ name: POSTGRES_USER, value: erp_admin }, { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: shop-erp-db-admin, key: password } } }, { name: POSTGRES_DB, value: shop_erp }]
-              volumeMounts: [{ name: runtime-role-init, mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql, subPath: init.sql, readOnly: true }]
-              ports: [{ containerPort: 5432 }]
-              readinessProbe: { exec: { command: [pg_isready, -U, erp_admin, -d, shop_erp] } }
-          volumes: [{ name: runtime-role-init, configMap: { name: shop-db-runtime-roles } }]
-      volumeClaimTemplates: [{ metadata: { name: data }, spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } } }]
+- apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: shop-db-runtime-roles
+    namespace: shop
+  data:
+    init.sql: "-- Run once as the database bootstrap owner/admin for each shop database.\n-- The script is also mounted into fresh Postgres containers.  It deliberately\n\
+      -- does not make *_runtime the database owner or a superuser: FORCE RLS must\n-- remain effective for requests.  Migrations/bootstrap run as *_admin.\nDO $$\n\
+      DECLARE\n  db_name text := current_database();\n  runtime_name text;\nBEGIN\n  runtime_name := CASE db_name\n    WHEN 'shop_catalog' THEN 'catalog_runtime'\n\
+      \    WHEN 'shop_order' THEN 'order_runtime'\n    WHEN 'shop_support' THEN 'support_runtime'\n    WHEN 'shop_erp' THEN 'erp_runtime'\n    WHEN 'commerce_identity'\
+      \ THEN 'commerce_identity_runtime'\n    ELSE NULL\n  END;\n  IF runtime_name IS NULL THEN\n    RAISE EXCEPTION 'unexpected shop database: %', db_name;\n  END\
+      \ IF;\n\n  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = runtime_name) THEN\n    EXECUTE format(\n      'CREATE ROLE %I LOGIN PASSWORD %L NOSUPERUSER\
+      \ NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS',\n      runtime_name, runtime_name);\n  ELSE\n    -- Safe to run during a controlled cutover as the admin role.\
+      \  This is\n    -- intentionally never executed by the application process.\n    EXECUTE format(\n      'ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT\
+      \ NOBYPASSRLS',\n      runtime_name);\n  END IF;\n\n  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', db_name, runtime_name);\n  EXECUTE format('GRANT\
+      \ USAGE ON SCHEMA public TO %I', runtime_name);\n  EXECUTE format(\n    'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I',\n    runtime_name);\n\
+      \  EXECUTE format(\n    'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO %I',\n    runtime_name);\n  EXECUTE format(\n    'ALTER DEFAULT PRIVILEGES\
+      \ IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I',\n    runtime_name);\n  EXECUTE format(\n    'ALTER DEFAULT PRIVILEGES IN SCHEMA public\
+      \ GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO %I',\n    runtime_name);\n\n  IF db_name = 'shop_catalog' THEN\n    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE\
+      \ rolname = 'catalog_platform_mapping_runtime') THEN\n      CREATE ROLE catalog_platform_mapping_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT\
+      \ NOBYPASSRLS;\n    ELSE\n      ALTER ROLE catalog_platform_mapping_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;\n    END IF;\n\
+      \    GRANT catalog_platform_mapping_runtime TO catalog_runtime;\n    IF to_regclass('public.platform_category_mappings') IS NOT NULL THEN\n      REVOKE INSERT,\
+      \ UPDATE, DELETE ON TABLE platform_category_mappings FROM catalog_runtime;\n      GRANT SELECT ON TABLE platform_category_mappings TO catalog_runtime;\n   \
+      \   GRANT USAGE ON SCHEMA public TO catalog_platform_mapping_runtime;\n      GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE platform_category_mappings TO catalog_platform_mapping_runtime;\n\
+      \    END IF;\n  END IF;\nEND $$;\n"
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: shop-catalog-db
+    namespace: shop
+  spec:
+    selector:
+      app: shop-catalog-db
+    ports:
+    - port: 5432
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: shop-order-db
+    namespace: shop
+  spec:
+    selector:
+      app: shop-order-db
+    ports:
+    - port: 5432
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: shop-support-db
+    namespace: shop
+  spec:
+    selector:
+      app: shop-support-db
+    ports:
+    - port: 5432
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: shop-erp-db
+    namespace: shop
+  spec:
+    selector:
+      app: shop-erp-db
+    ports:
+    - port: 5432
+- apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: shop-catalog-db
+    namespace: shop
+  spec:
+    serviceName: shop-catalog-db
+    replicas: 1
+    selector:
+      matchLabels:
+        app: shop-catalog-db
+    template:
+      metadata:
+        labels:
+          app: shop-catalog-db
+      spec:
+        containers:
+        - name: postgres
+          image: postgres:16
+          env:
+          - name: POSTGRES_USER
+            value: catalog_admin
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: shop-catalog-db-admin
+                key: password
+          - name: POSTGRES_DB
+            value: shop_catalog
+          volumeMounts:
+          - name: runtime-role-init
+            mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql
+            subPath: init.sql
+            readOnly: true
+          - name: data
+            mountPath: /var/lib/postgresql/data
+          ports:
+          - containerPort: 5432
+          readinessProbe:
+            exec:
+              command:
+              - pg_isready
+              - -U
+              - catalog_admin
+              - -d
+              - shop_catalog
+        volumes:
+        - name: runtime-role-init
+          configMap:
+            name: shop-db-runtime-roles
+    volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+        - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
+- apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: shop-order-db
+    namespace: shop
+  spec:
+    serviceName: shop-order-db
+    replicas: 1
+    selector:
+      matchLabels:
+        app: shop-order-db
+    template:
+      metadata:
+        labels:
+          app: shop-order-db
+      spec:
+        containers:
+        - name: postgres
+          image: postgres:16
+          env:
+          - name: POSTGRES_USER
+            value: order_admin
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: shop-order-db-admin
+                key: password
+          - name: POSTGRES_DB
+            value: shop_order
+          volumeMounts:
+          - name: runtime-role-init
+            mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql
+            subPath: init.sql
+            readOnly: true
+          - name: data
+            mountPath: /var/lib/postgresql/data
+          ports:
+          - containerPort: 5432
+          readinessProbe:
+            exec:
+              command:
+              - pg_isready
+              - -U
+              - order_admin
+              - -d
+              - shop_order
+        volumes:
+        - name: runtime-role-init
+          configMap:
+            name: shop-db-runtime-roles
+    volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+        - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
+- apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: shop-support-db
+    namespace: shop
+  spec:
+    serviceName: shop-support-db
+    replicas: 1
+    selector:
+      matchLabels:
+        app: shop-support-db
+    template:
+      metadata:
+        labels:
+          app: shop-support-db
+      spec:
+        containers:
+        - name: postgres
+          image: postgres:16
+          env:
+          - name: POSTGRES_USER
+            value: support_admin
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: shop-support-db-admin
+                key: password
+          - name: POSTGRES_DB
+            value: shop_support
+          volumeMounts:
+          - name: runtime-role-init
+            mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql
+            subPath: init.sql
+            readOnly: true
+          - name: data
+            mountPath: /var/lib/postgresql/data
+          ports:
+          - containerPort: 5432
+          readinessProbe:
+            exec:
+              command:
+              - pg_isready
+              - -U
+              - support_admin
+              - -d
+              - shop_support
+        volumes:
+        - name: runtime-role-init
+          configMap:
+            name: shop-db-runtime-roles
+    volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+        - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
+- apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: shop-erp-db
+    namespace: shop
+  spec:
+    serviceName: shop-erp-db
+    replicas: 1
+    selector:
+      matchLabels:
+        app: shop-erp-db
+    template:
+      metadata:
+        labels:
+          app: shop-erp-db
+      spec:
+        containers:
+        - name: postgres
+          image: postgres:16
+          env:
+          - name: POSTGRES_USER
+            value: erp_admin
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: shop-erp-db-admin
+                key: password
+          - name: POSTGRES_DB
+            value: shop_erp
+          volumeMounts:
+          - name: runtime-role-init
+            mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql
+            subPath: init.sql
+            readOnly: true
+          - name: data
+            mountPath: /var/lib/postgresql/data
+          ports:
+          - containerPort: 5432
+          readinessProbe:
+            exec:
+              command:
+              - pg_isready
+              - -U
+              - erp_admin
+              - -d
+              - shop_erp
+        volumes:
+        - name: runtime-role-init
+          configMap:
+            name: shop-db-runtime-roles
+    volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+        - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
+- apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: shop-identity-db
+    namespace: shop
+  spec:
+    serviceName: shop-identity-db
+    replicas: 1
+    selector:
+      matchLabels:
+        app: shop-identity-db
+    template:
+      metadata:
+        labels:
+          app: shop-identity-db
+      spec:
+        containers:
+        - name: postgres
+          image: postgres:16
+          env:
+          - name: POSTGRES_USER
+            value: commerce_identity_admin
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: shop-identity-db-admin
+                key: password
+          - name: POSTGRES_DB
+            value: commerce_identity
+          volumeMounts:
+          - name: runtime-role-init
+            mountPath: /docker-entrypoint-initdb.d/20-runtime-role.sql
+            subPath: init.sql
+            readOnly: true
+          - name: data
+            mountPath: /var/lib/postgresql/data
+          ports:
+          - containerPort: 5432
+          readinessProbe:
+            exec:
+              command:
+              - pg_isready
+              - -U
+              - commerce_identity_admin
+              - -d
+              - commerce_identity
+        volumes:
+        - name: runtime-role-init
+          configMap:
+            name: shop-db-runtime-roles
+    volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+        - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: shop-identity-db
+    namespace: shop
+  spec:
+    selector:
+      app: shop-identity-db
+    ports:
+    - port: 5432
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: shop-identity-redis
+    namespace: shop
+  spec:
+    selector:
+      app: shop-identity-redis
+    ports:
+    - port: 6379
+- apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: shop-identity-redis
+    namespace: shop
+  spec:
+    serviceName: shop-identity-redis
+    replicas: 1
+    selector:
+      matchLabels:
+        app: shop-identity-redis
+    template:
+      metadata:
+        labels:
+          app: shop-identity-redis
+      spec:
+        automountServiceAccountToken: false
+        containers:
+        - name: redis
+          image: redis:7-alpine
+          command:
+          - sh
+          - -ec
+          - exec redis-server --appendonly yes --requirepass "$COMMERCE_IDENTITY_REDIS_PASSWORD"
+          env:
+          - name: COMMERCE_IDENTITY_REDIS_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: commerce-identity-redis-env
+                key: COMMERCE_IDENTITY_REDIS_PASSWORD
+          ports:
+          - containerPort: 6379
+          volumeMounts:
+          - name: data
+            mountPath: /data
+          readinessProbe:
+            exec:
+              command:
+              - sh
+              - -ec
+              - test "$(REDISCLI_AUTH="$COMMERCE_IDENTITY_REDIS_PASSWORD" redis-cli ping)" = PONG
+    volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+        - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi

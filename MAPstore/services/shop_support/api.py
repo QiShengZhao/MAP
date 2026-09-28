@@ -8,8 +8,10 @@ from sqlalchemy import case, func, select, or_, and_
 
 from MAPstore.runtime.auth import AuthContext, get_auth
 from MAPstore.backend.domain.support_models import SupportMessage, SupportReplyTemplate, SupportTicket
-from thor_platform.db import get_db_for, set_service_context, set_tenant_context
-from thor.platform.infra.service_client import order_client, platform_client
+from MAPstore.core.database import (
+    get_db_for, set_service_context, set_tenant_context)
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
+from MAPstore.runtime.order_client import order_client
 from MAPstore.core.db_bindings import SUPPORT
 from MAPstore.services.shop_support import support_flow as flow
 

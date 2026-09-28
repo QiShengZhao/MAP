@@ -10,12 +10,11 @@ from thor.data.analytics.data_quality import CORE_TABLES, DQRule, QualityResult,
 from thor.data.analytics.reports import ReportService, report_service
 from thor.api.deps import AuthContext, get_auth
 from thor.governance.data_quality_repo import alerts as db_alerts, latest_runs, list_rules, persist_result, seed_core_rules, trend as db_trend, upsert_rule
-from thor_platform.db import get_db_for
-from thor_platform.db_bindings import PLATFORM, SUPPORT
+from thor.core.db import get_db_for
+from thor.core.db_bindings import PLATFORM
 from thor.governance.report_subscription_repo import create_idempotent, list_subscriptions
 
 get_db_quality = get_db_for(PLATFORM)
-get_db_support = get_db_for(SUPPORT)
 
 router = APIRouter(tags=["data-platform"])
 
@@ -158,7 +157,7 @@ async def _enqueue_quality_alerts(tenant_id: str, run_id: str,
 @router.post("/v1/data/reports/subscriptions", status_code=201)
 async def create_report_subscription(body: dict[str, Any] = Body(...),
                                      auth: AuthContext = Depends(get_auth),
-                                     db=Depends(get_db_support)) -> dict[str, Any]:
+                                     db=Depends(get_db_quality)) -> dict[str, Any]:
     report_type = str(body.get("report_type", "merchant_daily"))
     channel = str(body.get("channel", "email"))
     if report_type not in {"merchant_daily", "conversion_funnel", "inventory_turnover"}:
@@ -182,7 +181,7 @@ async def create_report_subscription(body: dict[str, Any] = Body(...),
 @router.get("/v1/erp/reports/subscriptions")
 @router.get("/v1/data/reports/subscriptions")
 async def get_report_subscriptions(auth: AuthContext = Depends(get_auth),
-                                   db=Depends(get_db_support)) -> dict[str, Any]:
+                                   db=Depends(get_db_quality)) -> dict[str, Any]:
     rows = await list_subscriptions(db, tenant_id=auth.tenant_id)
     return {"subscriptions": [_subscription_public(row) for row in rows]}
 

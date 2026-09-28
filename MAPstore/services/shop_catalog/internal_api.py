@@ -8,16 +8,16 @@ import json
 import logging
 import re
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, String, case, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from thor_platform.config import settings
-from thor_platform.db import get_db_for
+from MAPstore.core.config import settings
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import CATALOG
-from thor.platform.infra.service_client import product_snapshot, variant_snapshot
-from thor_platform.simple_cache import invalidate_prefix
+from MAPstore.services.shop_catalog.snapshots import product_snapshot, variant_snapshot
+from MAPstore.core.cache import invalidate_prefix
 from MAPstore.services.shop_catalog.synonyms import (delete_synonym,
                                                      list_synonyms,
                                                      upsert_synonym)
@@ -26,6 +26,7 @@ from MAPstore.services.shop_catalog.compliance import (
     validate_product_listing,
 )
 from MAPstore.services.shop_catalog.stock_operations import atomic_stock_swap
+from MAPstore.services.shop_catalog.signal_events import published_event_batch
 
 log = logging.getLogger("api.shop.catalog.internal")
 router = APIRouter(prefix="/internal/catalog", tags=["internal"])
@@ -83,9 +84,9 @@ def _normalize_trade_facts(values: dict) -> dict:
     return normalized
 
 
-def verify_internal(x_internal_token: str = Header(...)):
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request, x_internal_token: str = Header(default="")):
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
 
 
 class IdsIn(BaseModel):
@@ -213,7 +214,8 @@ async def _adjust_owned_stock(db, tenant_id: str, lines: list[dict], *,
         from MAPstore.services.sale_policy import policy
         cfg = policy(parent.sale_policy)
         if cfg.lot_tracking and cfg.kind != "preorder" and not release and not fulfill_reserved and not inventory_delta:
-            from thor.platform.infra.erp_storefront_client import erp_storefront_client
+            from MAPstore.runtime.erp_storefront_client import (
+                commerce_erp_storefront_client as erp_storefront_client)
             lots = await erp_storefront_client.lot_availability(tenant_id=tenant_id,
                 product_id=product_id, variant_id=variant_id, shelf_days=cfg.minimum_shelf_life_days)
             if lots['available'] < int(owned.reserved_stock or 0) + qty:
@@ -405,6 +407,21 @@ async def fx_rates(db=Depends(get_db)):
     return {"rates": {r.currency.upper(): float(r.rate_to_usd) for r in rows}}
 
 
+@router.get("/signals/published-events", dependencies=[Depends(verify_internal)])
+async def published_signal_events(
+        after_published_at: str = "", after_id: str = "",
+        limit: int = Query(default=500, ge=1, le=500)):
+    from datetime import datetime
+    cursor = None
+    if after_published_at:
+        try:
+            cursor = datetime.fromisoformat(after_published_at)
+        except ValueError as exc:
+            raise HTTPException(422, "invalid event cursor") from exc
+    return await published_event_batch(
+        after_published_at=cursor, after_id=after_id, limit=limit)
+
+
 def _synonym_dto(row) -> dict:
     """Value DTO for the Catalog-owned synonym row.
 
@@ -450,7 +467,6 @@ async def search_synonym_delete(synonym_id: str, tenant_id: str,
 
 
 def _product_dto(p) -> dict:
-    from thor.platform.infra.service_client import product_snapshot
     from MAPstore.services.product_edit_version import edit_version
     return product_snapshot(p) | {"slug": getattr(p, "slug", "") or "",
                                   "edit_version": edit_version(product_snapshot(p)),
@@ -611,7 +627,7 @@ async def product_update(req: ProductUpdateIn, db=Depends(get_db)):
         from MAPstore.services.sale_policy import policy
         old, new = policy(row.sale_policy), policy(patch["sale_policy"])
         if old.kind != new.kind:
-            from thor.platform.infra.service_client import OrderClient
+            from MAPstore.runtime.order_client import OrderClient
             if row.reserved_stock or row.preorder_reserved or await OrderClient().product_has_open_orders(row.id):
                 raise HTTPException(409, "cannot change delivery type with open orders")
         if new.preorder_capacity < int(row.preorder_reserved or 0):
@@ -1622,7 +1638,7 @@ async def variant_update(product_id: str, variant_id: str, req: VariantUpdateIn,
 async def variant_delete(product_id: str, variant_id: str, tenant_id: str,
                          db=Depends(get_db)):
     from MAPstore.backend.domain.catalog_models import ProductVariant
-    from thor.platform.infra.service_client import OrderClient
+    from MAPstore.runtime.order_client import OrderClient
     await _tenant_product(db, tenant_id, product_id, lock=True)
     row = await db.scalar(select(ProductVariant).where(
         ProductVariant.id == variant_id, ProductVariant.product_id == product_id,
@@ -1832,7 +1848,7 @@ async def review_invites(req: ReviewInvitesIn, db=Depends(get_db)):
 
 async def _guard_product_delete(db, product):
     from MAPstore.backend.domain.catalog_models import ProductVariant
-    from thor.platform.infra.service_client import OrderClient
+    from MAPstore.runtime.order_client import OrderClient
     reserved = await db.scalar(select(ProductVariant.id).where(
         ProductVariant.tenant_id == product.tenant_id,
         ProductVariant.product_id == product.id,

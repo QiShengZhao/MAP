@@ -12,13 +12,13 @@ from typing import Any
 from fastapi import HTTPException
 
 from MAPstore.runtime.internal_service_auth import build_internal_context_headers
-from thor.platform.infra.service_client import ServiceClient
+from MAPstore.runtime.service_client import CommerceServiceClient
 
 
-class ErpOrderClient(ServiceClient):
+class ErpOrderClient(CommerceServiceClient):
     """Value-DTO client for order-owned data and fulfillment workflows."""
 
-    url_setting = "ORDER_SERVICE_URL"
+    url_setting = "COMMERCE_ORDER_SERVICE_URL"
 
     async def _call(self, method: str, path: str, **kwargs) -> dict:
         if not self.base_url:

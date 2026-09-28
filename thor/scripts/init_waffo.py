@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from thor_platform.config import settings                 # noqa: E402
+from thor.core.config import settings                 # noqa: E402
 from thor.platform.infra.waffo import PancakeClient  # noqa: E402
 
 STORE_NAME = "MAP Platform"

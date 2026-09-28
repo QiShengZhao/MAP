@@ -3,14 +3,31 @@
 # 包含: Thor 服务 + 共享基础设施（postgres/redis/minio/nacos/kafka）
 # 完整栈（含 Commerce）请用 docker-compose.yml
 
+x-thor-connectors-environment: &thor-connectors-environment
+  THOR_SIGNAL_CONNECTORS_ENABLED: ${THOR_SIGNAL_CONNECTORS_ENABLED:-false}
+  COMMERCE_SIGNAL_TOKEN: ${COMMERCE_SIGNAL_TOKEN:-}
+  COMMERCE_OUTCOME_TOKEN: ${COMMERCE_OUTCOME_TOKEN:-}
+  THOR_COMMERCE_SERVICE_TOKEN: ${THOR_COMMERCE_SERVICE_TOKEN:-}
+  THOR_COMMERCE_SERVICE_IDENTITY: ${THOR_COMMERCE_SERVICE_IDENTITY:-}
+  COMMERCE_THOR_CONNECTOR_TOKEN: ${COMMERCE_THOR_CONNECTOR_TOKEN:-}
+  COMMERCE_THOR_ANALYTICS_TOKEN: ${COMMERCE_THOR_ANALYTICS_TOKEN:-}
+  COMMERCE_THOR_MODEL_TOKEN: ${COMMERCE_THOR_MODEL_TOKEN:-}
+  CATALOG_SERVICE_URL: ${THOR_COMMERCE_CATALOG_SERVICE_URL:-}
+  ORDER_SERVICE_URL: ${THOR_COMMERCE_ORDER_SERVICE_URL:-}
+  ERP_SERVICE_URL: ${THOR_COMMERCE_ERP_SERVICE_URL:-}
+  SUPPORT_SERVICE_URL: ''
+
 services:
   api:
     build:
       context: .
       dockerfile: thor/Dockerfile.platform
     restart: unless-stopped
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     environment:
+      <<: *thor-connectors-environment
       THOR_AGENT_ENV: ${THOR_AGENT_ENV:-sim}
       AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       CATALOG_DATABASE_URL: ''
@@ -21,10 +38,6 @@ services:
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
-      CATALOG_SERVICE_URL: http://shop-catalog:8000
-      ORDER_SERVICE_URL: http://shop-order:8000
-      SUPPORT_SERVICE_URL: http://shop-support:8000
-      ERP_SERVICE_URL: http://shop-erp:8000
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: '9030'
       DORIS_DATABASE: thor_analytics
@@ -38,7 +51,6 @@ services:
     - minio
     volumes:
     - newapidata:/newapi-data:ro
-    - ./MAPstore/static/erp:/srv/MAPstore/static/erp:ro
     command: uvicorn thor.platform.main:app --host 0.0.0.0 --port 8000 --workers 2
     healthcheck:
       test:
@@ -54,8 +66,11 @@ services:
       context: .
       dockerfile: thor/Dockerfile
     restart: unless-stopped
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     environment:
+      <<: *thor-connectors-environment
       THOR_AGENT_ENV: ${THOR_AGENT_ENV:-sim}
       AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
     depends_on:
@@ -77,8 +92,11 @@ services:
       context: .
       dockerfile: thor/Dockerfile.platform
     restart: unless-stopped
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     environment:
+      <<: *thor-connectors-environment
       THOR_AGENT_ENV: ${THOR_AGENT_ENV:-sim}
       AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
     depends_on:
@@ -94,13 +112,10 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - python -c "import os,redis; os.kill(1, 0); r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
-        groups=r.xinfo_groups('agent:run:queue'); group=next((g for g in groups if
-        (g.get(b'name') or g.get('name')) in (b'workers','workers')), None); assert
-        group is not None; consumers=r.xinfo_consumers('agent:run:queue','workers');
-        assert any(((c.get(b'name') or c.get('name') or b'').decode() if isinstance(c.get(b'name')
-        or c.get('name'), bytes) else str(c.get(b'name') or c.get('name') or '')).startswith('worker-')
-        and int(c.get(b'idle') or c.get('idle') or 10**9) < 30000 for c in consumers)"
+      - python -c "import os,redis; os.kill(1, 0); r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); groups=r.xinfo_groups('agent:run:queue'); group=next((g for g in
+        groups if (g.get(b'name') or g.get('name')) in (b'workers','workers')), None); assert group is not None; consumers=r.xinfo_consumers('agent:run:queue','workers'); assert any(((c.get(b'name')
+        or c.get('name') or b'').decode() if isinstance(c.get(b'name') or c.get('name'), bytes) else str(c.get(b'name') or c.get('name') or '')).startswith('worker-') and int(c.get(b'idle')
+        or c.get('idle') or 10**9) < 30000 for c in consumers)"
       interval: 15s
       timeout: 5s
       retries: 6
@@ -110,8 +125,11 @@ services:
       context: .
       dockerfile: thor/Dockerfile.platform
     restart: unless-stopped
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     environment:
+      <<: *thor-connectors-environment
       AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       CATALOG_DATABASE_URL: ''
       ORDER_DATABASE_URL: ''
@@ -123,8 +141,6 @@ services:
       PG_USER: agent_admin
       PG_PASSWORD: agent_admin
       PG_DATABASE: agent_platform
-      CATALOG_SERVICE_URL: http://shop-catalog:8000
-      ERP_SERVICE_URL: http://shop-erp:8000
     depends_on:
       redis:
         condition: service_started
@@ -134,8 +150,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
-        t=float(r.get('pipeline:heartbeat:scheduler') or 0); raise SystemExit(0 if
+      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); t=float(r.get('pipeline:heartbeat:scheduler') or 0); raise SystemExit(0 if
         time.time()-t<120 else 1)"
       interval: 30s
       timeout: 10s
@@ -145,7 +160,9 @@ services:
     build:
       context: .
       dockerfile: thor/Dockerfile.platform
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     depends_on:
       postgres:
         condition: service_healthy
@@ -156,7 +173,9 @@ services:
     build:
       context: .
       dockerfile: thor/Dockerfile.platform
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     depends_on:
       nacos:
         condition: service_healthy
@@ -167,19 +186,25 @@ services:
     build:
       context: .
       dockerfile: thor/Dockerfile.platform
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     command: python -m thor.llm_runtime.sandbox_reaper
   billing-reporter:
     build:
       context: .
       dockerfile: thor/Dockerfile.platform
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     command: python -m thor.platform_services.billing_reporter
   burn-monitor:
     build:
       context: .
       dockerfile: thor/Dockerfile.platform
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     command: python -m thor.platform_services.burn_monitor
   new-api:
     image: calciumion/new-api:latest
@@ -197,7 +222,9 @@ services:
       context: .
       dockerfile: thor/Dockerfile.platform
     restart: unless-stopped
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     volumes:
     - newapidata:/newapi-data:ro
     command: python -m thor.platform_services.newapi_sync
@@ -358,7 +385,9 @@ services:
       context: .
       dockerfile: thor/Dockerfile.platform
     restart: unless-stopped
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     environment:
       EVENT_BUS: kafka
       EVENT_SERIALIZATION: avro
@@ -375,8 +404,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
-        t=float(r.get('pipeline:heartbeat:event-relay') or 0); raise SystemExit(0
+      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); t=float(r.get('pipeline:heartbeat:event-relay') or 0); raise SystemExit(0
         if time.time()-t<120 else 1)"
       interval: 30s
       timeout: 10s
@@ -387,7 +415,9 @@ services:
       context: .
       dockerfile: thor/Dockerfile.platform
     restart: unless-stopped
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     environment:
       EVENT_BUS: kafka
       KAFKA_BOOTSTRAP: kafka:29092
@@ -403,8 +433,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
-        t=float(r.get('pipeline:heartbeat:audit-writer') or 0); raise SystemExit(0
+      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); t=float(r.get('pipeline:heartbeat:audit-writer') or 0); raise SystemExit(0
         if time.time()-t<120 else 1)"
       interval: 30s
       timeout: 10s
@@ -415,7 +444,9 @@ services:
       context: .
       dockerfile: thor/Dockerfile.platform
     restart: unless-stopped
-    env_file: .env
+    env_file:
+    - path: ${THOR_ENV_FILE:-thor/.env}
+      required: false
     environment:
       EVENT_BUS: kafka
       KAFKA_BOOTSTRAP: kafka:29092
@@ -428,8 +459,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0'));
-        t=float(r.get('pipeline:heartbeat:risk-consumer') or 0); raise SystemExit(0
+      - python -c "import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); t=float(r.get('pipeline:heartbeat:risk-consumer') or 0); raise SystemExit(0
         if time.time()-t<120 else 1)"
       interval: 30s
       timeout: 10s
@@ -665,6 +695,11 @@ services:
       timeout: 5s
       retries: 30
       start_period: 60s
+networks:
+  doris-net:
+    ipam:
+      config:
+      - subnet: 172.30.0.0/24
 volumes:
   pgdata: {}
   shop_catalog_pgdata: {}

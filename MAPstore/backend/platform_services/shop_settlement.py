@@ -20,8 +20,9 @@ from types import SimpleNamespace
 
 from sqlalchemy import func, select
 
-from thor_platform.config import settings
-from thor.platform.infra.service_client import ns, platform_client
+from MAPstore.core.config import settings
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
+from MAPstore.core.dto import ns
 from MAPstore.backend.domain.commerce_order_models import Order, SellerLedgerEntry, SellerPayout
 # 金额舍入的**唯一**实现：半值进位、纯整数。税费链路一直用它，B3-2 起
 # 抽成也用它，两套约定并存造成的一两分差额就此消失。

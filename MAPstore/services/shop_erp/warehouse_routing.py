@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from sqlalchemy import select, update
 
 from MAPstore.backend.domain.erp_models import ErpInventory, ErpWarehouse
-from thor.platform.infra.service_client import catalog_client
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.services.shop_erp.events import enqueue_event
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
 

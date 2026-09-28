@@ -8,13 +8,13 @@ external event is sent. The UA list remains an explicit Catalog policy.
 import asyncio
 import hashlib
 import logging
-import os
 import time
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from MAPstore.core.config import settings
 
 log = logging.getLogger("ai_crawler")
 
@@ -41,8 +41,8 @@ def detect_ai_crawler(ua: str | None) -> str | None:
 
 
 def _ga_credentials() -> tuple[str, str]:
-    return (os.environ.get("GA_MEASUREMENT_ID", ""),
-            os.environ.get("GA_API_SECRET", ""))
+    return (settings.COMMERCE_GA_MEASUREMENT_ID,
+            settings.COMMERCE_GA_API_SECRET)
 
 
 def _ga_client_id(crawler: str, path: str) -> str:

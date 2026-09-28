@@ -140,7 +140,7 @@ try {
   process.env.T02_SHOPFRONT_PORT = String(shopfrontPort);
   evidence.processes.gateway_port = gatewayPort;
   evidence.processes.shopfront_port = shopfrontPort;
-  harness = runProcess(python, ["backend/tests/merchant_behavior_local_harness.py"], {
+  harness = runProcess(python, ["integration/legacy/backend_tests/merchant_behavior_local_harness.py"], {
     cwd: repo,
     env: { ...process.env, PYTHONPATH: "backend:.", MERCHANT_BEHAVIOR_PORT: String(gatewayPort), MERCHANT_DIRECTORY_SEED_COUNT: "48" },
   });

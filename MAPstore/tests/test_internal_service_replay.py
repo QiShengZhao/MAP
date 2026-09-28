@@ -25,7 +25,8 @@ async def test_replay_rejected_after_another_replica_loses_local_state(monkeypat
     async def get_replay_store():
         return redis
     monkeypatch.setattr(auth, "get_replay_redis", get_replay_store)
-    monkeypatch.setattr(auth.settings, "INTERNAL_TOKEN", "test-commerce-internal-secret")
+    monkeypatch.setattr(auth.settings, "COMMERCE_INTERNAL_TOKEN", "test-commerce-internal-secret")
+    monkeypatch.setenv("COMMERCE_INTERNAL_TOKEN", "test-commerce-internal-secret")
     monkeypatch.setenv("COMMERCE_AFTER_SALES_HMAC_KEY", "test-commerce-after-sales-key-32-bytes")
     headers = auth.build_internal_context_headers(
         method="POST", path="/internal/order-decision",
@@ -58,7 +59,8 @@ async def test_replay_store_outage_fails_closed(monkeypatch):
     async def get_replay_store():
         return redis
     monkeypatch.setattr(auth, "get_replay_redis", get_replay_store)
-    monkeypatch.setattr(auth.settings, "INTERNAL_TOKEN", "test-commerce-internal-secret")
+    monkeypatch.setattr(auth.settings, "COMMERCE_INTERNAL_TOKEN", "test-commerce-internal-secret")
+    monkeypatch.setenv("COMMERCE_INTERNAL_TOKEN", "test-commerce-internal-secret")
     monkeypatch.setenv("COMMERCE_AFTER_SALES_HMAC_KEY", "test-commerce-after-sales-key-32-bytes")
     headers = auth.build_internal_context_headers(
         method="POST", path="/internal/order-decision",

@@ -1,4 +1,4 @@
-from thor_platform.object_storage import object_storage
+from thor.core.object_storage import object_storage
 from thor.domain.models import Artifact
 
 class ArtifactService:

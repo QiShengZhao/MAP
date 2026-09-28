@@ -16,8 +16,8 @@ from thor.api.deps import AuthContext, require_platform_admin
 from thor.domain.intelligence_models import (Assignment, Experiment,
                                              GuardrailMetric, StopCondition,
                                              Variant)
-from thor_platform.db import get_db_for
-from thor_platform.db_bindings import PLATFORM
+from thor.core.db import get_db_for
+from thor.core.db_bindings import PLATFORM
 from thor.intelligence.experiment import service as svc
 
 router = APIRouter(prefix="/v1/experiments", tags=["experiments"])

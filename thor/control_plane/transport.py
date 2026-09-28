@@ -158,7 +158,7 @@ def make_secret_resolver() -> EnvSecretResolver | FileSecretResolver:
     ``THOR_SECRET_FILE_DIR`` as the base directory; any other value
     (including the default ``env``) selects ``EnvSecretResolver``.
     """
-    from thor_platform.config import settings
+    from thor.core.config import settings
     if settings.THOR_SECRET_RESOLVER_TYPE.strip().lower() == "file":
         return FileSecretResolver(base_dir=settings.THOR_SECRET_FILE_DIR)
     return EnvSecretResolver()

@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from thor.api.deps import (check_run_access, check_session_access,
                           check_workspace, get_auth)
-from thor_platform.db import get_db
+from thor.core.db import get_db
 from thor.memory.service import MemoryService
 
 router = APIRouter(prefix="/v1/memories", tags=["memories"])

@@ -151,7 +151,7 @@ async def _run_once() -> None:
     ``event_archiver._run_once`` 的分层：本函数只在异常时整体退出，外层
     ``bridge_loop`` 负责接住、退避、重连）。flag 关闭时立即返回、不连接
     Kafka——"关掉就是真关掉"。"""
-    from thor_platform.config import settings
+    from thor.core.config import settings
     if not settings.DOMAIN_EVENTS_BRIDGE_ENABLED:
         return
 
@@ -194,7 +194,7 @@ async def bridge_loop() -> None:
     （Kafka 断连、DLQ 转发失败等）会让它退出——退出后这里接住、记日志、
     退避重连（同 ``event_archiver_loop``）。flag 关闭时 ``_run_once``
     立即返回，本循环原地空转，不建立任何 Kafka 连接。"""
-    from thor_platform.config import settings
+    from thor.core.config import settings
     while True:
         try:
             await _run_once()

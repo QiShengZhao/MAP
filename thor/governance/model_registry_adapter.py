@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.model_registry_models import (
     Model,
     ModelDeployment,

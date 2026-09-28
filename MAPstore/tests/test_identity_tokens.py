@@ -32,7 +32,7 @@ def test_commerce_owns_token_code_and_round_trips_access(monkeypatch):
                if isinstance(node, ast.ImportFrom)]
     imports += [alias.name for node in ast.walk(ast.parse(source))
                 if isinstance(node, ast.Import) for alias in node.names]
-    assert not any(name == "thor" or name.startswith(("thor.", "thor_platform"))
+    assert not any(name == "thor" or name.startswith(("thor.", "thor.core"))
                    for name in imports)
     _configure(monkeypatch)
     token = module.issue_access("u1", "t1", "owner")
@@ -56,6 +56,8 @@ def test_commerce_owns_token_code_and_round_trips_access(monkeypatch):
     (json.dumps({"commerce-v1": "short"}), "commerce-v1", THOR_KEY),
     (json.dumps({"commerce-v1": COMMERCE_KEY}), "missing", THOR_KEY),
     (json.dumps({"commerce-v1": THOR_KEY}), "commerce-v1", THOR_KEY),
+    (json.dumps({"commerce-v1": COMMERCE_KEY,
+                 "commerce-v2": COMMERCE_KEY}), "commerce-v1", THOR_KEY),
 ])
 def test_missing_invalid_or_shared_commerce_keys_fail_closed(
         monkeypatch, keyring, active, thor):

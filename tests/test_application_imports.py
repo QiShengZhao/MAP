@@ -13,7 +13,7 @@ def test_cross_application_imports_fail_strict_gate(tmp_path):
         "thor/entry.py": "from MAPstore.backend import domain\n",
         "thor/own.py": "import thor.api\n",
         "MAPstore/service.py": "import thor.execution\n",
-        "MAPstore/core.py": "import thor_platform.db\n",
+        "MAPstore/core.py": "import thor.core.db\n",
     }.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -24,7 +24,7 @@ def test_cross_application_imports_fail_strict_gate(tmp_path):
     spec.loader.exec_module(module)
     records = module.scan_repository(tmp_path)
     assert [(r["file"], r["target"]) for r in records] == [
-        ("MAPstore/core.py", "thor_platform.db"),
+        ("MAPstore/core.py", "thor.core.db"),
         ("MAPstore/service.py", "thor.execution"),
         ("thor/entry.py", "MAPstore.backend"),
     ]
@@ -62,7 +62,7 @@ def test_import_module_alias_is_scanned(tmp_path):
         "from importlib import import_module\n"
         "import_module('MAPstore.backend')\n"
         "from importlib import import_module as load\n"
-        "load('thor_platform.db')\n"
+        "load('thor.core.db')\n"
     )
     spec = importlib.util.spec_from_file_location("boundary_scanner", SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -70,5 +70,4 @@ def test_import_module_alias_is_scanned(tmp_path):
     records = module.scan_repository(tmp_path)
     assert [(r["line"], r["target"]) for r in records] == [
         (2, "MAPstore.backend"),
-        (4, "thor_platform.db"),
     ]

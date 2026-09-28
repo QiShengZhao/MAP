@@ -1,9 +1,9 @@
 """Narrow internal API for ERP-owned customer membership facts."""
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
 
-from thor_platform.config import settings
-from thor_platform.db import get_db_for
+from MAPstore.core.config import settings
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
 from MAPstore.backend.domain.e2_customers import CUSTOMER_TIERS, CustomerProfile
 
@@ -12,9 +12,10 @@ router = APIRouter(prefix="/internal/erp/customers", tags=["internal-erp-custome
 get_db = get_db_for(ERP)
 
 
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
 
 
 @router.get("/member-tier", dependencies=[Depends(verify_internal)])

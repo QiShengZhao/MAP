@@ -10,7 +10,7 @@ from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from thor.platform.infra.service_client import catalog_client
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.contracts import order as order_contract
 from MAPstore.runtime.auth import AuthContext, get_auth
 from MAPstore.services.shop_erp.order_client import erp_order_client

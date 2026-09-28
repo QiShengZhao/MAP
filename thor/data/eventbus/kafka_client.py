@@ -7,7 +7,7 @@ from aiokafka import AIOKafkaProducer
 from aiokafka.admin import AIOKafkaAdminClient, NewTopic
 from aiokafka.errors import TopicAlreadyExistsError
 
-from thor_platform.config import settings
+from thor.core.config import settings
 
 log = logging.getLogger("eventbus.kafka")
 

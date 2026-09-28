@@ -9,16 +9,19 @@ from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.domain.commerce_order_models import Order, RefundRequest, ShopFunnelEvent
 from MAPstore.backend.domain.order_models import OrderErpStockOutbox
-from thor_platform.db import get_db_for
+from MAPstore.runtime.management_audit import (
+    decision_text, get_management_db_for, legacy_audit_feed, management_actor,
+    record_management_event,
+)
 from MAPstore.core.db_bindings import ORDER
+from MAPstore.core.database import get_db_for
 from MAPstore.contracts import order as order_contract
 
 
 router = APIRouter(prefix="/internal/platform-admin", tags=["internal-platform-admin"])
-get_db = get_db_for(ORDER)
 
 _PAYMENT_PROVIDER_RE = re.compile(r"^[a-z][a-z0-9_]{1,15}$")
 
@@ -141,7 +144,7 @@ def _shipping_zone_public(row) -> dict:
 
 
 def _store_channel_secret(row: PaymentChannel, secret: str) -> None:
-    from thor.security.secret_box import ENVELOPE_VERSION, SecretBoxError, require_secret_box
+    from MAPstore.core.secret_box import ENVELOPE_VERSION, SecretBoxError, require_secret_box
     try:
         box = require_secret_box()
     except SecretBoxError as exc:
@@ -151,9 +154,13 @@ def _store_channel_secret(row: PaymentChannel, secret: str) -> None:
     row.key_version = ENVELOPE_VERSION
 
 
-def verify_internal(x_internal_token: str = Header(...)) -> None:
-    if x_internal_token != settings.INTERNAL_TOKEN:
-        raise HTTPException(403, "forbidden")
+def verify_internal(request: Request,
+                    x_internal_token: str = Header(default="")) -> None:
+    from MAPstore.core.service_credentials import require_commerce_service_request
+    require_commerce_service_request(request, x_internal_token)
+
+
+get_db = get_management_db_for(ORDER, verify_internal)
 
 
 @router.get("/overview", dependencies=[Depends(verify_internal)])
@@ -231,6 +238,108 @@ async def order_overview(tenant_id: str = "", by_tenant: int = 0,
 def _admin_tenant(request: Request) -> str:
     return request.query_params.get("tenant_id") or request.headers.get(
         "x-platform-tenant-id", "")
+
+
+def _admin_list_params(request: Request, *names):
+    params = request.query_params
+    if any(len(params.getlist(name)) > 1 for name in names):
+        raise HTTPException(422, "ambiguous management list filter")
+    return params
+
+
+_ORDER_EMAIL_SEARCH_ACCOUNTS = 64
+_ORDER_EXPORT_LIMIT = 5000
+
+
+async def _platform_order_users(user_ids, users: dict[str, dict]) -> None:
+    """Read deduplicated Identity DTOs, never a foreign owner database."""
+    from asyncio import gather
+    from MAPstore.runtime.commerce_authority_client import commerce_authority_client
+
+    missing = list(dict.fromkeys(uid for uid in user_ids if uid and uid not in users))
+    # Keep owner RPC concurrency bounded, including the larger CSV result set.
+    # An unavailable owner fails the request; it must not become an empty match.
+    for start in range(0, len(missing), 8):
+        batch = missing[start:start + 8]
+        facts = await gather(*(commerce_authority_client.user_brief(uid) for uid in batch))
+        users.update(zip(batch, facts))
+
+
+async def _platform_order_query(request: Request, db):
+    """Shared global manager scope and pre-pagination list/export filters."""
+    from sqlalchemy import and_, or_
+    from MAPstore.services.shop_order.erp_internal_api import _parse_time, _tenant_order_filter
+
+    management_actor(db)
+    params = _admin_list_params(request, "tenant_id", "status", "q", "since", "until")
+    # A live manager session authorizes global ORDER-owned reads. The platform
+    # shop header is not a merchant selector; only an explicit filter narrows it.
+    stmt = select(Order)
+    target = params.get("tenant_id", "").strip()
+    if target:
+        stmt = stmt.where(_tenant_order_filter(target))
+    status = params.get("status", "").strip()
+    if status:
+        stmt = stmt.where(Order.status == status)
+    for field, operator in (("since", Order.updated_at.__ge__),
+                            ("until", Order.updated_at.__lt__)):
+        if params.get(field):
+            stmt = stmt.where(operator(_parse_time(params[field], field)))
+    users: dict[str, dict] = {}
+    query = params.get("q", "").strip()
+    if query:
+        # Identity has a registered per-user DTO RPC, not a global email search.
+        # Match ALL distinct accounts in this owner scope before count/page, or
+        # explicitly refuse an oversized search; never return a partial match.
+        account_email = and_(Order.user_id != "", Order.guest_email == "")
+        candidates = (await db.scalars(stmt.with_only_columns(Order.user_id)
+            .where(account_email).distinct().order_by(Order.user_id)
+            .limit(_ORDER_EMAIL_SEARCH_ACCOUNTS + 1))).all()
+        if len(candidates) > _ORDER_EMAIL_SEARCH_ACCOUNTS:
+            raise HTTPException(422, f"buyer email search exceeds {_ORDER_EMAIL_SEARCH_ACCOUNTS} "
+                                "accounts; narrow tenant_id, status, since or until")
+        await _platform_order_users(candidates, users)
+        matches = [uid for uid, facts in users.items()
+                   if facts.get("exists") and query.lower() in facts.get("email", "").lower()]
+        stmt = stmt.where(or_(
+            Order.order_no.icontains(query, autoescape=True),
+            Order.guest_email.icontains(query, autoescape=True),
+            and_(account_email, Order.user_id.in_(matches))))
+    return stmt, users
+
+
+async def _platform_order_records(db, rows, users: dict[str, dict], *, details: bool = True):
+    from collections import defaultdict
+    from MAPstore.backend.domain.commerce_order_models import OrderItem, Shipment
+    from MAPstore.services.shop_order.erp_internal_api import _order_snapshot, _shipment_snapshot
+
+    management_actor(db)
+    await _platform_order_users((row.user_id for row in rows if not row.guest_email), users)
+    items, shipments = defaultdict(list), defaultdict(list)
+    ids = [row.id for row in rows]
+    if details and ids:
+        # Child facts must match both the selected order and its actual buyer
+        # tenant. A malformed foreign-tenant child cannot leak through the DTO.
+        children = (await db.scalars(select(OrderItem).join(
+            Order, Order.id == OrderItem.order_id).where(
+            Order.id.in_(ids), OrderItem.tenant_id == Order.tenant_id)
+            .order_by(OrderItem.id))).all()
+        for child in children:
+            items[child.order_id].append(child)
+        deliveries = (await db.scalars(select(Shipment).join(
+            Order, Order.id == Shipment.order_id).where(
+            Order.id.in_(ids), Shipment.tenant_id == Order.tenant_id)
+            .order_by(Shipment.shipped_at, Shipment.id))).all()
+        for delivery in deliveries:
+            shipments[delivery.order_id].append(_shipment_snapshot(delivery))
+    records = []
+    for row in rows:
+        item = _order_snapshot(row, items[row.id], shipments[row.id])
+        item["buyer_email"] = item["guest_email"] or users.get(row.user_id, {}).get("email", "")
+        item["is_guest"] = not bool(row.user_id)
+        item["shipment"] = item["shipments"][-1] if item["shipments"] else None
+        records.append(item)
+    return records
 
 
 def _payout_webhook_signature(request: Request, provider: str) -> str:
@@ -392,6 +501,7 @@ def _return_admin(row, order=None, buyer_email: str = "") -> dict:
         "restock": bool(row.restock), "return_address": row.return_address or {},
         "carrier": row.carrier, "tracking_no": row.tracking_no,
         "note": row.note, "refund_id": row.refund_id,
+        "decision_reason": row.decision_reason or "",
         "created_at": row.created_at.isoformat(),
         "received_at": row.received_at.isoformat() if row.received_at else None,
         "refunded_at": row.refunded_at.isoformat() if row.refunded_at else None,
@@ -401,6 +511,7 @@ def _return_admin(row, order=None, buyer_email: str = "") -> dict:
         "audit": {
             "decision": row.status if row.status in {"approved", "rejected"} else "",
             "actor_id": row.reviewed_by or "",
+            "decision_reason": row.decision_reason or "",
             "decided_at": decided_at.isoformat() if decided_at else None,
         },
     }
@@ -441,7 +552,7 @@ async def _return_items(db, row):
 async def _restock_return(db, row, rows) -> int:
     """Restock only resellable received units through the Catalog boundary."""
     from MAPstore.backend.platform_services.shop_rma import RESELL
-    from thor.platform.infra.service_client import catalog_client
+    from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
     from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 
     lines: list[dict] = []
@@ -564,6 +675,17 @@ def _tax_rule_public(row) -> dict:
             "tax_id": row.tax_id, "active": bool(row.active)}
 
 
+@router.post("/payouts/webhook", dependencies=[Depends(verify_internal)])
+async def payout_provider_callback(request: Request, db=Depends(get_db_for(ORDER))):
+    """Exact provider route: internal transport plus original-byte signature.
+
+    Do not arm a human management session for a signed provider delivery. The
+    common dispatch body below still requires its independent provider verifier;
+    all other management routes retain live Commerce manager authentication.
+    """
+    return await order_admin_dispatch("payouts/webhook", request, db)
+
+
 @router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
                  dependencies=[Depends(verify_internal)])
 async def order_admin_dispatch(path: str, request: Request,
@@ -579,7 +701,7 @@ async def order_admin_dispatch(path: str, request: Request,
         ShipmentLineIn, TaxRuleUpsertIn, coupon_usages, create_coupon,
         delete_coupon, list_coupons, list_payouts,
         approve_refund_request, apply_payout_webhook, settle_payout, settlement_ledger,
-        settlement_summary, tenant_orders,
+        settlement_summary,
         update_coupon, upsert_payment_method_internal)
     tid = _admin_tenant(request)
     parts = [p for p in path.strip("/").split("/") if p]
@@ -587,11 +709,38 @@ async def order_admin_dispatch(path: str, request: Request,
     raw = await request.body()
     body = await request.json() if raw and method in {"POST", "PUT", "PATCH"} else {}
 
+    audit_resources = {"refund-requests": (RefundRequest, "refund_request"),
+                       "returns": (ReturnRequest, "return_request")}
+    if method == "GET" and parts and parts[-1] == "audit":
+        management_actor(db)
+        if parts == ["after-sales", "audit"]:
+            return await legacy_audit_feed(db, ORDER, request,
+                                           entity_types=("refund_request", "return_request"))
+        if len(parts) == 3 and parts[0] in {*audit_resources, "after-sales"}:
+            candidates = (list(audit_resources.values()) if parts[0] == "after-sales"
+                          else [audit_resources[parts[0]]])
+            matches = [(row, kind) for model, kind in candidates
+                       if (row := await db.get(model, parts[1])) is not None]
+            if len(matches) > 1:
+                raise HTTPException(409, "ambiguous entity id; use returns or refund-requests audit path")
+            tenant = request.query_params.get("tenant_id", "")
+            if matches and tenant and tenant != matches[0][0].tenant_id:
+                raise HTTPException(422, "tenant_id does not match the resolved resource")
+            if not matches and not tenant:
+                raise HTTPException(404, "entity not found; tenant_id required for retained audits")
+            return await legacy_audit_feed(
+                db, ORDER, request, entity_types=(matches[0][1],) if matches else
+                tuple(kind for _, kind in candidates), entity_id=parts[1],
+                tenant_id=matches[0][0].tenant_id if matches else tenant)
+
     if parts[:1] == ["orders"]:
         if len(parts) == 1 and method == "GET":
+            management_actor(db)
+            params = _admin_list_params(
+                request, "tenant_id", "status", "q", "since", "until", "limit", "offset")
             try:
-                limit = int(request.query_params.get("limit", 200))
-                offset = int(request.query_params.get("offset", 0))
+                limit = int(params.get("limit", 200))
+                offset = int(params.get("offset", 0))
             except (TypeError, ValueError) as exc:
                 raise HTTPException(
                     422, "limit and offset must be integers") from exc
@@ -600,26 +749,14 @@ async def order_admin_dispatch(path: str, request: Request,
             if not 0 <= offset <= 1_000_000:
                 raise HTTPException(
                     422, "offset must be between 0 and 1000000")
-            result = await tenant_orders(tenant_id=tid,
-                status=request.query_params.get("status", ""),
-                since=request.query_params.get("since", ""),
-                until=request.query_params.get("until", ""),
-                limit=limit, offset=offset, db=db)
-            from thor.platform.infra.service_client import platform_client
-            users: dict[str, dict] = {}
-            for item in result["orders"]:
-                user_id = item.get("user_id") or ""
-                if user_id and user_id not in users and platform_client.remote:
-                    users[user_id] = await platform_client.user_brief(user_id)
-                item["buyer_email"] = (item.get("guest_email") or
-                    users.get(user_id, {}).get("email", ""))
-                item["is_guest"] = not bool(user_id)
-            query = request.query_params.get("q", "").strip().lower()
-            if query:
-                result["orders"] = [item for item in result["orders"] if
-                    query in str(item.get("order_no") or "").lower() or
-                    query in str(item.get("buyer_email") or "").lower()]
-            return result
+            stmt, users = await _platform_order_query(request, db)
+            total = int(await db.scalar(
+                select(func.count()).select_from(stmt.subquery())) or 0)
+            rows = (await db.scalars(stmt.order_by(Order.updated_at.desc(), Order.id)
+                                     .offset(offset).limit(limit))).all()
+            return {"orders": await _platform_order_records(db, rows, users),
+                    "offset": offset, "limit": limit, "total": total,
+                    "has_more": offset + len(rows) < total}
         if len(parts) == 2 and parts[1] == "erp-stock-outbox" and method == "GET":
             try:
                 limit = min(max(int(request.query_params.get("limit", 100)), 1), 500)
@@ -636,17 +773,28 @@ async def order_admin_dispatch(path: str, request: Request,
         if len(parts) == 2 and parts[1] == "export.csv" and method == "GET":
             import csv
             import io
-            # Direct endpoint calls do not receive FastAPI's parameter
-            # resolution, so every Query-backed argument must be concrete.
-            result = await tenant_orders(
-                tenant_id=tid, limit=5000, offset=0, db=db)
+            management_actor(db)
+            if "limit" in request.query_params or "offset" in request.query_params:
+                raise HTTPException(422, "CSV exports do not accept limit or offset; narrow the filters")
+            stmt, users = await _platform_order_query(request, db)
+            total = int(await db.scalar(
+                select(func.count()).select_from(stmt.subquery())) or 0)
+            if total > _ORDER_EXPORT_LIMIT:
+                raise HTTPException(422, f"CSV export exceeds {_ORDER_EXPORT_LIMIT} orders; narrow the filters")
+            rows = (await db.scalars(stmt.order_by(Order.updated_at.desc(), Order.id)
+                                     .limit(_ORDER_EXPORT_LIMIT + 1))).all()
+            # Recheck a sentinel as well as count, so concurrent inserts cannot
+            # turn the safety bound into a silently truncated successful export.
+            if len(rows) > _ORDER_EXPORT_LIMIT:
+                raise HTTPException(422, f"CSV export exceeds {_ORDER_EXPORT_LIMIT} orders; narrow the filters")
+            records = await _platform_order_records(db, rows, users, details=False)
             buf = io.StringIO()
             writer = csv.writer(buf)
             writer.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)",
                              "税费(元)", "关税(元)", "总额(元)", "下单时间",
                              "支付时间", "买家邮箱", "收件人", "电话", "国家",
                              "详细地址"])
-            for item in result["orders"]:
+            for item in records:
                 address = item.get("address") or {}
                 writer.writerow([
                     item.get("order_no", ""), item.get("status", ""),
@@ -657,7 +805,7 @@ async def order_admin_dispatch(path: str, request: Request,
                     f'{int(item.get("duty_cents") or 0) / 100:.2f}',
                     f'{int(item.get("total_cents") or 0) / 100:.2f}',
                     item.get("created_at") or "", item.get("paid_at") or "",
-                    item.get("guest_email") or "", address.get("name", ""),
+                    item.get("buyer_email") or "", address.get("name", ""),
                     address.get("phone", ""), address.get("country", ""),
                     ", ".join(str(value) for value in
                               (address.get("line1"), address.get("line2"),
@@ -711,37 +859,44 @@ async def order_admin_dispatch(path: str, request: Request,
                 raise HTTPException(409, f"request already {rr.status}")
             order = await db.get(Order, rr.order_id)
             approved = parts[2] == "approve"
-            decision_reason = str(
-                body.get("reason") or body.get("note") or ""
-            ).strip()
+            decision_reason = decision_text(body.get("reason") or body.get("note"), required=True)
+            actor = management_actor(db)
+            record_management_event(
+                db, tenant_id=rr.tenant_id, entity_type="refund_request", entity_id=rr.id,
+                action=f"platform_after_sales.refund-requests.{parts[2]}",
+                before={"status": rr.status}, after={"status": "approved" if approved else "rejected",
+                                                       "amount_cents": rr.amount_cents},
+                reason=decision_reason, previous_reason=rr.decision_reason)
             if approved:
                 # Reuse the same Order-owned money workflow that powers ERP.
-                # The helper re-locks the row; releasing this first read avoids
-                # a false assurance from a legacy local-only approval path.
+                # This in-process context comes from live manager authority,
+                # never forwarded ERP/operator headers. Queue the event BEFORE
+                # the helper's commit so financial facts and audit are atomic.
+                from MAPstore.runtime.internal_service_auth import InternalServiceContext
+                from time import time
+                from uuid import uuid4
                 owner_tenant_id = order.seller_tenant_id or order.tenant_id
                 result = await approve_refund_request(
                     parts[1], RefundApprovalIn(
-                        actor_id=request.headers.get(
-                            "x-platform-admin-id", "platform-admin"),
+                        actor_id=actor.actor_id,
                         decision_reason=decision_reason,
                         operation_key=f"platform:refund:{parts[1]}:approved"),
-                    owner_tenant_id, db=db)
+                    owner_tenant_id, db=db, internal=InternalServiceContext(
+                        service="commerce-platform-manager", tenant_id=owner_tenant_id,
+                        operator_id=actor.actor_id, issued_at=int(time()), nonce=str(uuid4())))
+                return {**result, "ok": True, "decision_reason": decision_reason}
             else:
-                if not decision_reason:
-                    raise HTTPException(422, "decision_reason must not be blank")
                 rr.status = "rejected"
                 rr.decision_reason = decision_reason
                 rr.decision_operation_key = f"platform:refund:{parts[1]}:rejected"
-            rr.reviewed_by = request.headers.get(
-                "x-platform-admin-id", "platform-admin")
+            rr.reviewed_by = actor.actor_id
             rr.reviewed_at = datetime.utcnow()
             await db.commit()
             from MAPstore.backend.platform_services.shop_mail import notify_refund_result
             await notify_refund_result(db, order, approved)
             return {**_refund_snapshot(rr, order_no=order.order_no),
                     "ok": True,
-                    "refund_id": (result.get("refund_id") if approved else
-                                  rr.refund_id or ""),
+                    "refund_id": rr.refund_id or "",
                     "decision_reason": decision_reason}
 
     if parts[:1] == ["returns"]:
@@ -754,21 +909,32 @@ async def order_admin_dispatch(path: str, request: Request,
             rows = (await db.scalars(stmt.order_by(ReturnRequest.created_at.desc()).limit(200))).all()
             orders = {order.id: order for order in (await db.scalars(select(Order).where(
                 Order.id.in_({row.order_id for row in rows})))).all()} if rows else {}
-            from thor.platform.infra.service_client import platform_client
+            from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
             buyers: dict[str, str] = {}
             for row in rows:
                 if row.user_id and row.user_id not in buyers and platform_client.remote:
                     buyers[row.user_id] = (await platform_client.user_brief(row.user_id)).get("email", "")
             return {"returns": [_return_admin(row, orders.get(row.order_id),
                                                 buyers.get(row.user_id, "")) for row in rows]}
-        if len(parts) == 3 and parts[2] in {"approve", "reject", "receive", "refund"}:
-            row = await db.get(ReturnRequest, parts[1])
+        if (len(parts) == 3 and parts[2] in {"approve", "reject", "receive", "refund"}
+                and method == "POST"):
+            row = await db.scalar(select(ReturnRequest).where(
+                ReturnRequest.id == parts[1]).with_for_update())
             if not row: raise HTTPException(404, "return not found")
             order = await db.get(Order, row.order_id)
             action = parts[2]
             target = {"approve": "approved", "reject": "rejected",
                       "receive": "received", "refund": "refunded"}[action]
             _guard_return_transition(row.status, target)
+            before = {"status": row.status, "refund_amount_cents": row.refund_amount_cents,
+                      "restock": row.restock}
+            previous_reason = row.decision_reason
+            reason = decision_text(body.get("reason") or body.get("note"))
+            note = decision_text(body.get("note"))
+            row.decision_reason = reason
+            row.decision_operation_key = f"platform:return:{row.id}:{action}"
+            row.reviewed_by = management_actor(db).actor_id
+            row.updated_at = datetime.utcnow()
             if action == "approve":
                 address = body.get("return_address") or {}
                 if not address:
@@ -781,13 +947,16 @@ async def order_admin_dispatch(path: str, request: Request,
                     if order and int(requested_amount) > int(order.total_cents or 0):
                         raise HTTPException(400, "refund amount exceeds order total")
                     row.refund_amount_cents = int(requested_amount)
-                row.note = str(body.get("note") or "").strip() or row.note
+                row.note = note or row.note
                 row.approved_at = datetime.utcnow()
             elif action == "reject":
-                row.note = str(body.get("note") or "").strip()
+                row.note = note
             elif action == "receive":
                 from MAPstore.backend.platform_services import shop_rma
                 items = await _return_items(db, row)
+                from MAPstore.runtime.management_audit import MAX_OPERATIONS
+                if len(items) > MAX_OPERATIONS:
+                    raise HTTPException(422, "return inspection exceeds audit item bounds")
                 inspections = body.get("items") or []
                 by_item = {item.order_item_id: item for item in items}
                 if inspections:
@@ -806,7 +975,7 @@ async def order_admin_dispatch(path: str, request: Request,
                         item.received_qty = received
                         item.condition = condition
                         item.disposition = disposition
-                        item.note = str(payload.get("note") or "")
+                        item.note = decision_text(payload.get("note"))
                 elif row.restock:
                     for item in items:
                         item.received_qty = item.requested_qty
@@ -814,6 +983,15 @@ async def order_admin_dispatch(path: str, request: Request,
                 row.received_at = datetime.utcnow()
                 row.status = target
                 restocked = await _restock_return(db, row, items)
+                record_management_event(
+                    db, tenant_id=row.tenant_id, entity_type="return_request", entity_id=row.id,
+                    action=f"platform_after_sales.returns.{action}", before=before,
+                    after={"status": target, "restock": row.restock}, reason=reason,
+                    note=note, previous_reason=previous_reason,
+                    inspections=[{"order_item_id": item.order_item_id,
+                        "requested_qty": item.requested_qty, "received_qty": item.received_qty,
+                        "condition": item.condition, "disposition": item.disposition,
+                        "note": item.note} for item in items])
                 await db.commit()
                 return {**_return_admin(row), "restocked_units": restocked,
                         "inspection": [{"order_item_id": item.order_item_id,
@@ -835,9 +1013,12 @@ async def order_admin_dispatch(path: str, request: Request,
                 row.refund_id = refund.get("id", "")
                 row.refunded_at = datetime.utcnow()
             row.status = target
-            row.reviewed_by = request.headers.get(
-                "x-platform-admin-id", "platform-admin")
-            row.updated_at = datetime.utcnow()
+            record_management_event(
+                db, tenant_id=row.tenant_id, entity_type="return_request", entity_id=row.id,
+                action=f"platform_after_sales.returns.{action}", before=before,
+                after={"status": target, "amount_cents": row.refund_amount_cents,
+                       "restock": row.restock}, reason=reason, note=note,
+                previous_reason=previous_reason)
             await db.commit()
             return _return_admin(row, order=order)
 
@@ -864,7 +1045,7 @@ async def order_admin_dispatch(path: str, request: Request,
         if method == "POST": row = ShippingZone(tenant_id=tid, **values); db.add(row)
         elif not row: raise HTTPException(404, "shipping zone not found")
         elif method == "DELETE":
-            from thor.platform.infra.service_client import catalog_client
+            from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
             references = await catalog_client.shipping_zone_references(
                 tenant_id=tid, zone_id=row.id)
             if references.get("referenced"):
@@ -885,7 +1066,7 @@ async def order_admin_dispatch(path: str, request: Request,
 
     if parts[:1] == ["payment-channels"]:
         if len(parts) == 1 and method == "GET":
-            from thor.security.secret_box import SecretBoxError, get_secret_box
+            from MAPstore.core.secret_box import SecretBoxError, get_secret_box
             rows = (await db.scalars(select(PaymentChannel).order_by(
                 PaymentChannel.priority, PaymentChannel.provider))).all()
             try: configured = get_secret_box() is not None
@@ -994,27 +1175,42 @@ async def order_admin_dispatch(path: str, request: Request,
     if parts[:1] == ["payouts"]:
         target = request.query_params.get("tenant_id", "").strip()
         if len(parts) == 1 and method == "GET":
+            management_actor(db)
+            params = _admin_list_params(request, "tenant_id", "status", "page", "page_size")
+            try:
+                page = int(params.get("page", 1))
+                page_size = int(params.get("page_size", 200))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(422, "page and page_size must be integers") from exc
+            if page < 1 or not 1 <= page_size <= 500:
+                raise HTTPException(422, "page must be positive and page_size between 1 and 500")
+            offset = (page - 1) * page_size
+            if offset > 1_000_000:
+                raise HTTPException(422, "payout page offset cannot exceed 1000000")
             stmt = select(SellerPayout)
             if target:
                 stmt = stmt.where(SellerPayout.tenant_id == target)
-            status = request.query_params.get("status", "").strip()
+            status = params.get("status", "").strip()
             if status:
                 stmt = stmt.where(SellerPayout.status == status)
-            rows = (await db.scalars(
-                stmt.order_by(SellerPayout.created_at.desc()).limit(200)
-            )).all()
-            from thor.platform.infra.service_client import platform_client
+            total = int(await db.scalar(
+                select(func.count()).select_from(stmt.subquery())) or 0)
+            rows = (await db.scalars(stmt.order_by(SellerPayout.created_at.desc(), SellerPayout.id)
+                                     .offset(offset).limit(page_size))).all()
+            from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
             shops: dict[str, dict] = {}
             for tenant_id in dict.fromkeys(row.tenant_id for row in rows):
                 shops[tenant_id] = await platform_client.seller_shop_by_tenant(
                     tenant_id)
-            return {"payouts": [{
+            return {"total": total, "page": page, "page_size": page_size,
+                    "has_more": offset + len(rows) < total, "payouts": [{
                 "id": row.id, "tenant_id": row.tenant_id,
                 "store_name": shops.get(row.tenant_id, {}).get(
                     "store_name", ""),
                 "amount_cents": int(row.amount_cents or 0),
                 "currency": row.currency, "status": row.status,
                 "method": row.method,
+                "account_info": row.account_info or "",
                 "seller_note": row.seller_note or "",
                 "admin_note": row.admin_note or "",
                 "external_ref": row.external_ref or "",

@@ -1,28 +1,20 @@
-"""平台运营子路由：采购 PO、自动化、区域定价、管道观测、库存台账。
+"""Thor 平台运营：管道观测、宿主机状态、日志、Token 与 API Key。
 
 从 routes_platform 拆出（#38），前缀仍为 /v1/platform。"""
 import logging
-import asyncio
-import time
-from datetime import datetime
-
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func, text
+from sqlalchemy import select
 
 from thor.api.deps import AuthContext, require_platform_admin
-from thor_platform.config import settings
-from thor.domain.models import ApiKey, BillingAccount, PLATFORM_TENANT_SLUG, RiskRule, Tenant
-from thor_platform.db import get_db
-from thor_platform.redis_client import get_redis
+from thor.core.config import settings
+from thor.domain.models import ApiKey, BillingAccount, Tenant
+from thor.core.db import get_db
+from thor.core.redis_client import get_redis
 
 log = logging.getLogger("api.platform.ops")
 router = APIRouter(prefix="/v1/platform", tags=["platform-ops"])
 padm = Depends(require_platform_admin)
-
-
-
 
 
 @router.get("/observability/pipelines")
@@ -103,56 +95,6 @@ async def server_health(auth: AuthContext = padm):
     return info
 
 
-async def _probe_commerce_service(name: str, base_url: str) -> dict:
-    if not base_url:
-        return {"name": name, "ok": False, "status_code": None,
-                "latency_ms": None, "detail": "service URL not configured"}
-    started = time.perf_counter()
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=1.0)) as client:
-            response = await client.get(f"{base_url.rstrip('/')}/readyz")
-        return {"name": name, "ok": response.status_code == 200,
-                "status_code": response.status_code,
-                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                "detail": "ready" if response.status_code == 200 else "not ready"}
-    except httpx.HTTPError:
-        return {"name": name, "ok": False, "status_code": None,
-                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
-                "detail": "unreachable"}
-
-
-@router.get("/commerce-health")
-async def commerce_health(auth: AuthContext = padm, db=Depends(get_db)):
-    """Readiness for the services that actually power the online store."""
-    platform_ok = True
-    details = []
-    try:
-        await db.execute(text("SELECT 1"))
-        redis = await get_redis()
-        await redis.ping()
-    except Exception:
-        platform_ok = False
-        log.exception("platform commerce dependencies are not ready")
-    details.append({"name": "platform-api", "ok": platform_ok,
-                    "status_code": 200 if platform_ok else 503,
-                    "latency_ms": None,
-                    "detail": "ready" if platform_ok else "database or redis unavailable"})
-    probes = await asyncio.gather(*(
-        _probe_commerce_service(name, getattr(settings, setting, ""))
-        for name, setting in (
-            ("catalog", "CATALOG_SERVICE_URL"),
-            ("order", "ORDER_SERVICE_URL"),
-            ("erp", "ERP_SERVICE_URL"),
-            ("support", "SUPPORT_SERVICE_URL"),
-        )
-    ))
-    details.extend(probes)
-    healthy = sum(1 for item in details if item["ok"])
-    unhealthy = len(details) - healthy
-    return {"services": details, "healthy": healthy, "unhealthy": unhealthy,
-            "status": "ok" if unhealthy == 0 else "degraded"}
-
-
 @router.get("/logs")
 async def platform_logs(
     level: str | None = None,
@@ -170,40 +112,19 @@ async def platform_logs(
 
 @router.get("/token-usage")
 async def token_usage(auth: AuthContext = padm, db=Depends(get_db)):
-    """Token 计费：平台/商家 token 用量、api-key 与网关地址。"""
-    ptid = await db.scalar(select(Tenant.id).where(
-        Tenant.slug == PLATFORM_TENANT_SLUG))
+    """Thor tenant token usage, API keys and model gateway address."""
     accounts = (await db.scalars(select(BillingAccount))).all()
-    platform_acc = next((a for a in accounts if a.tenant_id == ptid), None)
-    merchant_accs = [a for a in accounts if a.tenant_id != ptid]
     tenants = {t.id: t for t in (await db.scalars(select(Tenant))).all()}
-
-    def row(a: BillingAccount, typ: str) -> dict:
-        t = tenants.get(a.tenant_id)
-        return {
-            "type": typ,
-            "tenant_id": a.tenant_id,
-            "name": t.name if t else a.tenant_id,
-            "api_key": a.newapi_token_key or "",
-            "tokens_used": int(a.tokens_used),
-            "monthly_token_quota": int(a.monthly_token_quota),
-        }
-
-    rows = []
-    if platform_acc:
-        rows.append(row(platform_acc, "platform"))
-    rows += [row(a, "merchant")
-             for a in sorted(merchant_accs, key=lambda x: -int(x.tokens_used))]
-
-    return {
-        "api_base": (settings.NEWAPI_PUBLIC_URL or settings.NEWAPI_BASE_URL
-                     or ""),
-        "rows": rows,
-        "platform_tokens_used": int(
-            platform_acc.tokens_used if platform_acc else 0),
-        "merchants_total_tokens_used": sum(
-            int(a.tokens_used) for a in merchant_accs),
-    }
+    rows = [{"type": "tenant", "tenant_id": account.tenant_id,
+             "name": tenants[account.tenant_id].name
+             if account.tenant_id in tenants else account.tenant_id,
+             "api_key": account.newapi_token_key or "",
+             "tokens_used": int(account.tokens_used),
+             "monthly_token_quota": int(account.monthly_token_quota)}
+            for account in sorted(accounts, key=lambda a: -int(a.tokens_used))]
+    return {"api_base": settings.NEWAPI_PUBLIC_URL or settings.NEWAPI_BASE_URL or "",
+            "rows": rows,
+            "tenants_total_tokens_used": sum(int(a.tokens_used) for a in accounts)}
 
 
 class TokenQuotaReq(BaseModel):
@@ -241,7 +162,7 @@ class ApiKeyCreate(BaseModel):
 
 @router.get("/tenants")
 async def list_tenants(auth: AuthContext = padm, db=Depends(get_db)):
-    """租户列表（平台/商家），供 API Key / 配额等管理下拉使用。"""
+    """Thor 租户列表，供 API Key / 配额等管理下拉使用。"""
     rows = (await db.scalars(
         select(Tenant).order_by(Tenant.created_at.desc()))).all()
     return {"tenants": [
@@ -265,7 +186,7 @@ def _api_key_public(k: ApiKey, tenant_name: str = "") -> dict:
 @router.get("/api-keys")
 async def list_api_keys(tenant_id: str | None = None,
                         auth: AuthContext = padm, db=Depends(get_db)):
-    """API Key 管理：列出平台/商户的多个调用密钥。"""
+    """API Key 管理：列出租户的多个调用密钥。"""
     q = select(ApiKey).order_by(ApiKey.created_at.desc())
     if tenant_id:
         q = q.where(ApiKey.tenant_id == tenant_id)

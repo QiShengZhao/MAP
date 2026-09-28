@@ -1,0 +1,9 @@
+[run]
+# Test bodies must never inflate the independent application source metric.
+# Runtime, engine, scripts and migrations remain in the measured owner source.
+omit =
+    */tests/*
+
+[report]
+fail_under = 40
+precision = 2

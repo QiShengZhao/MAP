@@ -30,7 +30,7 @@ const gatewayPort = await freePort();
 const orderPort = await freePort();
 const vitePort = await freePort();
 const shopfrontPort = await freePort();
-const harness = start(python, [resolve(root, "backend/tests/t16_content_order_attribution_local_harness.py")], { PYTHONPATH: `${root}/backend:${root}`, T16_ATTRIBUTION_GATEWAY_PORT: String(gatewayPort), T16_ATTRIBUTION_ORDER_PORT: String(orderPort) }, root);
+const harness = start(python, [resolve(root, "integration/legacy/backend_tests/t16_content_order_attribution_local_harness.py")], { PYTHONPATH: `${root}/backend:${root}`, T16_ATTRIBUTION_GATEWAY_PORT: String(gatewayPort), T16_ATTRIBUTION_ORDER_PORT: String(orderPort) }, root);
 let vite; let browser; let logs = ""; let proxy;
 harness.stdout.on("data", chunk => { logs += chunk.toString(); }); harness.stderr.on("data", chunk => { logs += chunk.toString(); });
 try {

@@ -1,7 +1,7 @@
 """按配置选择沙箱后端。生产强制 k8s/docker（见 config 校验）。"""
 from functools import lru_cache
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.llm_runtime.sandbox_base import SandboxBackend
 
 

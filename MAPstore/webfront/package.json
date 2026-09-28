@@ -17,6 +17,7 @@
     "build:erp": "npm run build --workspace @shop/erp",
     "build:shopfront": "npm run build --workspace @shop/shopfront",
     "typecheck": "npm run typecheck --workspaces --if-present",
+    "test:boundary": "node --test test/vite-test-server.test.mjs apps/erp/src/commerce-management-boundary.test.cjs apps/erp/src/commerceAuth.owner.behavior.test.mjs apps/erp/src/platform-management-api.test.cjs apps/erp/src/pages/ShopsPage.behavior.test.mjs apps/erp/src/pages/CommerceFinance.behavior.test.mjs apps/erp/src/pages/OwnerPagination.behavior.test.mjs apps/erp/src/pages/PlatformManagementContracts.behavior.test.mjs",
     "verify:phase4a": "node scripts/verify-phase4a.mjs",
     "verify:phase4g": "node scripts/verify-phase4g.mjs"
   },

@@ -6,8 +6,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from thor_platform.config import settings
-from thor_platform.redis_client import get_redis
+from thor.core.config import settings
+from thor.core.redis_client import get_redis
 
 def _csp() -> str:
     """CSP：管理端 iframe 嵌入 new-api 网关时需 frame-src 放行；

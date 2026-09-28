@@ -3,7 +3,7 @@ name: Frontend CI
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
-# 只在前端相关改动时触发，避免每次后端改动都跑一遍 npm install/build
+# 只在前端相关改动时触发，两套 owner 都按自己的锁文件安装
 on:
   push:
     branches: [main, "codex/**"]
@@ -33,15 +33,15 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install Thor frontend dependencies
         working-directory: thor/webfront
-        run: npm install --ignore-scripts
+        run: npm ci --ignore-scripts
 
       - name: Install Commerce frontend dependencies
         working-directory: MAPstore/webfront
-        run: npm install --ignore-scripts
+        run: npm ci --ignore-scripts
 
       - name: Typecheck Thor workspaces
         working-directory: thor/webfront
@@ -50,6 +50,14 @@ jobs:
       - name: Typecheck Commerce workspaces
         working-directory: MAPstore/webfront
         run: npm run typecheck
+
+      - name: Thor owner boundary behavior
+        working-directory: thor/webfront
+        run: npm run test:boundary
+
+      - name: Commerce owner boundary and management behavior
+        working-directory: MAPstore/webfront
+        run: npm run test:boundary
 
       - name: Route registry smoke (erp + console navigation)
         working-directory: thor/webfront

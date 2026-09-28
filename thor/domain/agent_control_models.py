@@ -9,7 +9,7 @@ bound accidentally.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from sqlalchemy import (
@@ -17,6 +17,7 @@ from sqlalchemy import (
     JSON, String, Text, UniqueConstraint, event, inspect,
 )
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
 
 from thor.domain.models import Base, now, uid
 
@@ -82,6 +83,32 @@ def _reject_inline_credentials(value: Any, *, field: str = "config") -> None:
     elif isinstance(value, (list, tuple)):
         for index, nested in enumerate(value):
             _reject_inline_credentials(nested, field=f"{field}[{index}]")
+
+
+class _UTCInstant(TypeDecorator):
+    """Aware application instants over the frozen UTC-naive SQL column.
+
+    asyncpg cannot bind an aware datetime to TIMESTAMP WITHOUT TIME ZONE.
+    Normalize at the storage boundary, including updates, and restore UTC on
+    reads so validation never has to mutate a freshly loaded ORM entity.
+    """
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Any) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("binding expires_at must include an explicit timezone")
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+    def process_result_value(self, value: datetime | None, dialect: Any) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
 
 
 class _ControlPlaneEntity:
@@ -410,7 +437,7 @@ class AgentBinding(_ControlPlaneEntity, Base):
     data_source_id: Mapped[str] = mapped_column(String(128), nullable=False)
     policy_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     operation_scope: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(_UTCInstant(), nullable=False)
     approval_ref: Mapped[str] = mapped_column(String(256), nullable=False, default="")
     revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")

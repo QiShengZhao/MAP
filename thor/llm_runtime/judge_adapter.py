@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import logging
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.engine.eval.judge import JudgeModelTurn
 from thor.llm_runtime.model_router import AllProvidersFailed, ModelRouter
 
@@ -99,8 +99,8 @@ async def _record_judge_usage(tenant_id: str, model: str, result, *,
     ——``JudgeCallError`` 只应该在模型调用本身失败时抛出。
     """
     from thor.domain.models import UsageRecord
-    from thor_platform.db import session_for
-    from thor_platform.db_bindings import PLATFORM
+    from thor.core.db import session_for
+    from thor.core.db_bindings import PLATFORM
 
     usage = getattr(result, "usage", None) or {}
     prompt = int(usage.get("prompt") or 0)

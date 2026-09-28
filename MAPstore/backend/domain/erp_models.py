@@ -15,7 +15,7 @@ from sqlalchemy import (Boolean, CheckConstraint, DateTime, Index, Integer,
                         JSON, String, Text, UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from thor_platform.db_base import Base, now, uid
+from MAPstore.core.db_base import Base, now, uid
 
 
 class ErpSupplier(Base):

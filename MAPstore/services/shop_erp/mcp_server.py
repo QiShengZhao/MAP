@@ -24,9 +24,9 @@ from MAPstore.runtime.auth import AuthContext, get_mcp_auth as get_auth
 from MAPstore.backend.domain.erp_models import (
     ErpPurchaseOrder, ErpSupplier, ErpSupplierOffer,
 )
-from thor_platform.db import get_db_for, set_tenant_context
+from MAPstore.core.database import get_db_for, set_tenant_context
 from MAPstore.core.db_bindings import ERP
-from thor.platform.infra.service_client import CatalogClient
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.services.shop_erp.stock_ops import query_available_inventory
 
 log = logging.getLogger("shop_erp.mcp")
@@ -114,6 +114,12 @@ async def _require_auth(request: Request, db) -> AuthContext:
         detail = getattr(exc, "detail", str(exc))
         raise RpcError(-32001, f"auth failed: {detail}",
                        http_status=status) from exc
+    # Human governance accounts must not gain store access through MCP merely
+    # because their live tenant membership has an owner/admin role. Registered
+    # agent assertions retain their separate role and capability checks below.
+    if auth.actor_kind == "user" and not auth.store_access:
+        raise RpcError(-32001, "Commerce managers cannot operate store ERP",
+                       http_status=403)
     if not auth.is_admin and not (
             auth.actor_kind == "agent" and auth.role in {
                 "operator", "manager", "operations", "warehouse", "finance"}):

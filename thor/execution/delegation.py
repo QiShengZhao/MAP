@@ -30,7 +30,7 @@ from thor.execution.run_creation import _agent_invocation_facts
 from thor.execution.waits import ExecutionWaitError, ExecutionWaitService
 from thor.runtime.agents import AGENT_TOOL_PREFIX, AgentRegistry
 from thor.runtime.state import StateService, normalize_pending_tool_batch
-from thor_platform.config import settings
+from thor.core.config import settings
 
 
 class AgentDelegationError(ValueError):

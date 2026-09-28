@@ -56,8 +56,8 @@ import logging
 from sqlalchemy import select
 
 from thor.domain.eval_models import EvalRegistrySuite
-from thor_platform import db as db_mod
-from thor_platform.db_bindings import PLATFORM
+from thor.core import db as db_mod
+from thor.core.db_bindings import PLATFORM
 from thor.intelligence.eval_registry import divergence as div
 from thor.scheduling import registry
 

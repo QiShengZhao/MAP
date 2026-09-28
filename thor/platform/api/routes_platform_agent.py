@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from thor.api.deps import AuthContext, require_platform_admin
 from thor.domain.models import WorkflowDef, WorkflowRun
-from thor_platform.db import get_db
+from thor.core.db import get_db
 
 router = APIRouter(prefix="/v1/platform/agent", tags=["platform-agent"])
 padm = Depends(require_platform_admin)

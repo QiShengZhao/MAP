@@ -19,9 +19,9 @@ import logging
 from sqlalchemy import select, update
 
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from thor_platform import db as db_mod
+from MAPstore.core import database as db_mod
 from MAPstore.core.db_bindings import ERP
-from thor.platform.infra.service_client import catalog_client
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 
 log = logging.getLogger("shop_erp.stock_sync")
 

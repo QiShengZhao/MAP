@@ -3,11 +3,11 @@ import logging
 import os
 import socket
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.governance.environment import validate_agent_environment
 from thor.domain import version_models as _version_models  # noqa: F401
 from thor.execution.runner import RunOutcome, Runner
-from thor_platform.observability.tracing import setup_tracing
+from thor.core.observability.tracing import setup_tracing
 from thor.execution.session_discipline import SessionDiscipline
 from thor.scheduling.lock import DistributedLock
 from thor.scheduling.queue import RunQueue

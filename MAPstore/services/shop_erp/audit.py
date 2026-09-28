@@ -1,6 +1,6 @@
 """ERP 事务内审计记录。"""
 from MAPstore.backend.domain.erp_models import ErpAuditEvent
-from thor.platform.infra.trace import get_trace_id
+from MAPstore.core.trace import get_trace_id
 
 
 def record_audit(db, auth, *, action: str, entity_type: str = "",

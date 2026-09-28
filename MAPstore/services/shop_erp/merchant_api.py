@@ -7,8 +7,8 @@ boundaries and serialize narrow public DTOs before returning a response.
 from collections.abc import Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from thor_platform.db import get_db_for
-from thor.platform.infra.service_client import CatalogClient
+from MAPstore.core.database import get_db_for
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.openapi import (
     MerchantContext, _SCOPES, require_merchant_scope,

@@ -71,7 +71,7 @@ def _is_disabled(name: str) -> bool:
     if not flag:
         return False
     try:
-        from thor_platform.config import settings
+        from thor.core.config import settings
         return not bool(getattr(settings, flag, True))
     except Exception:  # noqa: BLE001 — 取不到配置时按「常开」处理，宁可误报
         return False
@@ -84,7 +84,7 @@ def _key(name: str) -> str:
 async def beat(name: str, redis=None) -> None:
     """写入心跳时间戳。"""
     if redis is None:
-        from thor_platform.redis_client import get_redis
+        from thor.core.redis_client import get_redis
         redis = await get_redis()
     await redis.set(_key(name), str(time.time()),
                     ex=PIPELINE_TTLS.get(name, HEARTBEAT_TTL) * 3)
@@ -93,7 +93,7 @@ async def beat(name: str, redis=None) -> None:
 async def pipeline_status(redis=None) -> dict:
     """返回各管道心跳状态；stale=True 表示失联。"""
     if redis is None:
-        from thor_platform.redis_client import get_redis
+        from thor.core.redis_client import get_redis
         redis = await get_redis()
     now = time.time()
     pipes = []

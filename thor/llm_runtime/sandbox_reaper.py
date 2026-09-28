@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 
-from thor_platform.config import settings
+from thor.core.config import settings
 
 log = logging.getLogger("reaper")
 

@@ -514,7 +514,7 @@ async def _subscription_catalog_snapshot(
         catalog_authority: Any = None) -> tuple[dict, dict]:
     """Resolve the current tenant-owned Catalog item for a billing attempt."""
     if catalog_authority is None:
-        from thor.platform.infra.service_client import catalog_client
+        from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
         catalog_authority = catalog_client
     try:
         product = _snapshot_dict(await catalog_authority.product(

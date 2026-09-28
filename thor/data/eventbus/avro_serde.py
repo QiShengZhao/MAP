@@ -6,7 +6,7 @@ import asyncio
 import fastavro
 import httpx
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.data.eventbus.schemas import SUBJECTS
 
 _MAGIC = b"\x00"

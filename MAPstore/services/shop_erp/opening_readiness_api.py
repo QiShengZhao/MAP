@@ -5,9 +5,10 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
-from thor.platform.infra.service_client import catalog_client, platform_client
+from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
+from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.runtime.auth import AuthContext, require_role
 from MAPstore.backend.domain.erp_models import ErpCarrier, ErpWebsitePage, ErpWebsiteSite
 from MAPstore.backend.domain.c5_storefront_models import (

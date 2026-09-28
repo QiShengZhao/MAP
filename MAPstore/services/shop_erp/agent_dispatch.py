@@ -14,7 +14,7 @@ from sqlalchemy import select
 from MAPstore.backend.domain.erp_models import (
     ErpAgentAction, ErpAgentApproval, ErpAgentRun, ErpReplenishmentPlan,
 )
-from thor.packs.commerce.erp_triggers import TRIGGER_TABLE
+from MAPstore.services.shop_erp.erp_triggers import TRIGGER_TABLE
 from MAPstore.services.shop_erp import erp_pure as pure
 
 

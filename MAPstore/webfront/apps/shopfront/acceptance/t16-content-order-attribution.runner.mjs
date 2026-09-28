@@ -34,7 +34,7 @@ const waitHttp = async (url) => {
 const gateway = `http://127.0.0.1:${gatewayPort}`;
 const shopUrl = `http://127.0.0.1:${shopfrontPort}`;
 const erpUrl = `http://127.0.0.1:${erpPort}`;
-const harness = start(python, [resolve(root, "backend/tests/t16_content_order_attribution_local_harness.py")], {
+const harness = start(python, [resolve(root, "integration/legacy/backend_tests/t16_content_order_attribution_local_harness.py")], {
   PYTHONPATH: `${root}/backend:${root}`,
   T16_ATTRIBUTION_GATEWAY_PORT: gatewayPort,
   T16_ATTRIBUTION_ORDER_PORT: orderPort,

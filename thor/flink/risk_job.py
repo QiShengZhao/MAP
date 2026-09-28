@@ -19,7 +19,7 @@ topic 建 format=json 的 routine load 即可，详见
 
 聚合算法（parse_event / 7 指标计算 / 记录展开）拆在
 ``metrics_transform.py``——纯函数，不依赖 pyflink，供
-``backend/tests/test_flink_metrics_sink.py`` 脱离 pyflink 直接单测（pyflink
+``integration/legacy/backend_tests/test_flink_metrics_sink.py`` 脱离 pyflink 直接单测（pyflink
 是几百 MB 的重依赖，只在本 Dockerfile 构建出的运行镜像里装，测试 venv/CI
 都没有）。本文件只保留"怎么把这些纯函数接进 Flink DataStream API"的胶水
 代码，计算逻辑不在这里重复。

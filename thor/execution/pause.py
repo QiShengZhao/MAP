@@ -3,7 +3,7 @@ import asyncio
 import json
 import logging
 
-from thor_platform.redis_client import get_redis
+from thor.core.redis_client import get_redis
 
 log = logging.getLogger("execution.pause")
 

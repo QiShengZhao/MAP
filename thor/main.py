@@ -12,14 +12,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from thor_platform.config import settings
-from thor_platform.db_bindings import PLATFORM
+from thor.core.config import settings
+from thor.core.db_bindings import PLATFORM
 from thor.governance.readiness import check_readiness
 from thor.governance.environment import validate_agent_environment
 # 激活 AgentDef/WorkflowDef/Skill 的版本快照监听器。该副作用属于 Agent
 # 运行边界，不能放在共享 app.domain 初始化中，否则 X 应用会反向依赖 Agent。
 from thor.domain import version_models as _version_models  # noqa: F401
-from thor_platform.observability.tracing import setup_tracing
+from thor.core.observability.tracing import setup_tracing
 from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from thor.api import (
     routes_agent,
@@ -45,15 +45,19 @@ async def lifespan(app: FastAPI):
     validate_agent_environment(settings.ENV, settings.THOR_AGENT_ENV)
     setup_tracing("thor-agent")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from thor_platform.nacos_registry import deregister_app, register_app
+    from thor.core.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "thor-agent", port=8030)
     from thor.intelligence.trajectory_archive import trajectory_archive_loop
     archive_worker = asyncio.create_task(trajectory_archive_loop())
+    from thor.connectors.lifecycle import start_registered_workers
+    connector_workers = start_registered_workers()
     try:
         yield
     finally:
         archive_worker.cancel()
-        await asyncio.gather(archive_worker, return_exceptions=True)
+        for worker in connector_workers:
+            worker.cancel()
+        await asyncio.gather(archive_worker, *connector_workers, return_exceptions=True)
         deregister_app(nacos_handle)
 
 

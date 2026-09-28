@@ -2,8 +2,8 @@ import asyncio, hashlib, logging, math, time
 from datetime import datetime
 import stripe
 from sqlalchemy import select, func
-from thor_platform.config import settings
-from thor_platform.db import SessionLocal
+from thor.core.config import settings
+from thor.core.db import SessionLocal
 from thor.domain.models import BillingAccount, UsageRecord, UsageReportCursor
 
 log = logging.getLogger("billing-reporter")

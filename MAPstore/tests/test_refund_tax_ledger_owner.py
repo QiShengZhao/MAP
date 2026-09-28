@@ -29,7 +29,7 @@ def test_ledger_owner_has_no_thor_source_or_import():
                if isinstance(node, ast.ImportFrom)]
     imports += [alias.name for node in ast.walk(tree)
                 if isinstance(node, ast.Import) for alias in node.names]
-    assert not any(name == "thor" or name.startswith(("thor.", "thor_platform"))
+    assert not any(name == "thor" or name.startswith(("thor.", "thor.core"))
                    for name in imports)
 
 

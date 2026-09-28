@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.d3_inventory_integrity import ErpBackorder
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.inventory_integrity import (
     allocate_lot_fifo, is_sellable_now, register_backorder,
@@ -124,7 +124,7 @@ async def receive_lot(req: LotReceiptIn, auth: AuthContext = Depends(_erp_admin)
     from MAPstore.backend.domain.d3_inventory_integrity import ErpInventoryLot
     from MAPstore.services.shop_erp.api import _product_or_404, _require_active_warehouse
     from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
-    from thor.platform.infra.service_client import catalog_client
+    from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
     from MAPstore.services.sale_policy import policy
     product = await _product_or_404(db, auth.tenant_id, req.product_id)
     if not policy(product.get('sale_policy')).lot_tracking:

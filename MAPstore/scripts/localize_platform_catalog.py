@@ -54,7 +54,7 @@ def parse_json_object(raw: str) -> dict:
 
 
 async def translate_batch(tenant_id: str, categories: list[dict], locales: list[str]) -> dict:
-    from thor.llm_runtime.judge_adapter import ModelRouterJudgeCaller
+    from MAPstore.runtime.model_client import model_client
 
     source = [{"slug": row["slug"], "name": (row.get("names") or {}).get("en") or row["name"]}
               for row in categories]
@@ -71,11 +71,12 @@ async def translate_batch(tenant_id: str, categories: list[dict], locales: list[
         f"Requested locales: {json.dumps(requested, ensure_ascii=False)}\n"
         f"Categories: {json.dumps(source, ensure_ascii=False)}"
     )
-    caller = ModelRouterJudgeCaller(
-        os.environ.get("CATALOG_TRANSLATION_MODEL", "deepseek-chat"),
-        tenant_id=tenant_id, purpose="catalog_translation")
-    turn = await caller(({"role": "system", "content": system},
-                         {"role": "user", "content": user}))
+    turn = await model_client.chat(
+        tenant_id=tenant_id,
+        model=os.environ.get("CATALOG_TRANSLATION_MODEL", "deepseek-chat"),
+        purpose="catalog_translation",
+        messages=[{"role": "system", "content": system},
+                  {"role": "user", "content": user}])
     translated = parse_json_object(turn.content)
     expected = {row["slug"] for row in categories}
     if set(translated) != expected:
@@ -127,7 +128,7 @@ async def run() -> None:
         names = {**(row.get("names") or {}), **translations[row["slug"]]}
         request_json("PUT", f"{endpoint}/{row['id']}", headers, {"names": names})
 
-    from thor_platform.simple_cache import invalidate_prefix
+    from MAPstore.core.cache import invalidate_prefix
     await invalidate_prefix("cat:tree:")
     await invalidate_prefix(f"cat:list:{tenant_id}|")
     final_payload = request_json("GET", endpoint, headers)

@@ -9,7 +9,7 @@ engine depend on SQLAlchemy.
 
 Every mutating operation emits a DOMAIN_EVENT_V1-shaped dictionary.  Callers
 can pass ``event_sink`` (or a SQLAlchemy session) to persist it to the existing
-PG outbox; Kafka is never treated as an authority (ADR-24).  Promotion also
+    Thor-owned PG outbox; Kafka is never treated as an authority (ADR-24).  Promotion also
 records the two lineage links required by 3D3: Candidate -> Experiment and
 Experiment -> Deployment.  The lineage callback is optional because this
 module must remain usable in offline/sim tests.
@@ -197,7 +197,7 @@ class OperationsService:
 
     ``event_sink`` receives one dict per event and may be sync or async.  If a
     SQLAlchemy session is supplied to a call, the same event is also appended to
-    ``erp_outbox_events``.  The latter is deliberately best-effort only when no
+    ``version_operation_outbox``.  The latter is deliberately best-effort only when no
     session is supplied: callers retain transaction ownership and decide when
     to commit.
     """
@@ -470,9 +470,9 @@ def build_operation_event(record: OperationRecord) -> dict[str, Any]:
 
 
 def _append_outbox(session: Any, event: Mapping[str, Any]) -> None:
-    from MAPstore.backend.domain.erp_models import ErpOutboxEvent
+    from thor.domain.models import VersionOperationOutbox
     payload = json.loads(str(event["payload"]))
-    session.add(ErpOutboxEvent(
+    session.add(VersionOperationOutbox(
         id=str(event["event_id"]), tenant_id=str(event["tenant_id"]),
         event_type=str(event["event_type"]),
         aggregate_type=str(event["aggregate_type"]),

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
+import { canEditOwnStorefront } from "../storefront/permissions";
 import { Field, inputCls, useToast } from "../components/ui";
 import { storefrontEditorApi, StorefrontConflictError, StorefrontRestoreConflictError, type StorefrontPreview, type StorefrontTemplate, type StorefrontWorkspace, type StorefrontScheduleInput } from "../storefront/api";
 import { copyModule, createStorefrontPresetContent, getModuleAvailability, moduleConfigFields, moveModule, parseLocalDraft, replaceModule, serializeLocalDraft, STOREFRONT_PRESETS, type LocalDraftRecovery, type ModuleConfigField, type StorefrontModule } from "../storefront/editor-state";
@@ -49,6 +50,12 @@ function CreatePageTemplatePreview({ template, onTemplateChange }: { template: S
 }
 
 export function StorefrontEditorPage() {
+  const { session } = useAuth();
+  if (!canEditOwnStorefront(session)) return <div role="alert" className="space-y-3 p-6"><p>需要当前店铺经营账号的实时编辑权限。平台管理账号不能经营或装修店铺。</p><Link className="text-accent underline" to="/">返回工作台</Link></div>;
+  return <StorefrontEditorWorkspace />;
+}
+
+function StorefrontEditorWorkspace() {
   const { api, session } = useAuth();
   const queryClient = useQueryClient();
   const toast = useToast();

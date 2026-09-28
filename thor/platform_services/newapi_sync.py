@@ -11,8 +11,8 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
-from thor_platform.config import settings
-from thor_platform.db import SessionLocal
+from thor.core.config import settings
+from thor.core.db import SessionLocal
 from thor.domain.models import BillingAccount
 from thor.platform_services.newapi import get_client
 

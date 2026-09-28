@@ -6,8 +6,8 @@ import logging
 from fastapi import HTTPException
 from sqlalchemy import text
 
-from thor_platform.db import session_maker
-from thor_platform.redis_client import get_redis
+from thor.core.db import session_maker
+from thor.core.redis_client import get_redis
 
 
 log = logging.getLogger("infra.readiness")

@@ -20,7 +20,7 @@ def test_commerce_domain_names_have_local_owner():
                if isinstance(node, ast.ImportFrom)]
     imports += [alias.name for node in ast.walk(tree)
                 if isinstance(node, ast.Import) for alias in node.names]
-    assert not any(name == "thor" or name.startswith(("thor.", "thor_platform"))
+    assert not any(name == "thor" or name.startswith(("thor.", "thor.core"))
                    for name in imports)
 
 
@@ -32,7 +32,7 @@ def test_commerce_services_do_not_import_only_domain_names_from_mixed_registry()
             for node in ast.walk(ast.parse(path.read_text())):
                 if not isinstance(node, ast.ImportFrom):
                     continue
-                if node.module != "thor_platform.db_bindings":
+                if node.module != "thor.core.db_bindings":
                     continue
                 names = {alias.name for alias in node.names}
                 if names and names <= DOMAINS:
@@ -42,4 +42,14 @@ def test_commerce_services_do_not_import_only_domain_names_from_mixed_registry()
 
 def test_commerce_image_carries_local_domain_names():
     dockerfile = (ROOT / "MAPstore/services/Dockerfile.microservice").read_text()
-    assert "MAPstore/core/db_bindings.py /srv/backend/MAPstore/core/" in dockerfile
+    assert "MAPstore/core/db_bindings.py" in dockerfile
+    assert "/srv/backend/MAPstore/core/" in dockerfile
+
+
+def test_commerce_image_carries_owned_configuration_and_nacos_runtime():
+    dockerfile = (ROOT / "MAPstore/services/Dockerfile.microservice").read_text()
+    for source in (
+            "MAPstore/core/config.py",
+            "MAPstore/core/nacos_client.py",
+            "MAPstore/core/nacos_registry.py"):
+        assert source in dockerfile

@@ -124,10 +124,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from thor.domain.eval_models import EvalRegistryRun, EvalRegistrySuite
 from thor.domain.models import AgentDecision, DecisionOutcome
-from thor_platform import db as db_mod
+from thor.core import db as db_mod
 from thor.governance import eval_registry_repo as repo
-from thor_platform.db_bindings import PLATFORM
-from thor_platform.redis_client import redis_client
+from thor.core.db_bindings import PLATFORM
+from thor.core.redis_client import redis_client
 
 log = logging.getLogger("eval-divergence")
 

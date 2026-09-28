@@ -18,7 +18,7 @@ from pathlib import PurePosixPath
 import aiodocker
 from aiodocker.exceptions import DockerError
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.llm_runtime.sandbox_base import ExecResult, SandboxBackend, SandboxHandle
 
 log = logging.getLogger("sandbox.docker")

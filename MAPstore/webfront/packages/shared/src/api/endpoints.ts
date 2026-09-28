@@ -242,7 +242,7 @@ export function adminApi(api: ApiClient) {
       }>(`/v1/mcp-servers/${id}/test`),
 
     // 商家店铺（Shopify 式多商家入驻审核）
-    listAdminShops: (params?: { status?: string; keyword?: string; page?: number; page_size?: number }) =>
+    listAdminShops: (params?: { status?: string; tenant_id?: string; keyword?: string; page?: number; page_size?: number }) =>
       api.get<AdminShopList>("/v1/platform/shops", params),
     updateAdminShop: (tenantId: string, body: Record<string, unknown>) =>
       api.put<{ ok: boolean }>(`/v1/platform/shops/${tenantId}`, body),

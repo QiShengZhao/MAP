@@ -90,7 +90,7 @@ def get_secret_box() -> SecretBox | None:
     """未配置主密钥返回 None（调用方据此禁用录入）；配置了但格式坏直接抛
     ``SecretBoxError``——坏配置不是「没配置」，静默当没配置会把录入闸门
     错误地关上而没人知道为什么。"""
-    from thor_platform.config import settings
+    from thor.core.config import settings
 
     raw = (getattr(settings, "SECRET_ENCRYPTION_KEYS", "") or "").strip()
     if not raw:

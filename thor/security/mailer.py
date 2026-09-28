@@ -10,7 +10,7 @@ import ssl
 import time
 from email.mime.text import MIMEText
 
-from thor_platform.config import settings
+from thor.core.config import settings
 
 log = logging.getLogger("security.mailer")
 

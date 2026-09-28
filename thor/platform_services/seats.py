@@ -1,7 +1,7 @@
 import logging
 import stripe
 from sqlalchemy import select, func
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain.models import TenantMember, BillingAccount
 
 log = logging.getLogger("seats")

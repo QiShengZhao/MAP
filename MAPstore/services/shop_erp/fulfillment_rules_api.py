@@ -13,7 +13,7 @@ from MAPstore.backend.domain.erp_models import (
     ErpCarrier, ErpFulfillmentRule, ErpWarehouse,
 )
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
-from thor_platform.db import get_db_for
+from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import ERP
 from MAPstore.services.shop_erp.audit import record_audit
 from MAPstore.services.shop_erp.fulfillment_rules import (

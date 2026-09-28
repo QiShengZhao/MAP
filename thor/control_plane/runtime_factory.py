@@ -35,9 +35,9 @@ from sqlalchemy import select
 from thor.domain.agent_control_models import (
     AgentBinding, Application, Capability, Connector, DataSource,
 )
-from thor_platform.config import settings
-from thor_platform.db import session_for
-from thor_platform.db_bindings import AGENT_CONTROL
+from thor.core.config import settings
+from thor.core.db import session_for
+from thor.core.db_bindings import AGENT_CONTROL
 
 from .adapter import (
     binding_row_to_contract, capability_row_to_contract,

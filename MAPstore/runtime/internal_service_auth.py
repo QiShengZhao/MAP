@@ -11,7 +11,7 @@ import time
 from fastapi import Header, HTTPException, Request
 from redis.exceptions import RedisError
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.core.after_sales_security import get_replay_redis, signing_key
 
 

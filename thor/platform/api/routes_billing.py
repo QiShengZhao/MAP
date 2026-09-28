@@ -10,10 +10,10 @@ from fastapi import APIRouter, Depends, Request, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from thor_platform.config import settings
-from thor_platform import db as db_mod
-from thor_platform.db import get_db
-from thor.platform.infra.service_client import order_client
+from thor.core.config import settings
+from thor.core import db as db_mod
+from thor.core.db import get_db
+from thor.platform.infra.order_payment_client import order_payment_client as order_client
 from thor.api.deps import get_auth, require_admin
 from thor.domain.billing_webhook_models import BillingWebhookReceipt
 from thor.domain.models import User, BillingAccount
@@ -101,7 +101,7 @@ async def _handle_waffo_event(db, event: dict) -> None:
         # 商城实体订单：下单时 external_order_id 写的是订单号，与租户订阅分流
         if etype == "order.completed":
             found = await order_client.confirm_payment(
-                tenant_id, order_id, tenant_id="", db=db)
+                tenant_id, order_id, tenant_id="")
             if not found:
                 log.warning("waffo shop order not found: %s", tenant_id)
         return

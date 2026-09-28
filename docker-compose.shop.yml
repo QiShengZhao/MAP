@@ -1,121 +1,127 @@
-# Commerce (Shop) docker-compose
-# 使用: docker-compose -f docker-compose.shop.yml up
-# 包含: Commerce 服务 + 共享基础设施（postgres/redis/minio/nacos/kafka）
-# 完整栈（含 Thor）请用 docker-compose.yml
-# The default identity/gateway is still the existing Thor Platform API process;
-# an opt-in Commerce-owned gateway preview runs on 127.0.0.1:8001 only.
-# Neither preview nor static route tests imply Commerce identity is independent.
-# Commerce startup waits for successful owner schema jobs. DATABASE_URL must
-# identify a preprovisioned shared Platform identity schema using a runtime
-# role reachable from containers, not localhost or a commerce database.
-# Platform identity must be provisioned by its own release workflow before up;
-# this stack never runs the global Platform/Agent Alembic chain or receives a
-# Platform migration-owner credential.
-# CATALOG/SUPPORT/ORDER/ERP_DATABASE_ADMIN_URL must address the corresponding
-# shop-*-db database. They are mounted only into the appropriate release jobs.
-# The local postgres service creates roles/database only, not an identity
-# schema; it cannot replace the required Platform release workflow.
-# Commerce runtime roles are created by
-# shop-db-runtime-roles.sql; schema jobs then create/grant/verify owned tables.
-# When sharing identity with Thor, use the SAME identity DB, REDIS_URL, JWT
-# signing configuration and INTERNAL_TOKEN. Set REDIS_URL on all services via
-# the interpolation environment; the local Redis default is for an isolated stack.
-# .env supplies the Platform API's existing auth/mail/security configuration;
-# all production validation remains enabled. TRUSTED_HOSTS must contain the
-# public ERP/Shop hosts and any external identity hostname used by clients.
-# Supply DORIS_HOST/USER/PASSWORD for a reachable, provisioned analytics warehouse
-# (including its ERP datasets). No local Doris or silent PG fallback is provided.
-# Default host entrypoint: http://127.0.0.1:8000 (put a TLS reverse proxy in front for
-# production, and deny /internal and /internal/* there). Build ERP static assets
-# before starting; the read-only mount is the desktop ERP bundle.
+# Commerce standalone: independent identity, databases and Redis.
+# Required credentials are explicit; Thor agent integration is optional.
+# Owner release jobs must complete migration and verification before startup.
+x-commerce-auth-environment: &commerce-auth-environment
+  COMMERCE_AUTH_MODE: commerce
+  COMMERCE_IDENTITY_URL: ${COMMERCE_IDENTITY_URL:-http://shop-identity:8000}
+  COMMERCE_REDIS_URL: ${COMMERCE_REDIS_URL:-redis://shop-identity-redis:6379/0}
+  COMMERCE_JWT_KEYS: ${COMMERCE_JWT_KEYS:?Provision an independent Commerce JWT keyring}
+  COMMERCE_JWT_ACTIVE_KID: ${COMMERCE_JWT_ACTIVE_KID:?Set the active Commerce JWT key ID}
+  COMMERCE_INTERNAL_TOKEN: ${COMMERCE_INTERNAL_TOKEN:?Provision an independent Commerce internal token}
+  COMMERCE_THOR_SERVICE_CREDENTIALS: ${COMMERCE_THOR_SERVICE_CREDENTIALS:-}
+  THOR_PLATFORM_SERVICE_URL: ${THOR_PLATFORM_SERVICE_URL:-}
+  COMMERCE_THOR_CONNECTOR_TOKEN: ${COMMERCE_THOR_CONNECTOR_TOKEN:-}
+  COMMERCE_THOR_ANALYTICS_TOKEN: ${COMMERCE_THOR_ANALYTICS_TOKEN:-}
+  COMMERCE_THOR_MODEL_TOKEN: ${COMMERCE_THOR_MODEL_TOKEN:-}
 
 services:
-  # Opt-in hard-split preview only. The default public api below still owns
-  # legacy auth until Commerce identity/data migration is verified. An empty
-  # identity upstream fails closed; do not point it at Thor as a shortcut.
-  shop-gateway-preview:
-    profiles: [separation-preview]
+  catalog-support-schema-release:
+    build:
+      context: .
+      dockerfile: MAPstore/scripts/Dockerfile.catalog-support
+    image: commerce-catalog-support-schema:local
+    restart: 'no'
+    environment:
+      DATABASE_URL: ''
+      DATABASE_ADMIN_URL: ''
+      AGENT_CONTROL_DATABASE_URL: ''
+      AGENT_CONTROL_DATABASE_ADMIN_URL: ''
+      CATALOG_DATABASE_URL: ''
+      CATALOG_DATABASE_ADMIN_URL: ${CATALOG_DATABASE_ADMIN_URL:?Owner migration credential is required}
+      SUPPORT_DATABASE_URL: ''
+      SUPPORT_DATABASE_ADMIN_URL: ${SUPPORT_DATABASE_ADMIN_URL:?Owner migration credential is required}
+      ORDER_DATABASE_URL: ''
+      ORDER_DATABASE_ADMIN_URL: ''
+      ERP_DATABASE_URL: ''
+      ERP_DATABASE_ADMIN_URL: ''
+      DB_ALLOW_SHARED_FALLBACK: 'false'
+      PYTHONPATH: /srv/commerce
+    depends_on:
+      shop-catalog-db:
+        condition: service_healthy
+      shop-support-db:
+        condition: service_healthy
+    command:
+    - python
+    - -m
+    - MAPstore.scripts.commerce_release
+    - apply-and-verify
+    - --owners
+    - catalog
+    - support
+    working_dir: /srv/commerce
+  shop-identity:
+    build:
+      context: .
+      dockerfile: MAPstore/identity/Dockerfile
+    image: shop-identity:local
+    restart: unless-stopped
+    environment:
+      <<: *commerce-auth-environment
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: commerce-identity
+      COMMERCE_IDENTITY_DATABASE_URL: ${COMMERCE_IDENTITY_DATABASE_URL:-postgresql+asyncpg://commerce_identity_runtime:commerce_identity_runtime@shop-identity-db:5432/commerce_identity}
+      COMMERCE_OTP_PEPPER: ${COMMERCE_OTP_PEPPER:-}
+      COMMERCE_REQUIRE_EMAIL_CODE: ${COMMERCE_REQUIRE_EMAIL_CODE:-true}
+      COMMERCE_EMAIL_CODE_TTL_SECONDS: ${COMMERCE_EMAIL_CODE_TTL_SECONDS:-600}
+      COMMERCE_SMTP_HOST: ${COMMERCE_SMTP_HOST:-}
+      COMMERCE_SMTP_PORT: ${COMMERCE_SMTP_PORT:-465}
+      COMMERCE_SMTP_USER: ${COMMERCE_SMTP_USER:-}
+      COMMERCE_SMTP_PASSWORD: ${COMMERCE_SMTP_PASSWORD:-}
+      COMMERCE_SMTP_FROM: ${COMMERCE_SMTP_FROM:-}
+      COMMERCE_PLATFORM_ADMIN_EMAILS: ${COMMERCE_PLATFORM_ADMIN_EMAILS:-}
+    depends_on:
+      commerce-identity-schema-release:
+        condition: service_completed_successfully
+      shop-identity-redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    command: uvicorn MAPstore.identity.app:app --host 0.0.0.0 --port 8000
+  api:
     build:
       context: .
       dockerfile: MAPstore/gateway/Dockerfile
     image: shop-gateway:local
     restart: unless-stopped
     environment:
-      COMMERCE_IDENTITY_URL: ${COMMERCE_IDENTITY_URL:-}
+      COMMERCE_IDENTITY_URL: ${COMMERCE_IDENTITY_URL:-http://shop-identity:8000}
       COMMERCE_CATALOG_URL: http://shop-catalog:8000
       COMMERCE_ORDER_URL: http://shop-order:8000
       COMMERCE_SUPPORT_URL: http://shop-support:8000
       COMMERCE_ERP_URL: http://shop-erp:8000
-    ports:
-    - 127.0.0.1:8001:8000
-    command: uvicorn MAPstore.gateway.app:app --host 0.0.0.0 --port 8000
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-  api:
-    build:
-      context: .
-      dockerfile: thor/Dockerfile.platform
-    restart: unless-stopped
-    env_file: .env
-    environment:
-      ENV: ${ENV:-dev}
-      SERVICE_ROLE: platform
-      # Override the image's legacy /srv/thor entry, which shadows stdlib platform.
-      PYTHONPATH: /srv
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must identify a provisioned platform identity database}
-      DATABASE_ADMIN_URL: ''
-      AGENT_CONTROL_DATABASE_URL: ''
-      AGENT_CONTROL_DATABASE_ADMIN_URL: ''
-      CATALOG_DATABASE_URL: ''
-      CATALOG_DATABASE_ADMIN_URL: ''
-      ORDER_DATABASE_URL: ''
-      ORDER_DATABASE_ADMIN_URL: ''
-      SUPPORT_DATABASE_URL: ''
-      SUPPORT_DATABASE_ADMIN_URL: ''
-      ERP_DATABASE_URL: ''
-      ERP_DATABASE_ADMIN_URL: ''
-      DB_ALLOW_SHARED_FALLBACK: 'false'
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
-      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
-      JWT_KEYS: ${JWT_KEYS:-{}}
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
-      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}
-      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}
-      SECURE_COOKIES: ${SECURE_COOKIES:-false}
-      CATALOG_SERVICE_URL: http://shop-catalog:8000
-      ORDER_SERVICE_URL: http://shop-order:8000
-      SUPPORT_SERVICE_URL: http://shop-support:8000
-      ERP_SERVICE_URL: http://shop-erp:8000
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required for shared object storage}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required for shared object storage}
-      S3_BUCKET: ${S3_BUCKET:-agent-artifacts}
-      DORIS_HOST: ${DORIS_HOST:?DORIS_HOST must identify a reachable provisioned analytics warehouse}
-      DORIS_QUERY_PORT: ${DORIS_QUERY_PORT:-9030}
-      DORIS_DATABASE: ${DORIS_DATABASE:-thor_analytics}
-      DORIS_USER: ${DORIS_USER:?DORIS_USER is required for the shared analytics warehouse}
-      DORIS_PASSWORD: ${DORIS_PASSWORD:?DORIS_PASSWORD is required for the shared analytics warehouse}
-      ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
-      ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
+      COMMERCE_INTERNAL_TOKEN: ${COMMERCE_INTERNAL_TOKEN:?Provision an independent Commerce internal token}
+      COMMERCE_PLATFORM_TENANT_ID: ${COMMERCE_PLATFORM_TENANT_ID:?Set the reconciled Commerce platform tenant ID}
     ports:
     - 127.0.0.1:8000:8000
-    depends_on:
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-    volumes:
-    - ./MAPstore/static/erp:/srv/MAPstore/static/erp:ro
-    command: uvicorn thor.platform.main:app --host 0.0.0.0 --port 8000 --workers 2
+    command: uvicorn MAPstore.gateway.app:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://localhost:8000/readyz', headers={'Host': 'api'}))"]
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')
       interval: 10s
       timeout: 5s
       retries: 12
+    depends_on:
+      shop-identity:
+        condition: service_healthy
+      shop-catalog:
+        condition: service_healthy
+      shop-order:
+        condition: service_healthy
+      shop-support:
+        condition: service_healthy
+      shop-erp:
+        condition: service_healthy
   shop-catalog:
     build:
       context: .
@@ -126,33 +132,48 @@ services:
     image: shop-catalog:local
     restart: unless-stopped
     environment:
+      <<: *commerce-auth-environment
       ENV: ${ENV:-dev}
       SERVICE_ROLE: shop-catalog
+      COMMERCE_MAX_BODY_BYTES: ${COMMERCE_MAX_BODY_BYTES:-2097152}
+      COMMERCE_RATE_LIMIT_DEFAULT: ${COMMERCE_RATE_LIMIT_DEFAULT:-120/minute}
+      COMMERCE_GA_MEASUREMENT_ID: ${COMMERCE_GA_MEASUREMENT_ID:-}
+      COMMERCE_GA_API_SECRET: ${COMMERCE_GA_API_SECRET:-}
+      COMMERCE_NEWAPI_PUBLIC_URL: ${COMMERCE_NEWAPI_PUBLIC_URL:-}
+      COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS: ${COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS:-["self"]}
+      COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT: ${COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      COMMERCE_OTEL_EXPORTER_HEADERS: ${COMMERCE_OTEL_EXPORTER_HEADERS:-}
+      COMMERCE_NACOS_ENABLED: ${COMMERCE_NACOS_ENABLED:-false}
+      COMMERCE_NACOS_SERVER: ${COMMERCE_NACOS_SERVER:-http://nacos:8848}
+      COMMERCE_NACOS_NAMESPACE: ${COMMERCE_NACOS_NAMESPACE:-}
+      COMMERCE_NACOS_GROUP: ${COMMERCE_NACOS_GROUP:-DEFAULT_GROUP}
+      COMMERCE_NACOS_DATA_ID: ${COMMERCE_NACOS_DATA_ID:-commerce-config}
+      COMMERCE_NACOS_USERNAME: ${COMMERCE_NACOS_USERNAME:-}
+      COMMERCE_NACOS_PASSWORD: ${COMMERCE_NACOS_PASSWORD:-}
+      COMMERCE_NACOS_SERVICE_NAME: ${COMMERCE_NACOS_CATALOG_SERVICE_NAME:-}
+      COMMERCE_NACOS_IP: ${COMMERCE_NACOS_IP:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
-      DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
-      CATALOG_DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
+      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_URL:-postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog}
       DB_ALLOW_SHARED_FALLBACK: 'false'
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
-      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
-      JWT_KEYS: ${JWT_KEYS:-{}}
-      PLATFORM_SERVICE_URL: http://api:8000
       ORDER_SERVICE_URL: http://shop-order:8000
+      COMMERCE_ORDER_SERVICE_URL: http://shop-order:8000
+      COMMERCE_PLATFORM_TENANT_ID: ${COMMERCE_PLATFORM_TENANT_ID:?Set the reconciled Commerce platform tenant ID}
       ERP_SERVICE_URL: http://shop-erp:8000
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      COMMERCE_ERP_SERVICE_URL: http://shop-erp:8000
     depends_on:
-      catalog-support-bootstrap:
-        condition: service_completed_successfully
       shop-catalog-db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
       nacos:
         condition: service_started
-    command: uvicorn MAPstore.services.shop_catalog.main:app --host 0.0.0.0 --port
-      8000
+      shop-identity:
+        condition: service_healthy
+      shop-identity-redis:
+        condition: service_healthy
+      catalog-support-schema-release:
+        condition: service_completed_successfully
+    command: uvicorn MAPstore.services.shop_catalog.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test:
       - CMD
@@ -172,22 +193,51 @@ services:
     image: shop-order:local
     restart: unless-stopped
     environment:
+      <<: *commerce-auth-environment
       ENV: ${ENV:-dev}
       SERVICE_ROLE: shop-order
+      COMMERCE_MAX_BODY_BYTES: ${COMMERCE_MAX_BODY_BYTES:-2097152}
+      COMMERCE_RATE_LIMIT_DEFAULT: ${COMMERCE_RATE_LIMIT_DEFAULT:-120/minute}
+      COMMERCE_GA_MEASUREMENT_ID: ${COMMERCE_GA_MEASUREMENT_ID:-}
+      COMMERCE_NEWAPI_PUBLIC_URL: ${COMMERCE_NEWAPI_PUBLIC_URL:-}
+      COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS: ${COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS:-["self"]}
+      COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT: ${COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      COMMERCE_OTEL_EXPORTER_HEADERS: ${COMMERCE_OTEL_EXPORTER_HEADERS:-}
+      COMMERCE_NACOS_ENABLED: ${COMMERCE_NACOS_ENABLED:-false}
+      COMMERCE_NACOS_SERVER: ${COMMERCE_NACOS_SERVER:-http://nacos:8848}
+      COMMERCE_NACOS_NAMESPACE: ${COMMERCE_NACOS_NAMESPACE:-}
+      COMMERCE_NACOS_GROUP: ${COMMERCE_NACOS_GROUP:-DEFAULT_GROUP}
+      COMMERCE_NACOS_DATA_ID: ${COMMERCE_NACOS_DATA_ID:-commerce-config}
+      COMMERCE_NACOS_USERNAME: ${COMMERCE_NACOS_USERNAME:-}
+      COMMERCE_NACOS_PASSWORD: ${COMMERCE_NACOS_PASSWORD:-}
+      COMMERCE_NACOS_SERVICE_NAME: ${COMMERCE_NACOS_ORDER_SERVICE_NAME:-}
+      COMMERCE_NACOS_IP: ${COMMERCE_NACOS_IP:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
-      DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
-      ORDER_DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
+      ORDER_DATABASE_URL: ${ORDER_DATABASE_URL:-postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order}
       DB_ALLOW_SHARED_FALLBACK: 'false'
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
-      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
-      JWT_KEYS: ${JWT_KEYS:-{}}
-      PLATFORM_SERVICE_URL: http://api:8000
+      COMMERCE_S3_ENDPOINT: ${COMMERCE_S3_ENDPOINT:-http://minio:9000}
+      COMMERCE_S3_ACCESS_KEY: ${COMMERCE_S3_ACCESS_KEY:?COMMERCE_S3_ACCESS_KEY is required for Commerce object storage}
+      COMMERCE_S3_SECRET_KEY: ${COMMERCE_S3_SECRET_KEY:?COMMERCE_S3_SECRET_KEY is required for Commerce object storage}
+      COMMERCE_S3_BUCKET: ${COMMERCE_S3_BUCKET:?COMMERCE_S3_BUCKET is required for Commerce object storage}
+      COMMERCE_EVENT_BUS: ${COMMERCE_EVENT_BUS:-redis}
+      COMMERCE_KAFKA_ENABLED: ${COMMERCE_KAFKA_ENABLED:-false}
+      COMMERCE_KAFKA_BOOTSTRAP: ${COMMERCE_KAFKA_BOOTSTRAP:-kafka:29092}
+      COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS: ${COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS:-domain-events}
+      COMMERCE_KAFKA_RF: ${COMMERCE_KAFKA_RF:-1}
+      COMMERCE_KAFKA_SECURITY_PROTOCOL: ${COMMERCE_KAFKA_SECURITY_PROTOCOL:-PLAINTEXT}
+      COMMERCE_KAFKA_SASL_MECHANISM: ${COMMERCE_KAFKA_SASL_MECHANISM:-SCRAM-SHA-512}
+      COMMERCE_KAFKA_SASL_USERNAME: ${COMMERCE_KAFKA_SASL_USERNAME:-}
+      COMMERCE_KAFKA_SASL_PASSWORD: ${COMMERCE_KAFKA_SASL_PASSWORD:-}
+      COMMERCE_KAFKA_SSL_CAFILE: ${COMMERCE_KAFKA_SSL_CAFILE:-}
+      COMMERCE_SCHEMA_REGISTRY_URL: ${COMMERCE_SCHEMA_REGISTRY_URL:-http://schema-registry:8081}
+      COMMERCE_SCHEMA_REGISTRY_USER: ${COMMERCE_SCHEMA_REGISTRY_USER:-}
+      COMMERCE_SCHEMA_REGISTRY_PASSWORD: ${COMMERCE_SCHEMA_REGISTRY_PASSWORD:-}
       CATALOG_SERVICE_URL: http://shop-catalog:8000
+      COMMERCE_CATALOG_SERVICE_URL: http://shop-catalog:8000
       ERP_SERVICE_URL: http://shop-erp:8000
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      COMMERCE_ERP_SERVICE_URL: http://shop-erp:8000
       COMMERCE_AFTER_SALES_HMAC_KEY: ${COMMERCE_AFTER_SALES_HMAC_KEY:?dedicated Commerce after-sales HMAC key is required}
       COMMERCE_AFTER_SALES_REPLAY_REDIS_URL: ${COMMERCE_AFTER_SALES_REPLAY_REDIS_URL:?dedicated Commerce after-sales replay Redis URL is required}
       SHOP_PUBLIC_URL: ${SHOP_PUBLIC_URL:-}
@@ -195,29 +245,40 @@ services:
       SHOP_ABANDONED_CHECKOUT_MINUTES: ${SHOP_ABANDONED_CHECKOUT_MINUTES:-60}
       SHOP_ABANDONED_CHECKOUT_POLL_SECONDS: ${SHOP_ABANDONED_CHECKOUT_POLL_SECONDS:-300}
       STRIPE_SHOP_KEY: ${STRIPE_SHOP_KEY:-}
+      COMMERCE_WAFFO_MERCHANT_ID: ${COMMERCE_WAFFO_MERCHANT_ID:-}
+      COMMERCE_WAFFO_MERCHANT_PRIVATE_KEY: ${COMMERCE_WAFFO_MERCHANT_PRIVATE_KEY:-}
+      COMMERCE_WAFFO_API_BASE: ${COMMERCE_WAFFO_API_BASE:-}
       STRIPE_SHOP_WEBHOOK_SECRET: ${STRIPE_SHOP_WEBHOOK_SECRET:-}
-      SECRET_ENCRYPTION_KEYS: ${SECRET_ENCRYPTION_KEYS:-}
+      PAYOUT_PROVIDER: ${PAYOUT_PROVIDER:-off}
+      PAYOUT_SANDBOX: ${PAYOUT_SANDBOX:-false}
+      PAYOUT_STRIPE_WEBHOOK_SECRET: ${PAYOUT_STRIPE_WEBHOOK_SECRET:-}
+      PAYOUT_WISE_WEBHOOK_SECRET: ${PAYOUT_WISE_WEBHOOK_SECRET:-}
+      COMMERCE_SECRET_ENCRYPTION_KEYS: ${COMMERCE_SECRET_ENCRYPTION_KEYS:-}
       TRACK17_API_KEY: ${TRACK17_API_KEY:-}
       LOGISTICS_POLL_MINUTES: ${LOGISTICS_POLL_MINUTES:-30}
       YUNEXPRESS_APP_ID: ${YUNEXPRESS_APP_ID:-}
       YUNEXPRESS_APP_SECRET: ${YUNEXPRESS_APP_SECRET:-}
       YUNEXPRESS_SOURCE_KEY: ${YUNEXPRESS_SOURCE_KEY:-}
       YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-https://openapi-sbx.yunexpress.cn}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-465}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-}
-      PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
+      COMMERCE_SMTP_HOST: ${COMMERCE_SMTP_HOST:-}
+      COMMERCE_SMTP_PORT: ${COMMERCE_SMTP_PORT:-465}
+      COMMERCE_SMTP_USER: ${COMMERCE_SMTP_USER:-}
+      COMMERCE_SMTP_PASSWORD: ${COMMERCE_SMTP_PASSWORD:-}
+      COMMERCE_SMTP_FROM: ${COMMERCE_SMTP_FROM:-}
+      COMMERCE_PLATFORM_ADMIN_EMAILS: ${COMMERCE_PLATFORM_ADMIN_EMAILS:-}
+      COMMERCE_SIGNAL_PROVENANCE: ${COMMERCE_SIGNAL_PROVENANCE:-}
+      COMMERCE_PLATFORM_TENANT_ID: ${COMMERCE_PLATFORM_TENANT_ID:?Set the reconciled Commerce platform tenant ID}
     depends_on:
       commerce-schema-release:
         condition: service_completed_successfully
       shop-order-db:
         condition: service_healthy
-      redis:
-        condition: service_healthy
       nacos:
         condition: service_started
+      shop-identity:
+        condition: service_healthy
+      shop-identity-redis:
+        condition: service_healthy
     command: uvicorn MAPstore.services.shop_order.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test:
@@ -238,33 +299,47 @@ services:
     image: shop-support:local
     restart: unless-stopped
     environment:
+      <<: *commerce-auth-environment
       ENV: ${ENV:-dev}
       SERVICE_ROLE: shop-support
+      COMMERCE_MAX_BODY_BYTES: ${COMMERCE_MAX_BODY_BYTES:-2097152}
+      COMMERCE_RATE_LIMIT_DEFAULT: ${COMMERCE_RATE_LIMIT_DEFAULT:-120/minute}
+      COMMERCE_GA_MEASUREMENT_ID: ${COMMERCE_GA_MEASUREMENT_ID:-}
+      COMMERCE_NEWAPI_PUBLIC_URL: ${COMMERCE_NEWAPI_PUBLIC_URL:-}
+      COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS: ${COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS:-["self"]}
+      COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT: ${COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      COMMERCE_OTEL_EXPORTER_HEADERS: ${COMMERCE_OTEL_EXPORTER_HEADERS:-}
+      COMMERCE_NACOS_ENABLED: ${COMMERCE_NACOS_ENABLED:-false}
+      COMMERCE_NACOS_SERVER: ${COMMERCE_NACOS_SERVER:-http://nacos:8848}
+      COMMERCE_NACOS_NAMESPACE: ${COMMERCE_NACOS_NAMESPACE:-}
+      COMMERCE_NACOS_GROUP: ${COMMERCE_NACOS_GROUP:-DEFAULT_GROUP}
+      COMMERCE_NACOS_DATA_ID: ${COMMERCE_NACOS_DATA_ID:-commerce-config}
+      COMMERCE_NACOS_USERNAME: ${COMMERCE_NACOS_USERNAME:-}
+      COMMERCE_NACOS_PASSWORD: ${COMMERCE_NACOS_PASSWORD:-}
+      COMMERCE_NACOS_SERVICE_NAME: ${COMMERCE_NACOS_SUPPORT_SERVICE_NAME:-}
+      COMMERCE_NACOS_IP: ${COMMERCE_NACOS_IP:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
-      DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
-      SUPPORT_DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
+      SUPPORT_DATABASE_URL: ${SUPPORT_DATABASE_URL:-postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support}
       DB_ALLOW_SHARED_FALLBACK: 'false'
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
-      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
-      JWT_KEYS: ${JWT_KEYS:-{}}
-      PLATFORM_SERVICE_URL: http://api:8000
       CATALOG_SERVICE_URL: http://shop-catalog:8000
+      COMMERCE_CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      COMMERCE_ORDER_SERVICE_URL: http://shop-order:8000
+      COMMERCE_PLATFORM_TENANT_ID: ${COMMERCE_PLATFORM_TENANT_ID:?Set the reconciled Commerce platform tenant ID}
     depends_on:
-      support-schema-release:
-        condition: service_completed_successfully
       shop-support-db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
       nacos:
         condition: service_started
-    command: uvicorn MAPstore.services.shop_support.main:app --host 0.0.0.0 --port
-      8000
+      shop-identity:
+        condition: service_healthy
+      shop-identity-redis:
+        condition: service_healthy
+      catalog-support-schema-release:
+        condition: service_completed_successfully
+    command: uvicorn MAPstore.services.shop_support.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test:
       - CMD
@@ -284,27 +359,52 @@ services:
     image: shop-erp:local
     restart: unless-stopped
     environment:
+      <<: *commerce-auth-environment
       ENV: ${ENV:-dev}
       SERVICE_ROLE: shop-erp
+      COMMERCE_MAX_BODY_BYTES: ${COMMERCE_MAX_BODY_BYTES:-2097152}
+      COMMERCE_RATE_LIMIT_DEFAULT: ${COMMERCE_RATE_LIMIT_DEFAULT:-120/minute}
+      COMMERCE_GA_MEASUREMENT_ID: ${COMMERCE_GA_MEASUREMENT_ID:-}
+      COMMERCE_NEWAPI_PUBLIC_URL: ${COMMERCE_NEWAPI_PUBLIC_URL:-}
+      COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS: ${COMMERCE_STOREFRONT_PREVIEW_FRAME_ANCESTORS:-["self"]}
+      COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT: ${COMMERCE_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      COMMERCE_OTEL_EXPORTER_HEADERS: ${COMMERCE_OTEL_EXPORTER_HEADERS:-}
+      COMMERCE_NACOS_ENABLED: ${COMMERCE_NACOS_ENABLED:-false}
+      COMMERCE_NACOS_SERVER: ${COMMERCE_NACOS_SERVER:-http://nacos:8848}
+      COMMERCE_NACOS_NAMESPACE: ${COMMERCE_NACOS_NAMESPACE:-}
+      COMMERCE_NACOS_GROUP: ${COMMERCE_NACOS_GROUP:-DEFAULT_GROUP}
+      COMMERCE_NACOS_DATA_ID: ${COMMERCE_NACOS_DATA_ID:-commerce-config}
+      COMMERCE_NACOS_USERNAME: ${COMMERCE_NACOS_USERNAME:-}
+      COMMERCE_NACOS_PASSWORD: ${COMMERCE_NACOS_PASSWORD:-}
+      COMMERCE_NACOS_SERVICE_NAME: ${COMMERCE_NACOS_ERP_SERVICE_NAME:-}
+      COMMERCE_NACOS_IP: ${COMMERCE_NACOS_IP:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
-      DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
-      ERP_DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
+      ERP_DATABASE_URL: ${ERP_DATABASE_URL:-postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp}
       DB_ALLOW_SHARED_FALLBACK: 'false'
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required for product images}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required for product images}
-      S3_BUCKET: ${S3_BUCKET:-agent-artifacts}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
-      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
-      JWT_KEYS: ${JWT_KEYS:-{}}
-      PLATFORM_SERVICE_URL: http://api:8000
+      COMMERCE_S3_ENDPOINT: ${COMMERCE_S3_ENDPOINT:-http://minio:9000}
+      COMMERCE_S3_ACCESS_KEY: ${COMMERCE_S3_ACCESS_KEY:?COMMERCE_S3_ACCESS_KEY is required for Commerce object storage}
+      COMMERCE_S3_SECRET_KEY: ${COMMERCE_S3_SECRET_KEY:?COMMERCE_S3_SECRET_KEY is required for Commerce object storage}
+      COMMERCE_S3_BUCKET: ${COMMERCE_S3_BUCKET:?COMMERCE_S3_BUCKET is required for Commerce object storage}
+      COMMERCE_EVENT_BUS: ${COMMERCE_EVENT_BUS:-redis}
+      COMMERCE_KAFKA_ENABLED: ${COMMERCE_KAFKA_ENABLED:-false}
+      COMMERCE_KAFKA_BOOTSTRAP: ${COMMERCE_KAFKA_BOOTSTRAP:-kafka:29092}
+      COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS: ${COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS:-domain-events}
+      COMMERCE_KAFKA_RF: ${COMMERCE_KAFKA_RF:-1}
+      COMMERCE_KAFKA_SECURITY_PROTOCOL: ${COMMERCE_KAFKA_SECURITY_PROTOCOL:-PLAINTEXT}
+      COMMERCE_KAFKA_SASL_MECHANISM: ${COMMERCE_KAFKA_SASL_MECHANISM:-SCRAM-SHA-512}
+      COMMERCE_KAFKA_SASL_USERNAME: ${COMMERCE_KAFKA_SASL_USERNAME:-}
+      COMMERCE_KAFKA_SASL_PASSWORD: ${COMMERCE_KAFKA_SASL_PASSWORD:-}
+      COMMERCE_KAFKA_SSL_CAFILE: ${COMMERCE_KAFKA_SSL_CAFILE:-}
+      COMMERCE_SCHEMA_REGISTRY_URL: ${COMMERCE_SCHEMA_REGISTRY_URL:-http://schema-registry:8081}
+      COMMERCE_SCHEMA_REGISTRY_USER: ${COMMERCE_SCHEMA_REGISTRY_USER:-}
+      COMMERCE_SCHEMA_REGISTRY_PASSWORD: ${COMMERCE_SCHEMA_REGISTRY_PASSWORD:-}
       CATALOG_SERVICE_URL: http://shop-catalog:8000
+      COMMERCE_CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
       COMMERCE_AFTER_SALES_HMAC_KEY: ${COMMERCE_AFTER_SALES_HMAC_KEY:?dedicated Commerce after-sales HMAC key is required}
+      COMMERCE_ORDER_SERVICE_URL: http://shop-order:8000
       ERP_SUPPLIER_WEBHOOK_SECRET: ${ERP_SUPPLIER_WEBHOOK_SECRET:-}
       TRACK17_API_KEY: ${TRACK17_API_KEY:-}
       LOGISTICS_POLL_MINUTES: ${LOGISTICS_POLL_MINUTES:-30}
@@ -315,22 +415,34 @@ services:
       YUNEXPRESS_APP_SECRET: ${YUNEXPRESS_APP_SECRET:-}
       YUNEXPRESS_SOURCE_KEY: ${YUNEXPRESS_SOURCE_KEY:-}
       YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-https://openapi-sbx.yunexpress.cn}
-      DORIS_HOST: ${DORIS_HOST:?DORIS_HOST must identify a reachable provisioned analytics warehouse}
-      DORIS_QUERY_PORT: ${DORIS_QUERY_PORT:-9030}
-      DORIS_DATABASE: ${DORIS_DATABASE:-thor_analytics}
-      DORIS_USER: ${DORIS_USER:?DORIS_USER is required for the shared analytics warehouse}
-      DORIS_PASSWORD: ${DORIS_PASSWORD:?DORIS_PASSWORD is required for the shared analytics warehouse}
+      COMMERCE_SMTP_HOST: ${COMMERCE_SMTP_HOST:-}
+      COMMERCE_SMTP_PORT: ${COMMERCE_SMTP_PORT:-465}
+      COMMERCE_SMTP_USER: ${COMMERCE_SMTP_USER:-}
+      COMMERCE_SMTP_PASSWORD: ${COMMERCE_SMTP_PASSWORD:-}
+      COMMERCE_SMTP_FROM: ${COMMERCE_SMTP_FROM:-}
+      COMMERCE_LINE_CHANNEL_ACCESS_TOKEN: ${COMMERCE_LINE_CHANNEL_ACCESS_TOKEN:-}
+      COMMERCE_WHATSAPP_ACCESS_TOKEN: ${COMMERCE_WHATSAPP_ACCESS_TOKEN:-}
+      COMMERCE_WHATSAPP_PHONE_NUMBER_ID: ${COMMERCE_WHATSAPP_PHONE_NUMBER_ID:-}
+      COMMERCE_WHATSAPP_API_VERSION: ${COMMERCE_WHATSAPP_API_VERSION:-v20.0}
       ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
       ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
+      COMMERCE_SIGNAL_CONNECTORS: ${COMMERCE_SIGNAL_CONNECTORS:-}
+      COMMERCE_SIGNAL_TOKEN: ${COMMERCE_SIGNAL_TOKEN:-}
+      COMMERCE_OUTCOME_TOKEN: ${COMMERCE_OUTCOME_TOKEN:-}
+      COMMERCE_OUTCOME_CONNECTORS: ${COMMERCE_OUTCOME_CONNECTORS:-}
+      COMMERCE_SIGNAL_PROVENANCE: ${COMMERCE_SIGNAL_PROVENANCE:-}
+      COMMERCE_PLATFORM_TENANT_ID: ${COMMERCE_PLATFORM_TENANT_ID:?Set the reconciled Commerce platform tenant ID}
     depends_on:
       commerce-schema-release:
         condition: service_completed_successfully
       shop-erp-db:
         condition: service_healthy
-      redis:
-        condition: service_healthy
       nacos:
         condition: service_started
+      shop-identity:
+        condition: service_healthy
+      shop-identity-redis:
+        condition: service_healthy
     command: uvicorn MAPstore.services.shop_erp.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test:
@@ -341,47 +453,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-  # The legacy split tool is restricted to Catalog/Support only. Never inject
-  # a source/platform URL, Order URL or ERP URL, and never run copy/prune.
-  catalog-support-bootstrap:
-    build:
-      context: .
-      dockerfile: thor/Dockerfile.platform
-    restart: 'no'
-    environment:
-      PYTHONPATH: /srv
-      DATABASE_URL: ''
-      AGENT_CONTROL_DATABASE_URL: ''
-      ORDER_DATABASE_URL: ''
-      ERP_DATABASE_URL: ''
-      CATALOG_DATABASE_URL: ${CATALOG_DATABASE_ADMIN_URL:?CATALOG_DATABASE_ADMIN_URL is required for Catalog bootstrap}
-      SUPPORT_DATABASE_URL: ${SUPPORT_DATABASE_ADMIN_URL:?SUPPORT_DATABASE_ADMIN_URL is required for Support bootstrap}
-      DB_ALLOW_SHARED_FALLBACK: 'false'
-    depends_on:
-      shop-catalog-db:
-        condition: service_healthy
-      shop-support-db:
-        condition: service_healthy
-    command:
-    - /bin/sh
-    - -ec
-    - python thor/scripts/split_databases.py migrate && python thor/scripts/split_databases.py schema-verify
-  support-schema-release:
-    build:
-      context: .
-      dockerfile: MAPstore/services/Dockerfile.microservice
-      target: shop_support
-      args:
-        SERVICE: shop_support
-    restart: 'no'
-    environment:
-      DATABASE_URL: ''
-      SUPPORT_DATABASE_ADMIN_URL: ${SUPPORT_DATABASE_ADMIN_URL:?SUPPORT_DATABASE_ADMIN_URL is required for Support schema release}
-      DB_ALLOW_SHARED_FALLBACK: 'false'
-    depends_on:
-      catalog-support-bootstrap:
-        condition: service_completed_successfully
-    command: [python, -m, MAPstore.services.shop_support.schema_release, apply-and-verify]
   commerce-schema-release:
     build:
       context: .
@@ -392,8 +463,6 @@ services:
     image: shop-schema-release:local
     restart: 'no'
     environment:
-      ENV: ${ENV:-dev}
-      SERVICE_ROLE: commerce-schema-release
       DATABASE_URL: ''
       DATABASE_ADMIN_URL: ''
       AGENT_CONTROL_DATABASE_URL: ''
@@ -403,9 +472,9 @@ services:
       SUPPORT_DATABASE_URL: ''
       SUPPORT_DATABASE_ADMIN_URL: ''
       ORDER_DATABASE_URL: ''
+      ORDER_DATABASE_ADMIN_URL: ${ORDER_DATABASE_ADMIN_URL:?Owner migration credential is required}
       ERP_DATABASE_URL: ''
-      ORDER_DATABASE_ADMIN_URL: ${ORDER_DATABASE_ADMIN_URL:?ORDER_DATABASE_ADMIN_URL is required for the Order schema gate}
-      ERP_DATABASE_ADMIN_URL: ${ERP_DATABASE_ADMIN_URL:?ERP_DATABASE_ADMIN_URL is required for the ERP schema gate}
+      ERP_DATABASE_ADMIN_URL: ${ERP_DATABASE_ADMIN_URL:?Owner migration credential is required}
       DB_ALLOW_SHARED_FALLBACK: 'false'
     depends_on:
       shop-order-db:
@@ -415,42 +484,12 @@ services:
     command:
     - python
     - -m
-    - MAPstore.scripts.commerce_schema_release
+    - MAPstore.scripts.commerce_release
     - apply-and-verify
-  nacos-init:
-    build:
-      context: .
-      dockerfile: thor/Dockerfile.platform
-    env_file: .env
-    depends_on:
-      nacos:
-        condition: service_healthy
-    command: python thor/scripts/init_nacos_config.py
-    profiles:
-    - tools
-  postgres:
-    image: postgres:16
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: agent_admin
-      POSTGRES_PASSWORD: agent_admin
-      POSTGRES_DB: agent_platform
-    command:
-    - postgres
-    - -c
-    - wal_level=logical
-    volumes:
-    - pgdata:/var/lib/postgresql/data
-    - ./thor/deploy/postgres-init.sql:/docker-entrypoint-initdb.d/10-runtime-role.sql:ro
-    ports:
-    - 127.0.0.1:5433:5432
-    healthcheck:
-      test:
-      - CMD-SHELL
-      - pg_isready -U agent_admin -d agent_platform
-      interval: 5s
-      timeout: 5s
-      retries: 12
+    - --owners
+    - order
+    - erp
+    working_dir: /srv/backend
   shop-catalog-db:
     image: postgres:16
     restart: unless-stopped
@@ -460,7 +499,7 @@ services:
       POSTGRES_DB: shop_catalog
     volumes:
     - shop_catalog_pgdata:/var/lib/postgresql/data
-    - ./thor/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    - ./MAPstore/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
     ports:
     - 127.0.0.1:5434:5432
     healthcheck:
@@ -479,7 +518,7 @@ services:
       POSTGRES_DB: shop_order
     volumes:
     - shop_order_pgdata:/var/lib/postgresql/data
-    - ./thor/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    - ./MAPstore/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
     ports:
     - 127.0.0.1:5435:5432
     healthcheck:
@@ -498,7 +537,7 @@ services:
       POSTGRES_DB: shop_support
     volumes:
     - shop_support_pgdata:/var/lib/postgresql/data
-    - ./thor/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    - ./MAPstore/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
     ports:
     - 127.0.0.1:5436:5432
     healthcheck:
@@ -517,7 +556,7 @@ services:
       POSTGRES_DB: shop_erp
     volumes:
     - shop_erp_pgdata:/var/lib/postgresql/data
-    - ./thor/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    - ./MAPstore/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
     ports:
     - 127.0.0.1:5437:5432
     healthcheck:
@@ -527,6 +566,59 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
+  shop-identity-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: commerce_identity_admin
+      POSTGRES_PASSWORD: ${COMMERCE_IDENTITY_DB_ADMIN_PASSWORD:?Set the Commerce identity database owner password}
+      POSTGRES_DB: commerce_identity
+    volumes:
+    - shop_identity_pgdata:/var/lib/postgresql/data
+    - ./MAPstore/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U commerce_identity_admin -d commerce_identity
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  shop-identity-redis:
+    image: redis:7
+    restart: unless-stopped
+    healthcheck:
+      test:
+      - CMD
+      - redis-cli
+      - ping
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    command:
+    - redis-server
+    - --appendonly
+    - 'yes'
+    volumes:
+    - shop_identity_redisdata:/data
+  commerce-identity-schema-release:
+    build:
+      context: .
+      dockerfile: MAPstore/identity/Dockerfile
+    image: shop-identity:local
+    restart: 'no'
+    environment:
+      COMMERCE_IDENTITY_DATABASE_URL: ${COMMERCE_IDENTITY_DATABASE_ADMIN_URL:?Commerce identity migration-owner URL is required}
+    depends_on:
+      shop-identity-db:
+        condition: service_healthy
+    command:
+    - python
+    - -m
+    - alembic
+    - -c
+    - /srv/MAPstore/identity/alembic.ini
+    - upgrade
+    - head
   redis:
     image: redis:7
     restart: unless-stopped
@@ -655,11 +747,11 @@ services:
       timeout: 5s
       retries: 12
 volumes:
-  pgdata: {}
   shop_catalog_pgdata: {}
   shop_order_pgdata: {}
   shop_support_pgdata: {}
   shop_erp_pgdata: {}
+  shop_identity_pgdata: {}
   miniodata: {}
   flink-checkpoints: {}
   newapidata: {}
@@ -668,3 +760,4 @@ volumes:
   doris-fe-log: {}
   doris-be-storage: {}
   doris-be-log: {}
+  shop_identity_redisdata: {}

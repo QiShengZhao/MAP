@@ -8,8 +8,8 @@ from sqlalchemy import and_, func, or_, select, text, update
 from thor.domain.models import (ExecutionDispatchOutbox, ExecutionInvocation,
                                 Run, RunEvent, RunStatus, Session, WorkflowRun)
 from thor.scheduling.queue import RunQueue
-from thor_platform import db as db_mod
-from thor_platform.db_base import uid
+from thor.core import db as db_mod
+from thor.core.db_base import uid
 
 
 log = logging.getLogger(__name__)

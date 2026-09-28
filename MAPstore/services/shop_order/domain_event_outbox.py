@@ -7,14 +7,13 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 
-from thor_platform.config import settings
-from thor.data.eventbus import bus
-from thor.data.eventbus.avro_serde import avro_encode
-from thor.data.eventbus.kafka_client import KafkaProducerHolder
-from thor.data.eventbus.schemas import DOMAIN_EVENT_V1
-from thor_platform import db as db_mod
+from MAPstore.core.config import settings
+from MAPstore.runtime.domain_events import (
+    KafkaProducerHolder, avro_encode, build_domain_event,
+)
+from MAPstore.core import database as db_mod
 from MAPstore.core.db_bindings import ORDER
-from thor_platform.redis_client import redis_client
+from MAPstore.core.redis_client import redis_client
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 
 log = logging.getLogger("shop_order.domain_outbox")
@@ -47,12 +46,11 @@ async def _publish_redis(event: OrderDomainEvent) -> None:
 
 
 async def _publish_kafka(event: OrderDomainEvent) -> None:
-    record = bus.build_domain_event(build_envelope(event))
-    value = await avro_encode("domain-events-value", record,
-                              schema=DOMAIN_EVENT_V1)
+    record = build_domain_event(build_envelope(event))
+    value = await avro_encode(record)
     producer = await KafkaProducerHolder.get()
     await producer.send_and_wait(
-        settings.KAFKA_TOPIC_DOMAIN_EVENTS,
+        settings.COMMERCE_KAFKA_TOPIC_DOMAIN_EVENTS,
         value=value,
         key=event.tenant_id.encode(),
         headers=[("content-type", b"avro"),
@@ -83,7 +81,7 @@ async def publish_pending_events(limit: int = 100) -> int:
             try:
                 # Redis is the local/default shared bus.  Kafka mode uses the
                 # same canonical DOMAIN_EVENT_V1 contract.
-                if settings.EVENT_BUS == "kafka":
+                if settings.COMMERCE_EVENT_BUS == "kafka":
                     await _publish_kafka(event)
                 else:
                     await _publish_redis(event)

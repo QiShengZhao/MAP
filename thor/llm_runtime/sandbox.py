@@ -2,7 +2,7 @@ import asyncio, base64, shlex, time, logging
 from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client.api import core_v1_api
 from kubernetes_asyncio.stream import WsApiClient
-from thor_platform.config import settings
+from thor.core.config import settings
 
 log = logging.getLogger("sandbox")
 _kube_loaded = False
@@ -148,7 +148,7 @@ class SandboxManager:
 
     @classmethod
     async def get_or_create(cls, tenant_id, session_id) -> Sandbox:
-        from thor_platform.config import settings
+        from thor.core.config import settings
         from thor.llm_runtime.sandbox_factory import get_sandbox_backend
         from thor.llm_runtime.sandbox_local import LocalSandboxAdapter
 
@@ -175,7 +175,7 @@ class SandboxManager:
         ns = ns_for_tenant(tenant_id)
         await cls._ensure_namespace(api, ns, tenant_id)
 
-        from thor_platform.db import SessionLocal
+        from thor.core.db import SessionLocal
         from thor.domain.models import SandboxSession
         from sqlalchemy import select
         async with SessionLocal() as db:
@@ -211,7 +211,7 @@ class SandboxManager:
 
     @classmethod
     async def terminate(cls, tenant_id, session_id):
-        from thor_platform.config import settings
+        from thor.core.config import settings
         from thor.llm_runtime.sandbox_factory import get_sandbox_backend
 
         key = f"{tenant_id}:{session_id}"
@@ -225,7 +225,7 @@ class SandboxManager:
         cls._cache.pop(key, None)
         await load_kube()
         api = client.CoreV1Api()
-        from thor_platform.db import SessionLocal
+        from thor.core.db import SessionLocal
         from thor.domain.models import SandboxSession
         from sqlalchemy import select
         async with SessionLocal() as db:

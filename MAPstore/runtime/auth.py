@@ -1,21 +1,20 @@
-"""Stateless authentication for independently deployed shop services.
+"""Commerce service authentication and authorization context construction.
 
-The platform signs short-lived access JWTs.  Shop services verify the signature
-and the shared Redis revocation marker locally; they never query platform ORM
-tables or receive platform database credentials.
+Commerce access JWTs are checked locally for signature and audience, then every
+request asks the Commerce identity owner to verify current membership, account
+state, and revocation. Agent assertions use an optional, narrowly credentialed
+Thor connector and are never accepted as human access tokens.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import re
 
 import jwt as pyjwt
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from thor_platform.redis_client import get_redis
-from thor.security.access_denial import is_platform_admin_denied, is_user_denied
-from thor.security.jwt_keys import verify
+from MAPstore.runtime.identity_client import resolve_commerce_identity
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -31,6 +30,8 @@ class AuthContext:
     # MCP service accounts carry a bounded capability list.  Human owner/admin
     # sessions intentionally keep this empty and are authorized by role.
     scopes: tuple[str, ...] = ()
+    account_type: str = ""
+    store_access: bool = False
 
     @property
     def tenant_role(self) -> str:
@@ -46,52 +47,26 @@ async def get_auth(
     cred: HTTPAuthorizationCredentials | None = Depends(_bearer),
     _legacy_db=None,
 ) -> AuthContext:
-    """Verify a platform access token without opening a platform DB session."""
+    """Verify a Commerce access token and resolve its live Commerce authority."""
     if cred is None:
         raise HTTPException(401, "missing bearer token",
                             headers={"WWW-Authenticate": "Bearer"})
-    try:
-        claims = verify(cred.credentials)
-    except pyjwt.ExpiredSignatureError:
-        raise HTTPException(401, "token expired")
-    except pyjwt.InvalidTokenError as exc:
-        raise HTTPException(401, f"invalid token: {exc}")
-    if claims.get("typ") != "access":
-        raise HTTPException(401, "wrong token type")
-    required = ("sub", "tid", "jti", "role")
-    if any(not claims.get(name) for name in required):
-        raise HTTPException(401, "token missing shop authorization claims")
-    redis = await get_redis()
-    if await redis.exists(f"jwt:revoked:{claims['jti']}"):
-        raise HTTPException(401, "token revoked")
-    if await is_user_denied(redis, claims["sub"]):
-        raise HTTPException(403, "account disabled")
-    context = AuthContext(
-        user_id=str(claims["sub"]), tenant_id=str(claims["tid"]),
-        role=str(claims["role"]), jti=str(claims["jti"]),
-        is_platform_admin=(bool(claims.get("padm")) and not
-                           await is_platform_admin_denied(redis, claims["sub"])),
+    identity = await resolve_commerce_identity(
+        cred.credentials,
+        client=getattr(request.app.state, "commerce_identity_http_client", None),
     )
-    # Tenant ERP operations and the operator desk resolve current membership
-    # and account kind with Platform. Failure is closed; cached JWT roles alone
-    # cannot restore removed memberships or blend governance with store work.
+    context = AuthContext(
+        user_id=identity["user_id"], tenant_id=identity["tenant_id"],
+        role=identity["role"], is_platform_admin=identity["commerce_admin"],
+        actor_kind=identity["actor_kind"],
+        account_type=identity["account_type"], store_access=identity["store_access"],
+    )
+    manager = identity["account_type"] == "platform_manager"
     path = request.url.path
-    if path.startswith(("/v1/erp/", "/v1/support/", "/v1/shop/catalog-admin/")):
-        from thor.platform.infra.service_client import platform_client
-        legacy_support = path.startswith("/v1/support/") and not path.startswith("/v1/support/desk/")
-        identity = await platform_client.erp_identity(context.user_id, context.tenant_id,
-                                                      enforce_scope=not legacy_support)
-        manager = identity["account_type"] == "platform_manager"
-        if manager and not context.is_platform_admin:
-            raise HTTPException(403, "platform management session is revoked or stale")
-        review_download = request.method == "GET" and re.fullmatch(
-            r"/v1/erp/products/[^/]+/compliance-files/[^/]+", path)
-        if path.startswith("/v1/erp/") and manager and not review_download:
-            raise HTTPException(403, "platform management accounts cannot operate stores")
-        # A buyer may use a personal tenant, but a self-store operator must
-        # never acquire seller privileges in that tenant through legacy APIs.
-        role = identity["role"] if manager or identity["store_access"] else "member"
-        context = replace(context, role=role, is_platform_admin=manager)
+    review_download = request.method == "GET" and re.fullmatch(
+        r"/v1/erp/products/[^/]+/compliance-files/[^/]+", path)
+    if path.startswith("/v1/erp/") and manager and not review_download:
+        raise HTTPException(403, "Commerce managers cannot operate store ERP")
     request.state.tenant_id = context.tenant_id
     request.state.user_id = context.user_id
     request.state.actor_kind = context.actor_kind
@@ -124,25 +99,28 @@ async def get_mcp_auth(
     if raw.lower().startswith("bearer "):
         token = raw[7:].strip()
         try:
-            claims = verify(token)
-        except pyjwt.ExpiredSignatureError:
-            raise HTTPException(401, "token expired") from None
+            unverified = pyjwt.decode(
+                token, options={"verify_signature": False,
+                                "verify_exp": False})
         except pyjwt.InvalidTokenError as exc:
             raise HTTPException(401, f"invalid token: {exc}") from exc
-        if claims.get("typ") == "access":
+        if unverified.get("typ") == "access":
             return await get_auth(
                 request,
                 HTTPAuthorizationCredentials(scheme="Bearer",
                                              credentials=token),
                 _legacy_db,
             )
+        from MAPstore.runtime.thor_agent_connector import thor_agent_connector
+        try:
+            claims = await thor_agent_connector.verify_agent_assertion(token)
+        except pyjwt.ExpiredSignatureError:
+            raise HTTPException(401, "token expired") from None
+        except pyjwt.InvalidTokenError as exc:
+            raise HTTPException(401, f"invalid token: {exc}") from exc
         if claims.get("typ") != "mcp_agent":
             raise HTTPException(401, "wrong token type")
-        redis = await get_redis()
-        if await redis.exists(f"jwt:revoked:{claims['jti']}"):
-            raise HTTPException(401, "token revoked")
-        from thor.platform.infra.service_client import platform_client
-        identity = await platform_client.resolve_agent_account(
+        identity = await thor_agent_connector.resolve_agent_account(
             str(claims.get("sub") or ""))
         if (str(identity.get("tenant_id") or "") != str(claims.get("tid") or "") or
                 str(identity.get("role") or "") != str(claims.get("role") or "") or

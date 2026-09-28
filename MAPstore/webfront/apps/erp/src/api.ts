@@ -638,6 +638,13 @@ export interface CrmPipelineIn { name: string; is_default?: boolean; sort_order?
 export interface CrmPipelineStageIn { key: string; name: string; sort_order?: number; probability_bps?: number; forecast_category?: string; is_closed?: boolean; closed_state?: "open" | "won" | "lost"; }
 export interface CrmDealIn { name: string; pipeline_id?: string; account_id?: string; contact_id?: string; stage?: string; amount_cents?: number; probability_bps?: number; forecast_category?: string; currency?: string; expected_close_at?: string | null; outcome_reason?: string; owner_id?: string; note?: string; }
 
+export function refundDecisionReason(value: unknown): string {
+  const reason = typeof value === "string" ? value.trim() : "";
+  if (!reason) throw new Error("退款审核原因不能为空");
+  if (Array.from(reason).length > 1000) throw new Error("退款审核原因不能超过1000字符");
+  return reason;
+}
+
 export function erpApi(api: ApiClient) {
   const q = (v?: Record<string, string | number | boolean | undefined>) => v;
   return {
@@ -663,7 +670,7 @@ export function erpApi(api: ApiClient) {
     platformContentDetail: (id: string) => api.get<ContentGovernancePost>(`/v1/platform/content-governance/${id}`),
     decidePlatformContent: (id: string, action: "publish" | "reject" | "withdraw", reason: string) =>
       api.post<ContentGovernancePost & { decision_reason: string }>(`/v1/platform/content-governance/${id}/${action}`, { reason }),
-    platformContentAudit: (id?: string) => api.get<ContentGovernanceAudit>("/v1/platform/content-governance/audit", id ? { post_id: id } : undefined),
+    platformContentAudit: (id: string) => api.get<ContentGovernanceAudit>(`/v1/platform/content-governance/${encodeURIComponent(id)}/audit`),
     createProduct: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string }>("/v1/erp/products", body),
     updateProduct: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/products/${id}`, body),
     updateProductExtra: (id: string, body: Record<string, unknown>) => api.put(`/v1/erp/products/${id}/extra`, body),
@@ -856,23 +863,26 @@ export function erpApi(api: ApiClient) {
       api.get<{ refund_requests: PlatformRefundRequest[] }>("/v1/platform/refund-requests", q(status ? { status } : undefined)),
     platformReturnRequests: (status?: string) =>
       api.get<{ returns: PlatformReturnRequest[] }>("/v1/platform/returns", q(status ? { status } : undefined)),
-    approvePlatformRefund: (id: string, body?: { reason?: string }) =>
-      api.post<PlatformRefundRequest & { ok: boolean; refund_id?: string; decision_reason?: string }>(`/v1/platform/refund-requests/${id}/approve`, body ?? {}),
-    rejectPlatformRefund: (id: string, body?: { reason?: string }) =>
-      api.post<PlatformRefundRequest & { ok: boolean; decision_reason?: string }>(`/v1/platform/refund-requests/${id}/reject`, body ?? {}),
+    approvePlatformRefund: async (id: string, body: { reason: string }) =>
+      api.post<PlatformRefundRequest & { ok: boolean; refund_id?: string; decision_reason?: string }>(`/v1/platform/refund-requests/${id}/approve`, { reason: refundDecisionReason(body?.reason) }),
+    rejectPlatformRefund: async (id: string, body: { reason: string }) =>
+      api.post<PlatformRefundRequest & { ok: boolean; decision_reason?: string }>(`/v1/platform/refund-requests/${id}/reject`, { reason: refundDecisionReason(body?.reason) }),
     approvePlatformReturn: (id: string, body?: { return_address?: Record<string, string>; note?: string }) =>
       api.post<PlatformReturnRequest>(`/v1/platform/returns/${id}/approve`, body ?? {}),
     rejectPlatformReturn: (id: string, body?: { note?: string }) =>
       api.post<PlatformReturnRequest>(`/v1/platform/returns/${id}/reject`, body ?? {}),
-    platformAfterSalesAudit: () =>
-      api.get<{ events: PlatformAuditEvent[] }>("/v1/platform/after-sales/audit"),
+    platformAfterSalesAudit: async (tenantId: string) => {
+      const tenant_id = typeof tenantId === "string" ? tenantId.trim() : "";
+      if (!tenant_id) throw new Error("售后审计必须指定真实商家租户");
+      return api.get<{ events: PlatformAuditEvent[] }>("/v1/platform/after-sales/audit", { tenant_id });
+    },
     platformReviews: (p?: { status?: string; page?: number; page_size?: number }) =>
       api.get<{ reviews: PlatformReview[]; page: number; page_size: number; total: number; has_more: boolean }>("/v1/platform/reviews", q(p)),
     platformReview: (id: string) => api.get<PlatformReview>(`/v1/platform/reviews/${id}`),
     moderatePlatformReview: (id: string, body: { status: "published" | "rejected"; reason: string }) =>
       api.post<PlatformReview & { ok: boolean; decision_reason: string }>(`/v1/platform/reviews/${id}/moderate`, body),
-    platformReviewAudit: (id?: string) =>
-      api.get<{ events: PlatformAuditEvent[] }>("/v1/platform/reviews/audit", q(id ? { review_id: id } : undefined)),
+    platformReviewAudit: (id: string) =>
+      api.get<{ events: PlatformAuditEvent[] }>(`/v1/platform/reviews/${encodeURIComponent(id)}/audit`),
     shopCoupons: () => api.get<{ coupons: ShopCoupon[] }>("/v1/erp/shop/coupons"),
     createShopCoupon: (body: Record<string, unknown>) => api.post<ShopCoupon>("/v1/erp/shop/coupons", body),
     updateShopCoupon: (id: string, body: Record<string, unknown>) => api.put<ShopCoupon>(`/v1/erp/shop/coupons/${id}`, body),

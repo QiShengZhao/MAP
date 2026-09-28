@@ -4,7 +4,7 @@
 是个几百 MB、要配 JVM 的重依赖，本仓的测试 venv（``.venv-test``）和 CI 都
 没装它（只在 ``backend/flink/Dockerfile`` 构建出的 Flink 运行镜像里才有，
 见 ``requirements-flink.txt``）。3A4 要求
-``backend/tests/test_flink_metrics_sink.py`` 对 JSON sink 的序列化形状做
+``integration/legacy/backend_tests/test_flink_metrics_sink.py`` 对 JSON sink 的序列化形状做
 「纯函数级」断言、不需要起 Flink——如果断言的函数还留在 risk_job.py 里，
 测试文件光是 import 就会在收集阶段 ``ModuleNotFoundError: pyflink``。
 

@@ -15,12 +15,12 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from thor_platform.config import settings
+from MAPstore.core.config import settings
 from MAPstore.backend.domain.commerce_order_models import PaymentChannel
-from thor_platform.db import session_for
+from MAPstore.core.database import session_for
 from MAPstore.core.db_bindings import ORDER
-from thor.security.secret_box import (ENVELOPE_VERSION, SecretBoxError,
-                                     get_secret_box, require_secret_box)
+from MAPstore.core.secret_box import (ENVELOPE_VERSION, SecretBoxError,
+                                      get_secret_box, require_secret_box)
 
 log = logging.getLogger("payment.channels")
 
@@ -47,7 +47,7 @@ async def startup_self_check() -> None:
     if get_secret_box() is not None:
         return
     msg = (f"payment channels {sorted(providers)} are enabled with stored "
-           "secrets, but SECRET_ENCRYPTION_KEYS is not configured — "
+           "secrets, but COMMERCE_SECRET_ENCRYPTION_KEYS is not configured — "
            "checkout/refund on these channels would fail at the first order")
     if settings.ENV == "production":
         raise RuntimeError(msg)
@@ -78,7 +78,7 @@ def _decrypt_secret(row: PaymentChannel) -> str:
         row.last_error = str(e)[:500]
         return ""
     if box is None:
-        row.last_error = "SECRET_ENCRYPTION_KEYS is not configured"
+        row.last_error = "COMMERCE_SECRET_ENCRYPTION_KEYS is not configured"
         return ""
     try:
         secret = box.decrypt(row.secret_ciphertext)

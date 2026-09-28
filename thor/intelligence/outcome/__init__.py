@@ -7,7 +7,7 @@
 经 ERP outbox 发 ``decision.settled``。
 
 模块划分：
-- ``resolvers.py``：``OutcomeResolver`` 协议 + commerce 域实现。
+- ``resolvers.py``：通用 ``OutcomeResolver`` 协议；应用域实现由集成层提供。
 - ``settler.py``：结算主逻辑（verdict 判定、批量扫描、事件发布）+
   background job 注册。
 """

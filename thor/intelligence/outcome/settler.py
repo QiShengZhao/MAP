@@ -82,15 +82,12 @@ settled_at）是本任务顺手带上的调试/下游便利信息，**不在 H2 
 
 == 观测值取数的真实来源与局限 ==========================================
 
-commerce 域走 ``CommerceOutcomeResolver``，读
-``app/packs/commerce/event_signal_feed.py`` 的进程内滚动窗单例。这条通道
-**不是**通用的信号仓库——它只覆盖三个租户级聚合信号（退款额/取消数/改价
-次数），窗口固定 7d/1d，且只反映真实生产 ERP outbox 事件（sim 环境的仿真
-事件不经过它）。详细局限见 ``resolvers.py::CommerceOutcomeResolver`` 的
-docstring；此处只强调一条对本任务验收最关键的推论：**当前没有任何 domain
-的 Playbook 引擎在生产真正写 status="executed" 的 AgentDecision**（批次 F
-才落地），所以本结算器在真实生产环境里现在扫到的候选集是空的——这是
-「窄通路」的字面含义：管子先接好，等上游真正来水。
+默认走 ``RegisteredOutcomeResolver``：按 decision 的 tenant/env/application
+读取已注册、策略授权的 owner HTTP DTO，在 Thor 自有表中事务持久化游标和
+滚动观测。当前仅支持三个应用级聚合信号（退款额/取消数/改价次数），窗口
+固定 7d/1d。不导入 Commerce 或 legacy 进程内 feed；来源、凭据、provenance、
+HTTP 或回放不可用时保持 pending，不把缺失数据变为零或耗尽重试后伪造结论。
+细节和 parent 模型/迁移/部署集成要求见 ``thor/connectors/README.md``。
 """
 from __future__ import annotations
 
@@ -99,10 +96,10 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
-from thor_platform.config import settings
+from thor.core.config import settings
 from thor.domain import guard_models
 from thor.domain.lineage_models import EdgeType
 from thor.domain.metric_models import MetricSpec
@@ -111,15 +108,12 @@ from thor.domain.models import (
     AgentDecision, AgentTrajectory, DecisionOutcome,
     DecisionOutcomeEventOutbox,
 )
-from thor_platform import db as db_mod
-from thor_platform.db_bindings import PLATFORM
-try:
-    from thor.platform.infra.erp_events_client import erp_events_client
-except ImportError:
-    erp_events_client = None
+from thor.core import db as db_mod
+from thor.core.db_bindings import PLATFORM
+from thor.connectors.bridge import RegisteredOutcomeEventClient
 from thor.intelligence.lineage import record_edge
 from thor.intelligence.outcome.resolvers import (OutcomeResolver, ResolverError,
-                                                default_resolvers)
+                                                ResolverPendingError, default_resolvers)
 from thor.scheduling import registry
 
 log = logging.getLogger("outcome-settler")
@@ -302,7 +296,7 @@ class OutcomeSettler:
         self.resolvers = resolvers if resolvers is not None \
             else default_resolvers()
         self.max_resolve_attempts = max_resolve_attempts
-        self.event_client = event_client or erp_events_client
+        self.event_client = event_client if event_client is not None else RegisteredOutcomeEventClient()
         self._fail_counts: dict[str, int] = {}
 
     def _reset_for_tests(self) -> None:
@@ -310,6 +304,21 @@ class OutcomeSettler:
 
     async def _due_candidates(self, cdb, *, now: datetime,
                               limit: int) -> list[AgentDecision]:
+        active_domains = tuple(domain for domain, resolver in self.resolvers.items()
+                               if resolver is not None and domain != "*")
+        eligible = [AgentDecision.domain.in_(active_domains)] if active_domains else []
+        application_resolver = self.resolvers.get("*")
+        if application_resolver is not None:
+            try:
+                scopes = await application_resolver.registered_scopes()
+            except Exception:
+                log.warning("registered outcome scopes unavailable")
+                scopes = ()
+            if scopes:
+                eligible.append(tuple_(AgentDecision.tenant_id, AgentDecision.env,
+                    AgentDecision.application_id).in_([(s.tenant_id, s.env, s.application_id) for s in scopes]))
+        if not eligible:
+            return []
         outcome_exists = (
             select(DecisionOutcome.id)
             .where(DecisionOutcome.decision_id == AgentDecision.id,
@@ -319,6 +328,7 @@ class OutcomeSettler:
             select(AgentDecision)
             .where(AgentDecision.status.not_in(["rejected", "cancelled"]),
                    AgentDecision.acted_at.isnot(None),
+                   or_(*eligible),
                    ~outcome_exists)
             .order_by(AgentDecision.acted_at)
             .limit(_CANDIDATE_SCAN_LIMIT))
@@ -330,6 +340,22 @@ class OutcomeSettler:
                                now: datetime) -> _Verdict:
         """判 verdict；取数仍在重试窗口内时抛 ``_StillRetrying``（调用方
         据此跳过本轮，不落任何行）。"""
+        resolver = self.resolvers.get(decision.domain) or self.resolvers.get("*")
+        if resolver is None:
+            # A missing application binding is configuration state, not a
+            # measured outcome, even if baseline data is absent or the
+            # observation window includes an exogenous shock.
+            log.warning("outcome resolver not registered for domain=%s",
+                        decision.domain)
+            raise _StillRetrying
+        resolved = None
+        if getattr(resolver, "requires_observation", False):
+            # Obtain an authorized owner observation before baseline/shock
+            # shortcuts: neither can turn missing registration into a fact.
+            try:
+                resolved = await resolver.observe(decision, now=now)
+            except ResolverError as exc:
+                raise _StillRetrying from exc
         baseline = _baseline_value(decision)
         if baseline is None:
             return _Verdict(
@@ -352,19 +378,11 @@ class OutcomeSettler:
                 confounded_reason=shock_reason,
                 notes=f"observation window 命中已注册外生冲击：{shock_reason}")
 
-        resolver = self.resolvers.get(decision.domain)
-        if resolver is None:
-            # 没有域 Resolver 是配置缺口，不是「这次取数失败」——同样归入
-            # confounded（结构性，不可判定），不占重试预算。
-            return _Verdict(
-                verdict="confounded", observed_delta=None,
-                baseline_value=baseline, baseline_source="history",
-                observed_signal=decision.expected_signal,
-                confounded_reason="no_resolver_for_domain",
-                notes=f"domain={decision.domain!r} 未注册 OutcomeResolver")
-
         try:
-            resolved = await resolver.observe(decision, now=now)
+            if resolved is None:
+                resolved = await resolver.observe(decision, now=now)
+        except ResolverPendingError as exc:
+            raise _StillRetrying from exc
         except ResolverError as exc:
             attempts = self._fail_counts.get(decision.id, 0) + 1
             self._fail_counts[decision.id] = attempts
@@ -408,6 +426,7 @@ class OutcomeSettler:
             cdb, decision)
         outcome = DecisionOutcome(
             decision_id=decision.id, tenant_id=decision.tenant_id,
+            application_id=getattr(decision, "application_id", "") or "",
             env=decision.env, window=WINDOW_PRIMARY,
             settle_at=_settle_at(decision), settled_at=now,
             observed_signal=v.observed_signal, observed_delta=v.observed_delta,
@@ -467,6 +486,8 @@ class OutcomeSettler:
                 .limit(limit))).all()
             claims: list[dict] = []
             for row in rows:
+                decision = await cdb.scalar(select(AgentDecision).where(
+                    AgentDecision.id == row.decision_id, AgentDecision.tenant_id == row.tenant_id))
                 row.status = "processing"
                 row.attempts += 1
                 row.locked_at = now
@@ -475,6 +496,8 @@ class OutcomeSettler:
                     "decision_id": row.decision_id,
                     "idempotency_key": row.idempotency_key,
                     "payload": dict(row.payload or {}),
+                    "application_id": decision.application_id if decision else "",
+                    "env": decision.env if decision else "",
                 })
             await cdb.commit()
             return claims
@@ -512,11 +535,16 @@ class OutcomeSettler:
         delivered = 0
         for claim in claims:
             try:
+                scope = {}
+                if getattr(self.event_client, "application_scoped", False):
+                    if not claim["application_id"] or claim["env"] != claim["payload"].get("env"):
+                        raise RuntimeError("outcome decision application scope unavailable")
+                    scope = {"application_id": claim["application_id"], "env": claim["env"]}
                 accepted = await self.event_client.enqueue_decision_settled(
                     tenant_id=claim["tenant_id"],
                     decision_id=claim["decision_id"],
                     idempotency_key=claim["idempotency_key"],
-                    payload=claim["payload"])
+                    payload=claim["payload"], **scope)
                 if not accepted:
                     raise RuntimeError("ERP event authority rejected outcome")
             except Exception as exc:  # noqa: BLE001 - durable retry boundary

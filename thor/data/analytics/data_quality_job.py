@@ -11,9 +11,9 @@ from sqlalchemy import select
 
 from thor.data.analytics.data_quality import DQRule, run_quality_checks
 from thor.domain.models import Tenant
-from thor_platform import db as db_mod
+from thor.core import db as db_mod
 from thor.governance.data_quality_repo import list_rules, persist_result, seed_core_rules
-from thor_platform.db_bindings import PLATFORM
+from thor.core.db_bindings import PLATFORM
 from thor.scheduling import registry
 
 log = logging.getLogger("data-quality-job")
