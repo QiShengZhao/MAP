@@ -1,7 +1,11 @@
 # PyFlink 运行镜像：官方 Flink + Python 环境 + 作业代码
 FROM flink:1.18.1-scala_2.12-java11
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# BuildKit may supply private mirrors without baking their configuration into
+# the image. Without secrets, apt and pip use their normal public indexes.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=secret,id=apt_sources,target=/etc/apt/sources.list \
+    apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         python3 python3-pip python3-dev build-essential curl openjdk-11-jdk-headless && \
     ln -sf /usr/bin/python3 /usr/bin/python && \
     rm -rf /var/lib/apt/lists/*
@@ -14,13 +18,19 @@ RUN JDK_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" &&
 ENV JAVA_HOME=/opt/jdk
 ENV PATH=${JAVA_HOME}/bin:${PATH}
 
-RUN pip3 install --no-cache-dir apache-flink==1.18.1
+COPY thor/requirements-flink.txt /tmp/requirements-flink.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=secret,id=pip_conf,target=/etc/pip.conf \
+    python3 -m pip install -r /tmp/requirements-flink.txt && python3 -m pip check
 
-RUN curl -fsSL -o /opt/flink/lib/flink-sql-connector-kafka-3.1.0-1.18.jar \
-    https://repo1.maven.org/maven2/org/apache/flink/flink-sql-connector-kafka/3.1.0-1.18/flink-sql-connector-kafka-3.1.0-1.18.jar
+RUN jar=flink-sql-connector-kafka-3.1.0-1.18.jar && \
+    curl -fsSL --retry 3 -o "/opt/flink/lib/$jar" \
+        "https://repo.maven.apache.org/maven2/org/apache/flink/flink-sql-connector-kafka/3.1.0-1.18/$jar" && \
+    echo "ad001ada5a43aca44341790a1e28135c808034be2e6b6b47e0394ad8d4d2bf0b  /opt/flink/lib/$jar" | sha256sum -c -
 
-RUN curl -fsSL -o /opt/flink/lib/flink-s3-fs-hadoop-1.18.1.jar \
-    https://repo1.maven.org/maven2/org/apache/flink/flink-s3-fs-hadoop/1.18.1/flink-s3-fs-hadoop-1.18.1.jar
+# Use the filesystem plugin that ships with this exact Flink distribution.
+RUN mkdir -p /opt/flink/plugins/s3-fs-hadoop && \
+    cp /opt/flink/opt/flink-s3-fs-hadoop-1.18.1.jar /opt/flink/plugins/s3-fs-hadoop/
 
 COPY thor/flink/configure-flink.sh /opt/flink/configure-flink.sh
 RUN chmod +x /opt/flink/configure-flink.sh

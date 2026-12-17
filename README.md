@@ -328,7 +328,7 @@ flowchart TB
 ```
 
 1. **审计与回放**　Kafka 模式下，[audit-writer](thor/data/eventbus/audit_consumer.py)按事件 ID 去重，将一批 `RunEvent` 写入 PostgreSQL 后提交消费位点。若实时回复正常但历史回放缺失，先查这个消费者。
-2. **实时链路**　检查 [event-relay](thor/data/eventbus/relay_consumer.py) 和 `RELAY_MIRROR_JSON`。只有开启镜像，转发器才会同时写入 `run-events-json`。[Flink 作业](thor/flink/risk_job.py)按事件时间开窗，允许 10 秒乱序，将错误率、工具调用量等[七项指标](thor/flink/metrics_transform.py)写入 `risk-metrics`，供[风控消费者](thor/data/eventbus/risk_consumer.py)按窗口评估。
+2. **实时链路**　开启 `RELAY_MIRROR_JSON` 后，[event-relay](thor/data/eventbus/relay_consumer.py) 才会同时写入 `run-events-json`。[Flink 作业](thor/flink/risk_job.py)用消息中的 `ts_ms` 分配事件时间，按租户划分左闭右开的 1 分钟窗口。水位线允许 10 秒乱序，空闲 30 秒的输入不再拖住其他输入。窗口关闭后，[七项指标](thor/flink/metrics_transform.py)各写一条 JSON 到 `risk-metrics`，供[风控消费者](thor/data/eventbus/risk_consumer.py)评估。写入采用至少一次投递，恢复时可能重发。
 3. **分析入库**　核对 [Doris 表结构](thor/analytics/ddl/)及 [Routine Load 任务](thor/analytics/ingest/routine_load.py)。`domain-events` 使用 Avro 时，先经[领域事件桥接](thor/analytics/ingest/domain_events_bridge.py)转换成 JSON。
 4. **查询与治理**　从[指标注册表](thor/platform/api/routes_metrics.py)查 `/v1/metrics`，用 [Data API](thor/data/analytics/data_api.py)核对租户与环境。再到[数据目录](thor/platform/api/routes_data_platform.py)查看资产血缘、`/v1/data-quality/rules` 和 `/v1/data-quality/results`。`/v1/data/reports/subscriptions` 的订阅记录归 Thor 平台库。
 
@@ -562,12 +562,13 @@ sequenceDiagram
 | Thor 就绪，但提交消息失败 | `GET /v1/applications`、租户、环境、工作区、会话与并发限制 | [平台探针](thor/governance/readiness.py)检查数据库和 Redis。漏传应用返回 400，应用不可见或会话不匹配返回 404，并发受限返回 429 |
 | 有 `run_id` 但一直排队 | 先查派发记录，再查 `scheduler`、队列和 `worker` 日志 | [执行时序](#从提交消息到收到事件)区分未派发、未消费与旧代次消息。若已在等待子任务，改查[恢复流程](#agent-委派与恢复) |
 | 对话正常，风控指标为空 | 从事件总线依次检查 JSON 镜像、Flink、`risk-metrics` 与 Doris 导入 | [数据链路](#从运行事件到分析指标)中的实时推送与分析入库可以独立失败 |
+| Flink 作业运行中，窗口迟迟不出结果 | 检查新消息的 `ts_ms` 是否为毫秒，水位线是否越过窗口末尾 | 新作业从最新偏移量开始读。只有旧消息或没有后续事件推动水位线时，完成检查点也不能证明窗口已输出。可用[隔离测试](#flink-镜像与故障恢复)复现 |
 | 订单已生成，库存或付款状态未同步 | 先按 `order_no` 查订单和支付状态，再用 `order_id` 查库存投递记录 | 预留中断查 `CheckoutSaga`，经营库存延迟查 [ERP 库存投递](#库存为何要核对两次)，取消后收款查[支付确认与退款](#取消后又收到付款怎么办) |
 | 跨应用数据停在旧时间 | 核对两端授权、事件来源和最后一次提交的游标 | 先区分无新事件、无权读取和整页校验失败，再检查独立的结果投递权限 |
 
 ## 测试与发布
 
-[镜像与 CI](#镜像与工作流回归) · [应用与集成测试](#应用与集成测试) · [发布与部署](#从提交到部署)
+[镜像与 CI](#镜像与工作流回归) · [Flink 验收](#flink-镜像与故障恢复) · [应用与集成测试](#应用与集成测试) · [发布与部署](#从提交到部署)
 
 ### 镜像与工作流回归
 
@@ -598,7 +599,36 @@ python3.12 -m venv "$artifact_env"
 | [Thor Flink 镜像](thor/flink/Dockerfile) | 构建上下文为仓库根目录。`thor/flink/configure-flink.sh` 进入 `/opt/flink/`，`risk_job.py` 与 `metrics_transform.py` 进入 `/opt/jobs/`。测试核对三个源文件和目标路径 |
 | [CI 依赖](tests/test_split_ci_release.py) | [原生 PostgreSQL 测试](tests/test_split_native_fixture_artifacts.py)导入 Thor 时会加载 Kubernetes 客户端。`artifacts` 显式安装与[平台依赖](thor/requirements-platform.txt)一致的 `kubernetes-asyncio` |
 
-上述检查可以在本地发现文件缺失和导入错误。基础镜像拉取、系统依赖安装、容器启动与 Flink 作业提交需要各自的运行环境。
+上述检查可以在本地发现文件缺失和导入错误。下面的验收会实际构建镜像、提交作业和验证输出。
+
+### Flink 镜像与故障恢复
+
+要单独验证 [`risk-metric-aggregation`](thor/flink/risk_job.py)，只需 Docker BuildKit、Docker Compose v2 和 Python 3.12。在仓库根目录执行。首次构建需要获取 Flink 基础镜像、Ubuntu 系统包、PyPI 依赖和 Maven Central 的 Kafka 连接器。ARM64 会在镜像内编译 PyFlink 和 `pemja`，宿主机无需安装 JDK。
+
+```bash
+docker buildx build --load -t map-flink:local -f thor/flink/Dockerfile .
+
+flink_env=$(mktemp -d)
+python3.12 -m venv "$flink_env"
+"$flink_env/bin/python" -m pip install aiokafka==0.11.0 PyYAML==6.0.2
+
+# 共享卷上的文件检查点
+"$flink_env/bin/python" thor/flink/smoke_test.py
+
+# 独立 MinIO 测试桶上的 S3 检查点
+"$flink_env/bin/python" thor/flink/smoke_test.py \
+  --minio-image bitnamilegacy/minio:2025.5.24-debian-12-r5
+```
+
+[验收脚本](thor/flink/smoke_test.py)从 [Thor Compose](docker-compose.thor.yml) 复用 Flink 的启动入口、内存配置和提交命令。每次运行都会创建[独立集群](thor/flink/compose.smoke.yml)，只在本机回环地址开放 Kafka 和 Flink REST，退出时清理本次容器、网络和卷。默认端口 19092 和 18081 若被占用，可设置 `SMOKE_KAFKA_PORT` 和 `SMOKE_REST_PORT`。用 `FLINK_IMAGE` 指向其他本地镜像标签。
+
+| 验收步骤 | 通过条件 |
+| --- | --- |
+| 提交与消费 | Kafka 输入、输出主题各有 6 个分区。作业进入 `RUNNING` 并完成首个检查点后，脚本才发送事件 |
+| 分钟边界与乱序 | 测试把事件时间设在 Kafka 写入时间之前，先发下一分钟的首条事件，再补上一分钟的最后一毫秒。两租户各两个窗口，每个窗口七项指标，逐项核对 28 个键的时间边界、JSON 结构和数值 |
+| 持久化与恢复 | 检查 `_metadata` 文件或对象，重启 TaskManager。原作业须从已完成的检查点恢复并完成下一次检查点，终端才会打印 `PASS` 和恢复前后的编号 |
+
+常规部署默认写入 `s3://thor-flink-checkpoints/checkpoints/`。确认 `minio-init` 已建桶，提交端、JobManager 和 TaskManager 的 `FLINK_CHECKPOINT_URI` 一致。[启动脚本](thor/flink/configure-flink.sh)在重启时替换自己写入的配置段，只有 S3 模式才注入访问参数。上面的 MinIO 固定版本仅用于隔离测试，常规 Compose 仍使用 `minio/minio`。
 
 ### 应用与集成测试
 
@@ -637,7 +667,8 @@ npm --prefix MAPstore/webfront run verify:development -- \
 - **服务与数据库**　Python 3.11 隔离环境运行根目录 `tests/`，112 项通过，其中包含前述构建检查。六服务联调用本地 PostgreSQL 15、Redis 和 Chrome。另用 PostgreSQL 16 容器验证了 Agent 完成、超时和取消的并发处理。
 - **专项回归**　Thor 连接器与结果结算 80 项、Commerce 店铺、网关、订单管理与连接器 197 项通过。重启测试覆盖 ERP 已接收事件但响应丢失时的幂等重试。
 - **前端**　两个工作区均通过类型、路由、边界和构建检查。Commerce 开发回归 68 组通过。
-- **构建输入**　三套 Compose 配置解析通过。Flink 三个文件经 Docker 复制后逐一比对，另有 16 项指标与导入配置测试通过。完整 Flink 镜像构建、Doris 实库和生产交易未在本轮验证。
+- **Flink 镜像**　三套 Compose 配置均解析通过。在 `linux/arm64` 完整构建了 Flink 1.18.1、[PyFlink 1.18.1](thor/requirements-flink.txt)、Java 11 和 Python 3.10 镜像。构建使用校验过的 Ubuntu 和 PyPI 缓存，Kafka 连接器通过 SHA-256 校验，S3 插件取自基础镜像。`pip check` 和 16 项指标与导入配置测试通过。
+- **Flink 作业**　Kafka 3.9.1 下，本地卷和 MinIO 两轮测试各核对 28 项指标。两轮均验证了检查点元数据，重启 TaskManager 后从第 2 个检查点恢复并完成第 3 个。未测试 AMD64 构建、Doris 实库或生产交易。
 
 </details>
 

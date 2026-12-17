@@ -1,1 +1,5 @@
-apache-flink>=1.18
+apache-flink==1.18.1
+apache-beam==2.48.0
+numpy==1.24.4
+pandas==2.0.3
+pyarrow==11.0.0
