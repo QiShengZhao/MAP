@@ -470,7 +470,13 @@ async def test_connector_settlement_and_durable_outcome_relay_recover_after_rest
     first = settler.OutcomeSettler()
     result = await first.run_once(now=clock)
     assert [(r.decision_id, r.verdict) for r in result.settled] == [("d1", "hit")]
+    async with sessions() as db:
+        row = await db.scalar(select(DecisionOutcomeEventOutbox))
+        assert row.available_at == clock
     assert await first.deliver_pending_events(now=clock) == 0
+    assert attempts == ["decision.settled:d1:primary"]
+    assert await first.deliver_pending_events(now=clock) == 0
+    assert len(attempts) == 1
     await engine.dispose()
     restarted = settler.OutcomeSettler()
     assert (await restarted.run_once(now=clock + timedelta(seconds=5))).candidates == 0

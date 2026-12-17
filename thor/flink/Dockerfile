@@ -22,11 +22,11 @@ RUN curl -fsSL -o /opt/flink/lib/flink-sql-connector-kafka-3.1.0-1.18.jar \
 RUN curl -fsSL -o /opt/flink/lib/flink-s3-fs-hadoop-1.18.1.jar \
     https://repo1.maven.org/maven2/org/apache/flink/flink-s3-fs-hadoop/1.18.1/flink-s3-fs-hadoop-1.18.1.jar
 
-COPY backend/flink/configure-flink.sh /opt/flink/configure-flink.sh
+COPY thor/flink/configure-flink.sh /opt/flink/configure-flink.sh
 RUN chmod +x /opt/flink/configure-flink.sh
 
-COPY backend/flink/risk_job.py /opt/jobs/risk_job.py
-COPY backend/flink/metrics_transform.py /opt/jobs/metrics_transform.py
+COPY thor/flink/risk_job.py /opt/jobs/risk_job.py
+COPY thor/flink/metrics_transform.py /opt/jobs/metrics_transform.py
 
 # The compose checkpoint volume is mounted at runtime.  Seed the mount point
 # with the Flink service user's ownership so a newly-created named volume is

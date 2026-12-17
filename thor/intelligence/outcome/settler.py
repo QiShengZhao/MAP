@@ -450,7 +450,7 @@ class OutcomeSettler:
         cdb.add(DecisionOutcomeEventOutbox(
             decision_id=decision.id, tenant_id=decision.tenant_id,
             event_type="decision.settled", aggregate_type="agent_decision",
-            aggregate_id=decision.id,
+            aggregate_id=decision.id, available_at=now,
             idempotency_key=(
                 f"decision.settled:{decision.id}:{WINDOW_PRIMARY}"),
             payload=_settled_event_payload(decision, outcome)))

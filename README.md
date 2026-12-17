@@ -1,70 +1,61 @@
 # MAP
 
-MAP 在同一个仓库中维护两个可以分别部署的应用。**Thor** 为租户提供数据治理、分析与 AI Agent 执行环境。**Commerce**（目录名 `MAPstore`）面向多商户跨境零售，包含买家商城、商家 ERP 和电商平台管理。两者分别管理用户身份、数据库、迁移和前端构建。需要联动时，通过单独授权的 HTTP 接口交换数据。
+**Thor** 提供多租户 AI Agent 执行、工作流和数据分析。**Commerce**（`MAPstore`）支持多商户跨境零售，覆盖买家选购、商家经营和平台管理。两套应用可以分别构建和部署，身份、数据库、迁移链与前端依赖各自独立。
 
-[本地开发](#本地开发) · [启动服务](#启动服务) · [请求与数据流](#请求与数据流) · [数据库迁移](#数据库迁移) · [测试与发布](#测试与发布)
+[本地启动](#本地启动) · [追踪一次对话](#追踪一次对话) · [追踪一笔订单](#追踪一笔订单) · [店铺与权限](#店铺与权限) · [跨应用连接](#跨应用连接) · [数据库迁移](#数据库迁移) · [排查问题](#排查问题) · [测试与发布](#测试与发布)
 
-| 我要做什么 | 入口 | 从哪里读代码 |
+## 先看系统边界
+
+```mermaid
+flowchart TB
+  subgraph C["Commerce · 跨境零售"]
+    direction TB
+    Web["Shopfront · ERP"] --> GW["Commerce 网关"]
+    GW --> I["Identity<br/>账号与授权"]
+    GW --> S["Catalog · Order<br/>商品与交易"]
+    GW --> O["ERP · Support<br/>经营与客服"]
+    I --> IDB[("身份库")]
+    S --> SDB[("商品库 · 订单库")]
+    O --> ODB[("经营库 · 客服库")]
+  end
+  subgraph T["Thor · 数据与智能体"]
+    direction TB
+    UI["Client · Console"] --> API["Platform API"]
+    API --> P[("PostgreSQL<br/>Run 与派发记录")]
+    API --> M["Data API<br/>指标与报表"]
+    P --> W["Redis 队列 → Worker<br/>Agent 与工作流"]
+    M --> D[("Doris 分析库")]
+  end
+  style T fill:transparent,stroke:#548cce
+  style C fill:transparent,stroke:#399e89
+  classDef thor fill:#e7f1ff,stroke:#3671b9,color:#123862
+  classDef shop fill:#def6ee,stroke:#24856e,color:#104f43
+  classDef api fill:#235590,stroke:#235590,color:#fff
+  classDef gateway fill:#106453,stroke:#106453,color:#fff
+  class UI,M,W,P,D thor
+  class Web,I,S,O,IDB,SDB,ODB shop
+  class API api
+  class GW gateway
+```
+
+图中展示本地 Compose 的主要请求路径。Commerce 网关将请求交给五个服务，每个服务只写自己的数据库。两个应用之间可按需开通[带权限范围的 HTTP 连接](#跨应用连接)，即使全栈运行，账号和数据仍各自隔离。
+
+| 使用场景 | 浏览器或 API 入口 | 核心代码 |
 | --- | --- | --- |
-| 发起对话、查看执行过程 | Thor Client `/desktop/` | [客户端](thor/webfront/apps/client/) · [Run API](thor/api/routes_run.py) · [执行器](thor/execution/) |
-| 管理平台用户、计费配额、日志和审计 | Thor Console `/admin/` | [控制台导航](thor/webfront/apps/console/src/navigation.tsx) · [平台路由](thor/platform/api/) |
-| 查询指标、血缘、质量与报表 | Thor 平台 API `/v1/metrics`、`/v1/data-catalog/*` 等 | [数据服务](thor/data/analytics/) · [分析仓库](thor/analytics/) |
-| 搜索商品、比较报价、结算和查单 | Shopfront `/store/`，支持桌面和移动浏览器 | [商城](MAPstore/webfront/apps/shopfront/) · [Catalog](MAPstore/services/shop_catalog/) · [Order](MAPstore/services/shop_order/) |
-| 经营店铺、管理库存、采购和履约 | ERP `/erp/`，仅支持桌面浏览器 | [商家后台](MAPstore/webfront/apps/erp/) · [ERP 服务](MAPstore/services/shop_erp/) · [客服](MAPstore/services/shop_support/) |
-| 审核店铺、管理用户、支付渠道和提现 | Commerce 管理账号登录 `/erp/store?tab=shops` 等管理页 | [网关分发](MAPstore/gateway/app.py) · [身份与权限](MAPstore/identity/README.md) · [店铺审核](MAPstore/services/shop_catalog/seller_api.py) |
+| 发起对话、跟踪任务 | `/desktop/` | [Thor Client](thor/webfront/apps/client/) · [Run API](thor/api/routes_run.py) |
+| 管理平台用户、计费、日志、健康与审计 | `/admin/` | [Thor Console](thor/webfront/apps/console/src/navigation.tsx) · [平台路由](thor/platform/api/) |
+| 查询指标、血缘、数据质量与报表 | `/v1/metrics`、`/v1/data-catalog/assets` | [数据服务](thor/data/analytics/) · [分析仓库](thor/analytics/) |
+| 选购商品、比较报价、结算和查单 | `/store/`，支持桌面和移动浏览器 | [Shopfront](MAPstore/webfront/apps/shopfront/) · [商品与交易](#追踪一笔订单) |
+| 管理商品、库存、采购与履约 | `/erp/`，仅支持桌面浏览器 | [ERP 前端](MAPstore/webfront/apps/erp/) · [经营服务](MAPstore/services/shop_erp/) |
+| 审核店铺、管理账号、支付与提现 | `/erp/store?tab=shops`，使用 Commerce 管理账号 | [店铺与权限](#店铺与权限) · [管理路由](MAPstore/gateway/app.py) |
 
-ERP 编辑器里的移动预览展示买家商城。Commerce 管理账号和店铺经营账号分开授权。Thor Console 只管理 Thor 自身资源。仓库中的 [Agent Console 原型](thor/webfront/apps/agent-console/) 尚未挂载为独立产品入口。
+ERP 编辑器的移动预览展示**买家商城**。Thor Console 只管理 Thor 资源。[Agent Console 原型](thor/webfront/apps/agent-console/)尚未挂载为独立入口。
 
-## 本地开发
+## 本地启动
 
-以下命令在仓库根目录用 Bash 执行。后端和 CI 使用 **Python 3.12**，两套前端可统一使用 **Node.js 22.12+** 和 npm。下面的容器启动流程使用 Docker Compose 插件，单独检查代码或构建页面无需启动容器。
+在仓库根目录用 **Bash** 执行命令。准备 Python 3.12、Node.js 22.12+、npm 和 Docker Compose 插件。只改页面时可直接跳到[前端开发](#前端开发)连接已有后端。只检查构建依赖时可直接运行[镜像与工作流回归](#镜像与工作流回归)。
 
-### 先验证源码与前端
-
-下面两个脚本只用 Python 标准库，分别检查跨应用导入和跨应用构建、部署引用。输出中 `violation_count` 为 0 表示没有命中相应规则。镜像所需文件是否齐全还要单独检查。
-
-```bash
-python3.12 scripts/check_application_imports.py --root . --strict
-python3.12 scripts/check_application_artifacts.py --root . --strict
-```
-
-每套前端都有自己的锁文件和 `packages/shared`。用 `frontend` 选择工作区，保持当前目录为仓库根目录。构建全栈镜像前，两套都要构建一次。
-
-```bash
-frontend=thor/webfront   # Commerce 改为 MAPstore/webfront
-npm --prefix "$frontend" ci --ignore-scripts
-npm --prefix "$frontend" run typecheck
-npm --prefix "$frontend" run route-smoke
-npm --prefix "$frontend" run test:boundary
-npm --prefix "$frontend" run build
-```
-
-| 页面 | 开发命令 | Vite 默认地址 | 镜像读取的构建目录 |
-| --- | --- | --- | --- |
-| Thor Client | `npm --prefix thor/webfront run dev:client` | `http://localhost:5173/desktop/` | `thor/platform/static/desktop/` |
-| Thor Console | `npm --prefix thor/webfront run dev:console` | `http://localhost:5174/admin/` | `thor/platform/static/admin/` |
-| ERP | `npm --prefix MAPstore/webfront run dev:erp` | `http://localhost:5175/` | `MAPstore/static/erp/` |
-| Shopfront | `npm --prefix MAPstore/webfront run dev:shopfront` | `http://localhost:5180/store/` | `MAPstore/static/store/` |
-
-每个开发服务器占用一个终端，默认将 API 请求代理到 `http://localhost:8000`。**全栈开发时，Commerce 的两个前端要指向 8001**，否则登录请求会发给 Thor。
-
-```bash
-VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront run dev:erp
-# 另开一个终端
-VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront run dev:shopfront
-```
-
-修改页面请编辑 `webfront/` 下的源码。`npm run build` 会重写对应的静态目录，构建镜像时再复制这些文件。[Shopfront 构建配置](MAPstore/webfront/apps/shopfront/vite.config.ts) 会禁用本地模拟数据并检查产物。
-
-## 启动服务
-
-> [!WARNING]
-> 当前版本有两处缺失的 Docker 构建输入。三套 Compose 文件可以做配置检查，但完整的 `up --build` 会受影响。
->
-> - **Commerce 和全栈**　[业务服务 Dockerfile](MAPstore/services/Dockerfile.microservice) 的公共阶段两次复制 `MAPstore/packs`，当前仓库没有该目录。Catalog、Order、Support、ERP 及依赖 Order 镜像的迁移任务都会受影响。
-> - **Thor 和全栈**　[Flink Dockerfile](thor/flink/Dockerfile) 仍从 `backend/flink/` 复制脚本，文件实际在 [thor/flink/](thor/flink/)。
-
-### 选择一种组合
+### 1 选择运行模式
 
 | 模式 | Compose 文件 | 配置模板 | 宿主机入口 |
 | --- | --- | --- | --- |
@@ -74,7 +65,7 @@ VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront run dev:sho
 
 三个组合会占用部分相同的宿主机端口，联调请直接选 `full`。Commerce 单独启动自带 Identity、独立 Redis 和五个 PostgreSQL 库，无需预先启动 Thor、Agent Worker 或 Doris。
 
-以下示例用于**新建本地开发环境**。选择模式后在同一个终端继续。示例用独立项目名隔离各模式的数据卷，已有环境请沿用原项目名和配置。
+以下命令面向新环境。修改第一行后，在**同一个终端**完成配置、迁移与启动。函数 `map_compose` 用项目名隔离不同模式的数据卷。已有环境请沿用原项目名和配置，历史混合库先看[数据库迁移](#数据库迁移)。
 
 ```bash
 map_mode=thor   # 可选 thor、shop、full
@@ -101,11 +92,18 @@ map_compose() {
 }
 ```
 
-### 填写配置
+### 2 配置凭据
 
-编辑刚创建的 `.env.thor.local`、`.env.shop.local` 或 `.env.full.local`。`--env-file` 为 Compose 变量提供值，`THOR_ENV_FILE` 指向 Thor 容器实际加载的运行配置。上面的命令将默认的 `thor/.env` 路径改为仓库根目录的 `.env.thor.local`。
+| 模式 | 编辑以下本地文件 | 生效范围 |
+| --- | --- | --- |
+| `thor` | `.env.thor.local` | Compose 变量和 Thor 容器运行环境 |
+| `shop` | `.env.shop.local` | Commerce 各服务按需读取配置 |
+| `full` | `.env.full.local` 和 `.env.thor.local` | 前者提供 Compose 变量，后者供 Thor 容器加载 |
 
-全栈模式需要同时填写 `.env.full.local` 和 `.env.thor.local`。两份文件中的 Thor `DATABASE_URL` 和 `JWT_SECRET` 应保持一致。根模板有两行 `COMMERCE_OTP_PEPPER`，请在本地副本中只保留一行有效值，避免后面的空值覆盖配置。不要把全栈配置文件直接注入任一应用。
+`--env-file` 为 Compose 做变量替换。`THOR_ENV_FILE` 将 Thor 的运行配置从默认的 `thor/.env` 指向本地副本。全栈模式下，两份文件的 Thor `DATABASE_URL` 和 `JWT_SECRET` 应保持一致。根模板有两行 `COMMERCE_OTP_PEPPER`，请在本地副本中只保留一个有效值，避免后面的空值覆盖配置。
+
+<details>
+<summary><strong>配置清单</strong> · 数据库、签名密钥、邮件、对象存储与售后</summary>
 
 | 范围 | 启动前要检查的内容 |
 | --- | --- |
@@ -117,38 +115,54 @@ map_compose() {
 
 模板包含空值和开发占位符。仓库忽略 `.env.*.local`，不要把实际凭据写入模板、提交记录或诊断输出。支付、提现、物流和跨应用连接各自需要额外配置。
 
-### 初始化与检查
+</details>
 
-先检查配置。缺少必填变量时 Compose 会指出变量名，`--quiet` 可以避免打印展开后的配置。
+### 3 检查配置并迁移空库
 
 ```bash
 map_compose config --quiet
 ```
 
-**使用 `thor` 或 `full` 时，先迁移 Thor 数据库。** 普通 `up` 不会运行 `platform-tools` 下的迁移任务。对新空库，将有建表权限的连接串放入当前 shell 的临时变量 `THOR_MIGRATION_URL`，只传给这次迁移。使用内置 PostgreSQL 时，按 [Compose 数据库配置](docker-compose.thor.yml)填写 `postgresql+asyncpg://agent_admin:<密码>@postgres:5432/agent_platform`。已有历史库先看[数据库迁移](#数据库迁移)。
+如果缺少必填变量，先按提示补齐。`--quiet` 避免在终端输出完整配置。解析成功后仍需验证数据库连接、服务凭据和上游状态。
+
+**`thor` 和 `full` 需要显式运行迁移。** 在当前终端将管理员连接串赋给临时变量 `THOR_MIGRATION_URL`。内置 PostgreSQL 使用 `postgresql+asyncpg://agent_admin:<密码>@postgres:5432/agent_platform`。下面的命令只给迁移容器传入该连接串，日常运行继续使用权限受限的账号。
 
 ```bash
 map_compose --profile platform-tools run --rm --build \
   -e DATABASE_URL="${THOR_MIGRATION_URL:?请先设置 Thor 迁移连接串}" platform-db-migrate
 ```
 
-只调试部分服务时，下面的命令会按照已选模式启动 Thor 核心进程或 Commerce 身份服务，避开缺失的镜像构建输入。它们不包含完整交易或分析链路。
+**`shop` 和 `full` 的 Commerce 迁移由 Compose 安排。** 启动时，五个服务等待各自的[迁移任务](#数据库迁移)完成，网关等待五个上游就绪。
+
+### 4 构建页面与镜像
+
+先按模式构建静态资源。两套前端各有锁文件和 `packages/shared`，镜像从各自的输出目录复制页面。
 
 ```bash
-if [ "$map_mode" != shop ]; then
-  map_compose up -d --build api agent worker scheduler
-fi
-if [ "$map_mode" != thor ]; then
-  map_compose up -d --build shop-identity
-fi
-map_compose ps -a
+(
+  set -e
+  case "$map_mode" in
+    thor) fronts=(thor/webfront) ;;
+    shop) fronts=(MAPstore/webfront) ;;
+    full) fronts=(thor/webfront MAPstore/webfront) ;;
+  esac
+  for frontend in "${fronts[@]}"; do
+    npm --prefix "$frontend" ci --ignore-scripts
+    npm --prefix "$frontend" run build
+  done
+)
 ```
 
-**修复对应的构建输入后**，用下面的命令启动所选组合。Commerce 的三项迁移任务由 Compose 自动安排，业务服务等待对应任务成功，网关再等待五个上游就绪。等 `ps` 显示入口健康后再请求就绪探针。
+确认所选前端都构建成功后启动服务。
 
 ```bash
 map_compose up -d --build
 map_compose ps -a
+```
+
+等待 `ps` 显示入口健康，再请求就绪探针。`curl` 的退出码为 0 表示请求成功。
+
+```bash
 curl -fsS http://127.0.0.1:8000/readyz
 # 仅 full 模式还需检查 Commerce
 if [ "$map_mode" = full ]; then
@@ -156,67 +170,180 @@ if [ "$map_mode" = full ]; then
 fi
 ```
 
-| 现象 | 检查方法 |
-| --- | --- |
-| 服务没有启动 | 用 `map_compose ps -a` 区分一次性任务的正常退出和失败，再用 `map_compose logs --tail=100 服务名` 查失败的任务。 |
-| 网关未启动或 `/readyz` 返回 503 | 先看 `shop-identity` 的数据库、Redis、JWT、OTP 和 SMTP 配置，再检查四个业务服务。[网关](MAPstore/gateway/app.py)会并发探测五个上游的 `/readyz`。 |
-| Thor 就绪但对话无法运行 | [平台就绪探针](thor/governance/readiness.py)检查数据库和 Redis。再查 `/v1/applications`、模型渠道、`worker` 和 `scheduler` 日志。 |
-| 更换模式 | 在原终端执行 `map_compose down`，保留数据卷，然后重新选择模式。 |
+只调试 Thor 执行链路时，可以在 `thor` 或 `full` 下用 `map_compose up -d --build api agent worker scheduler` 启动核心进程及其依赖。结束调试时执行 `map_compose down`，保留数据卷。切换模式前先停掉旧组合。
 
-## 请求与数据流
+### 前端开发
+
+已在上一步安装依赖时，可以直接启动 Vite。若单独开发前端，先在所选工作区执行 `npm ci --ignore-scripts`。
+
+| 页面 | 开发命令 | Vite 默认地址 | 镜像读取的构建目录 |
+| --- | --- | --- | --- |
+| Thor Client | `npm --prefix thor/webfront run dev:client` | `http://localhost:5173/desktop/` | `thor/platform/static/desktop/` |
+| Thor Console | `npm --prefix thor/webfront run dev:console` | `http://localhost:5174/admin/` | `thor/platform/static/admin/` |
+| ERP | `npm --prefix MAPstore/webfront run dev:erp` | `http://localhost:5175/` | `MAPstore/static/erp/` |
+| Shopfront | `npm --prefix MAPstore/webfront run dev:shopfront` | `http://localhost:5180/store/` | `MAPstore/static/store/` |
+
+每个开发服务器占用一个终端，默认将 API 请求代理到 `http://localhost:8000`。**全栈开发时，Commerce 的两个前端要指向 8001**，否则登录请求会发给 Thor。
+
+```bash
+VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront run dev:erp
+# 另开一个终端
+VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront run dev:shopfront
+```
+
+修改页面请编辑 `webfront/` 下的源码。`npm run build` 会重写对应的静态目录，构建镜像时再复制这些文件。[Shopfront 构建配置](MAPstore/webfront/apps/shopfront/vite.config.ts) 会禁用本地模拟数据并检查产物。
+
+提交前在仓库根目录执行以下检查。
+
+```bash
+frontend=thor/webfront   # Commerce 选择 MAPstore/webfront
+npm --prefix "$frontend" run typecheck
+npm --prefix "$frontend" run route-smoke
+npm --prefix "$frontend" run test:boundary
+npm --prefix "$frontend" run build
+```
+
+## 追踪一次对话
+
+[提交与订阅](#从提交消息到收到事件) · [委派与恢复](#agent-委派与恢复) · [指标与数据质量](#从运行事件到分析指标)
+
+在 Thor 中，一次消息请求创建一个 **Run**。同一会话可以承载多次执行。排查某次失败用 `run_id`，继续对话用 `session_id`，断线续读用事件序号 `seq`。
+
+### 从提交消息到收到事件
+
+登录后，先用 `GET /v1/applications` 选择当前租户、当前 `THOR_AGENT_ENV` 下的活跃应用。向 `POST /v1/messages` 提交下面的字段，将占位符换成真实 ID。续聊时再携带原 `session_id`。
+
+```json
+{
+  "application_id": "<application_id>",
+  "workspace_id": "<workspace_id>",
+  "content": "列出这个工作区中我可以使用的工具"
+}
+```
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant A as 平台 API
+    participant D as PostgreSQL
+    participant Q as Redis
+    participant W as Worker
+    C->>A: POST /v1/messages
+    A->>A: 校验访问权限与配额
+    A->>D: 同一事务写入消息、Run<br/>调用记录与派发记录
+    D-->>A: 提交成功
+    A->>Q: 尝试派发任务和代次
+    A-->>C: run_id 和 session_id
+    opt 派发中断或失败
+        Note over D,Q: 调度器补发到期记录
+    end
+    Q-->>W: 投递任务
+    W->>Q: 获取锁
+    W->>D: 核对本次派发代次
+    W->>D: 保存状态、检查点与事件序号
+    C->>A: 订阅或续读事件
+    A->>D: 查找后续事件
+    A-->>C: 按序回放
+    opt 执行仍在继续
+        Q-->>A: 发布新事件
+        A-->>C: 推送新事件
+        Note over A,D: 订阅空闲时回查数据库
+    end
+```
+
+- **创建与派发**　[HTTP](thor/api/routes_run.py) 与 [WebSocket](thor/platform/api/routes_ws.py) 的 `/v1/ws` → `message.create` 共用[创建逻辑](thor/execution/run_creation.py)。`ExecutionInvocation` 记录调用关系，`ExecutionDispatchOutbox` 保存尚需派发的任务。即使 Redis 暂时不可用，[调度器](thor/scheduling/dispatch_outbox_job.py)仍可通过[派发器](thor/execution/dispatch_outbox.py)补发到 `agent:run:queue`。
+- **执行与查询**　[Worker](thor/execution/worker.py) 忽略旧代次的派发，按任务类型调用 [Runner](thor/execution/runner.py) 或 [Workflow](thor/execution/workflow.py)。`GET /v1/runs/{run_id}` 返回状态、用量和错误。取消用 `POST /v1/runs/{run_id}/cancel`。
+- **恢复连接**　[事件流](thor/api/routes_stream.py)使用 `GET /v1/runs/{run_id}/stream`。若最后收到 `id: 42`，重连时带上 `Last-Event-ID: 42`，从 `seq > 42` 继续。[SSE 鉴权](thor/api/deps.py)要求 `token` 查询参数，常规 HTTP 请求使用 Bearer 令牌。分享日志时请隐藏完整订阅地址。
+
+### Agent 委派与恢复
+
+同一轮对话中，移交控制权和请求协作有不同的恢复方式。下面以 Agent 工具调用为例。
 
 ```mermaid
 flowchart TB
-  subgraph T["Thor"]
-    UI["Client / Console"] --> API["Platform API"]
-    API --> DB[("PostgreSQL · Run / Invocation / Outbox")]
-    DB --> Relay["派发与恢复"]
-    Relay --> Queue["Redis Streams"]
-    Queue --> Worker["Worker · Agent / Workflow"]
-    Worker --> DB
-    API --> Data["指标、数据质量与报表"]
-    Data --> Doris[("Doris")]
-    Agent["Agent 服务 · 注册连接器"]
-  end
-  subgraph C["Commerce"]
-    Web["Shopfront / ERP"] --> GW["Commerce 网关"]
-    GW --> Identity["Identity"]
-    GW --> Catalog["Catalog"]
-    GW --> Order["Order"]
-    GW --> Support["Support"]
-    GW --> ERP["ERP"]
-    Order -->|库存变动 outbox| ERP
-  end
-  Agent -.->|按注册授权读取 Signals、投递 Outcome| ERP
+  Call{"工具调用"}
+  Call -->|transfer_to_*| Transfer["切换当前 Agent<br/>沿用同一个 Run"]
+  Call -->|ask_agent_*| Save["保存工具调用位置<br/>tool_call_id 与游标"]
+  Save --> Child["创建子 Run 和等待记录<br/>父 Run 进入<br/>waiting_children"]
+  Child --> Judge{"等待如何结束"}
+  Judge -->|子任务进入终态| Settle["记录成功、失败或取消结果"]
+  Judge -->|达到截止时间| Timeout["记录 timed_out"]
+  Settle --> Resume["校验父子关系与代次<br/>重新派发父 Run"]
+  Timeout --> Resume
+  Resume --> Consume["回到原工具调用位置<br/>消费等待结果"]
+  Transfer --> Next["继续执行循环"]
+  Consume --> Next
+  classDef active fill:#e7f1ff,stroke:#3671b9,color:#123862
+  classDef pending fill:#fff2d6,stroke:#b6791a,color:#663800
+  classDef done fill:#def6ee,stroke:#24856e,color:#104f43
+  class Save,Transfer,Consume,Resume active
+  class Child,Judge,Timeout pending
+  class Next done
 ```
 
-图中展示本地请求的主要路径。Commerce 的 Identity 和四个业务服务各自持有数据库。网关负责分发请求，跨服务操作通过已认证的 HTTP RPC 或事务内记录的待投递消息（outbox）完成。
+排查 `waiting_children` 时，先按父 Run 和 `tool_call_id` 找到[等待记录](thor/execution/waits.py)，再检查子 Run、截止时间和恢复代次。父任务等待时无需占用 Worker。恢复依据保存在数据库中的[委派关系](thor/execution/delegation.py)和[检查点](thor/runtime/state.py)。可对照[委派回归](thor/tests/runtime_regression/test_agent_delegation_runner.py)、[等待回归](thor/tests/runtime_regression/test_execution_waits.py)、[派发回归](thor/tests/runtime_regression/test_execution_dispatch_outbox.py)和 [PostgreSQL 行锁并发测试](thor/tests/runtime_regression/test_execution_waits_postgresql.py)。
 
-### Thor 对话与执行
+<details>
+<summary>修改 Thor 时如何选择代码入口</summary>
 
-1. **选择应用。** 登录后调用 `GET /v1/applications`，只会列出当前租户和 `THOR_AGENT_ENV` 下启用的应用。调用 `POST /v1/messages` 时传入 `application_id`、`workspace_id` 和 `content`。复用 `session_id` 时，用户、工作区和应用都要匹配。
-2. **创建执行。** [HTTP 消息](thor/api/routes_run.py)和 [WebSocket](thor/platform/api/routes_ws.py) 的 `/v1/ws` → `message.create` 共用[创建逻辑](thor/execution/run_creation.py)。消息、Run、调用记录和派发意图在同一事务提交。HTTP 响应中的 `run_id` 用于跟踪执行。
-3. **派发与恢复。** [派发器](thor/execution/dispatch_outbox.py)将任务送到 Redis Stream `agent:run:queue`。[Worker](thor/execution/worker.py) 交给 [Runner](thor/execution/runner.py) 或 [Workflow 引擎](thor/execution/workflow.py)执行。[调度器](thor/scheduling/dispatch_outbox_job.py)定期恢复等待任务、补发到期消息。
-4. **查看结果。** `GET /v1/runs/{run_id}/stream` 通过 [SSE](thor/api/routes_stream.py) 先回放历史事件，再订阅实时事件，断线后可带 `Last-Event-ID` 续读。查询状态用 `GET /v1/runs/{run_id}`，取消用 `POST /v1/runs/{run_id}/cancel`。
-
-[Agent 委派](thor/execution/delegation.py)中，`ask_agent_*` 创建独立子 Run，父 Run 保存等待记录，收到结果后从原工具调用处恢复。`transfer_to_*` 在同一个 Run 内移交控制权。工作流按依赖执行节点，可保存[检查点](thor/runtime/state.py)，并通过[等待记录](thor/execution/waits.py)跟踪子工作流。
-
-修改执行策略时，从[引擎契约](thor/engine/contracts.py)和[执行循环](thor/engine/loop/)入手。模型路由、预算、审批、MCP 客户端和沙箱适配在 [llm_runtime](thor/llm_runtime/)。[记忆服务](thor/memory/service.py)按用户、工作区、会话或 Run 管理条目。评测、实验、偏好和训练相关代码在 [intelligence](thor/intelligence/)。
-
-[Platform API](thor/platform/main.py) 直接挂载对话、工作流和数据路由。[Agent 服务](thor/main.py)还挂载控制面和内部接口，负责启动注册连接器。Compose 的 `agent` 没有独立映射到宿主机端口。执行任务的进程是 `worker`。
-
-### Thor 数据中台
-
-| 任务 | 代码与接口 |
+| 要修改的行为 | 从这里开始 |
 | --- | --- |
-| 追踪事件 | [事件总线](thor/data/eventbus/)支持 Redis 和 Kafka。使用 Kafka 时，`event-relay` 将运行事件转入 Redis，`audit-writer` 和 `risk-consumer` 分别消费审计与风控事件。 |
-| 查找指标和数据资产 | [指标注册表](thor/platform/api/routes_metrics.py)提供 `/v1/metrics`。[Data API](thor/data/analytics/data_api.py) 在租户与环境上下文中查询指标。[数据目录](thor/platform/api/routes_data_platform.py)提供 `/v1/data-catalog/assets` 和资产血缘。 |
-| 检查质量与订阅报表 | `/v1/data-quality/rules`、`/v1/data-quality/results` 和 `/v1/data/reports/subscriptions` 由 Thor 提供。`report_subscriptions` 归 Thor 平台库。 |
-| 排查分析数据 | [Doris DDL](thor/analytics/ddl/) 定义 `thor_analytics`，[摄取任务](thor/analytics/ingest/)处理批同步和事件导入。[Flink 作业](thor/flink/risk_job.py)聚合实时风控指标。 |
+| 用户可调用的接口 | [Platform API](thor/platform/main.py) 挂载对话、工作流与数据路由 |
+| 控制面与内部连接器 | [Agent 服务](thor/main.py) 在 Compose 内部运行，宿主机通过平台入口访问公开能力 |
+| 执行语义、工具调用、工作流编排 | [引擎契约](thor/engine/contracts.py) · [执行循环](thor/engine/loop/) · [工作流依赖与检查点](thor/execution/workflow.py) |
+| 模型路由、预算、审批、MCP、沙箱 | [LLM 运行时](thor/llm_runtime/) |
+| 用户、工作区、会话与执行记忆 | [记忆服务](thor/memory/service.py) |
+| 评测、实验、偏好与训练 | [Intelligence](thor/intelligence/) |
 
-**分析数据需要单独核实来源。** [PostgreSQL 批同步脚本](thor/analytics/ingest/pg_sync.py)仍含对 `orders`、`order_items` 等旧业务表的查询。Thor 的新库迁移链不创建这些表。接入商城报表时，要核实数据来源、同步日志和 `analytics_pg_sync` 心跳。
+</details>
 
-### Commerce 交易与经营
+### 从运行事件到分析指标
+
+`EVENT_BUS` 控制[运行事件的发布方式](thor/data/eventbus/bus.py)，默认值为 `redis`。Worker 的任务队列与这里的事件通道分开。即使客户端能实时看到回复，分析仓库也可能尚未收到事件。
+
+```mermaid
+flowchart TB
+  E{"EVENT_BUS"}
+  E -->|redis| R["Redis 实时通道"]
+  E -->|kafka| K["Kafka · run-events"]
+  K --> B["event-relay"]
+  B --> R
+  R --> UI["SSE 与 WebSocket"]
+  B -.->|开启 JSON 镜像| J["run-events-json"]
+  K --> A["audit-writer"]
+  A --> PG[("PostgreSQL<br/>RunEvent")]
+  J --> F["Flink 按租户聚合<br/>1 分钟窗口"]
+  F --> M["risk-metrics"]
+  M --> Risk["risk-consumer"]
+  J --> L["Doris Routine Load"]
+  M --> L
+  L --> D[("thor_analytics")]
+  P["PostgreSQL 批同步"] -.->|核对源表后| D
+  D --> API["Data API · 指标与报表"]
+  classDef stream fill:#e7f1ff,stroke:#3671b9,color:#123862
+  classDef storage fill:#def6ee,stroke:#24856e,color:#104f43
+  class K,A,B,J,F,M stream
+  class PG,L,D,API storage
+```
+
+1. **审计与回放**　Kafka 模式下，[audit-writer](thor/data/eventbus/audit_consumer.py)按事件 ID 去重，将一批 `RunEvent` 写入 PostgreSQL 后提交消费位点。若实时回复正常但历史回放缺失，先查这个消费者。
+2. **实时链路**　检查 [event-relay](thor/data/eventbus/relay_consumer.py) 和 `RELAY_MIRROR_JSON`。只有开启镜像，转发器才会同时写入 `run-events-json`。[Flink 作业](thor/flink/risk_job.py)按事件时间开窗，允许 10 秒乱序，将错误率、工具调用量等[七项指标](thor/flink/metrics_transform.py)写入 `risk-metrics`，供[风控消费者](thor/data/eventbus/risk_consumer.py)按窗口评估。
+3. **分析入库**　核对 [Doris 表结构](thor/analytics/ddl/)及 [Routine Load 任务](thor/analytics/ingest/routine_load.py)。`domain-events` 使用 Avro 时，先经[领域事件桥接](thor/analytics/ingest/domain_events_bridge.py)转换成 JSON。
+4. **查询与治理**　从[指标注册表](thor/platform/api/routes_metrics.py)查 `/v1/metrics`，用 [Data API](thor/data/analytics/data_api.py)核对租户与环境。再到[数据目录](thor/platform/api/routes_data_platform.py)查看资产血缘、`/v1/data-quality/rules` 和 `/v1/data-quality/results`。`/v1/data/reports/subscriptions` 的订阅记录归 Thor 平台库。
+
+> [!IMPORTANT]
+> [批同步脚本](thor/analytics/ingest/pg_sync.py)仍会查询 `orders`、`order_items` 等历史业务表，Thor 新库迁移链不创建这些表。接入商城报表前应核对数据来源、同步日志和 `analytics_pg_sync` 心跳。
+
+## 追踪一笔订单
+
+[搜索与比价](#从搜索到比价) · [结算时序](#从报价到下单) · [库存核对](#库存为何要核对两次) · [取消后收款](#取消后又收到付款怎么办) · [店铺与权限](#店铺与权限)
+
+买家先在 Shopfront 按目的地筛选可售商品，比较不同商家的报价，再选择一家店铺结算。页面看到的商品价格、服务端确认的到岸总价和支付渠道确认的到账状态，分别由不同步骤产生。
+
+### 网关分发
+
+本地 [Commerce 网关](MAPstore/gateway/app.py)按路径选择上游。尤其要注意 `/v1/erp/*`，最终处理请求的服务取决于业务对象。
 
 | 服务 | 数据归属与典型请求 |
 | --- | --- |
@@ -226,17 +353,187 @@ flowchart TB
 | [ERP](MAPstore/services/shop_erp/main.py) | 库存、采购、客户、承运商和履约。处理 `/v1/merchant/*` 和大部分 `/v1/erp/*`。店面、商品模型、UGC 与内容治理由网关分发给 Catalog。 |
 | [Support](MAPstore/services/shop_support/main.py) | 买家联系与客服工作台，处理 `/v1/shop/contact` 和 `/v1/support/*`。 |
 
-**结算。** Shopfront 先请求 `GET /v1/shop/quote`，再把服务端的 `quote_id` 和完整 `quote_snapshot` 原样交给 `POST /v1/shop/orders`。Order 核对店铺、目的地、币种、价格、配送与费用。报价失效返回 `409 quote_stale`，需重新报价。税费、关税或清关费用未确认时返回 `422 fee_quote_incomplete`。订单引起的 ERP 库存变动通过 [Order 库存 outbox](MAPstore/services/shop_order/erp_stock_outbox.py)投递。
+### 从搜索到比价
 
-**商家与自营店。** 商家通过 `POST /v1/erp/shop-apply` 申请，管理人员在 `/v1/platform/shops` 下审核、暂停或恢复。Catalog 保存 `SellerShop` 和追加式变更记录。新增自营店分两步，先由 Identity 创建租户并授权专门的经营成员，再由 Catalog 创建店铺。第二步失败时可以对同一租户重试，详见[实服务测试](tests/test_hard_split_real_services.py)。
+[商品列表](MAPstore/services/shop_catalog/api.py)支持 `q` 关键词、`category` 分类、`sort` 排序和 `page` 分页。`shop` 选择店铺，`country` 或 `zone_id` 指定目标市场。在 `shop` 或 `full` 模式下设置 `SHOP_SLUG`（营业中的店铺标识）和 `COUNTRY`（目标市场国家代码），以下只读请求按价格升序取前五件商品。
 
-**审计。** Catalog 和 Order 将管理操作和审计记录一起提交。管理账号通过 `GET /v1/platform/audit?tenant_id=...` 汇总这两个服务的记录。上游不可用时网关返回 503。账号与授权变更另查 `GET /v1/platform/identity-audit`。
+```bash
+shop_api=http://127.0.0.1:8000
+if [ "$map_mode" = full ]; then shop_api=http://127.0.0.1:8001; fi
+curl -fsSG "$shop_api/v1/shop/products" \
+  --data-urlencode "shop=${SHOP_SLUG:?请先填入已开通的店铺标识}" \
+  --data-urlencode "country=${COUNTRY:?请先填入目标市场国家代码}" \
+  --data-urlencode "sort=price_asc" --data-urlencode "page_size=5"
+```
 
-### 跨应用连接
+[比价接口](MAPstore/services/shop_catalog/offers_api.py)以商品和具体规格为起点，查找与同一平台商品关联、成色相同且店铺营业中的报价。传入 `shop` 和相应的 `variant_id`。如果 `offers` 为空，先核对规格及有效的商品关联，名称相同的商品不一定可以直接比较。
 
-- Thor 和 Commerce 各有内部凭据。跨应用调用按服务身份、路由和权限范围单独授权。Commerce 调用 Thor 时，Agent 身份校验、分析查询、模型对话分别使用 `COMMERCE_THOR_CONNECTOR_TOKEN`、`COMMERCE_THOR_ANALYTICS_TOKEN`、`COMMERCE_THOR_MODEL_TOKEN`。授权规则见 [Commerce 服务凭据](MAPstore/core/service_credentials.py)和 [Thor 路由白名单](thor/core/service_credentials.py)。
-- [Signals 轮询](thor/connectors/lifecycle.py)默认关闭。启用 `THOR_SIGNAL_CONNECTORS_ENABLED` 之前，需注册租户、环境、应用、有效绑定和策略，并为 ERP 配置授权与事件来源。[连接器](thor/connectors/bridge.py)从 [ERP 观察接口](MAPstore/services/shop_erp/connector_api.py)读取已发布事件，将游标和去重记录保存到 Thor 数据库。
-- Outcome 使用独立授权。[ERP 接收接口](MAPstore/services/shop_erp/events_internal_api.py)对相同幂等键和内容允许重试，同一键对应不同结果时返回 409。缺少可用绑定时，[结算器](thor/intelligence/outcome/settler.py)保留待结算状态。两套服务同时启动不会自动授予这些权限。
+### 从报价到下单
+
+**报价是结算的输入。** 前端将 `GET /v1/shop/quote` 返回的 `quote_id` 和完整 `quote_snapshot` 原样提交给 `POST /v1/shop/orders`。同一次结算的多次重试建议使用固定的 `Idempotency-Key`，最多 64 个字符。省略该请求头时，服务端为每次请求生成新键。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Shopfront
+    participant O as Order
+    participant C as Catalog
+    participant P as 支付渠道
+    participant E as ERP
+    B->>O: 请求单店到岸报价
+    O-->>B: 报价 ID 与快照
+    B->>O: 提交订单与幂等键
+    alt 已有订单且请求摘要一致
+        O-->>B: 重放原订单
+    else 已有订单但请求内容改变
+        O-->>B: 409 键冲突
+    else 新订单
+        O->>O: 核实报价和支付渠道
+        O->>O: 保存结算进度
+        O->>C: 逐行预留库存
+        C-->>O: 确认预留
+        O->>P: 创建托管支付会话
+        alt 会话创建失败
+            O->>C: 尝试释放库存
+            Note over O,C: 维护任务核对与补偿
+        else 取得支付链接
+            P-->>O: checkout_url
+            O->>O: 提交订单和待投递记录
+            O-->>B: 订单号和支付链接
+            O-)E: 提交后异步投递库存变动
+        end
+    end
+```
+
+| [Order 返回](MAPstore/services/shop_order/api.py) | 客户端下一步 |
+| --- | --- |
+| `422 quote_required` 或 `quote_invalid` | 重新获取服务端报价，核对提交的 `quote_id` |
+| `422 quote_snapshot_required` | 补齐服务端返回的完整快照 |
+| `409 quote_stale` | 重新报价，让买家确认新金额后提交新的结算请求 |
+| `422 fee_quote_incomplete` | 查看 `detail.missing`，等待税费、关税和清关费确认，保留未知费用的状态 |
+| 幂等键冲突 `409` | 核实原订单。网络重试保留原键和原请求体，修改了购物内容的结算使用新键 |
+| 已返回 `order_no` 和 `checkout_url` | 保存订单号，访客首次成功时还需保存 `guest_token`。重放不会再次签发访客令牌。支付结果以订单状态为准 |
+
+### 库存为何要核对两次
+
+**Catalog 管理可售量。** [结算流程](MAPstore/services/shop_order/api.py)先持久化跨服务操作的进度（`CheckoutSaga`），在 `reserving` 阶段保存操作键，再按商品或规格预留库存。中断后，[维护任务](MAPstore/services/shop_order/maintenance.py)据此核对远端操作、执行补偿或转入 `manual_review`。
+
+**ERP 记录经营库存。** Order 在同一次数据库提交中保存订单、明细、`order.created` 和库存待投递记录。提交后，[库存投递任务](MAPstore/services/shop_order/erp_stock_outbox.py)异步通知 ERP。投递失败按退避策略重试，处理超过 5 分钟的记录可以被重新领取，失败达到 20 次转为 `dead`。查账时用 `order_id` 和操作键关联两端记录，避免重复扣减。
+
+### 取消后又收到付款怎么办
+
+[订单状态机](MAPstore/services/shop_order/order_statemachine.py)按当前状态做条件更新。买家取消、超时任务和支付回调可能同时操作一笔订单。以下是 [Order 支付确认](MAPstore/services/shop_order/api.py)处理待付款和已取消订单的分支。
+
+```mermaid
+flowchart TB
+  Pay["收到支付确认"] --> Facts{"支付凭据有效？"}
+  Facts -->|否| Reject["拒绝确认<br/>保留原状态"]
+  Facts -->|是| Read{"读取订单状态"}
+  Read -->|pending_payment| Update["按原状态更新为已付"]
+  Update -->|并发冲突| Read
+  Update -->|成功| Paid["paid · 已付款"]
+  Read -->|cancelled| Reserve{"重新扣库存成功？"}
+  Reserve -->|是| Paid
+  Reserve -->|否| Refund{"全额退款已确认？"}
+  Refund -->|是| Closed["refunded · 已退款"]
+  Refund -->|否| Alert["保留 cancelled<br/>告警并等待重试或人工核对"]
+  classDef ok fill:#def6ee,stroke:#24856e,color:#104f43
+  classDef warn fill:#fff2d6,stroke:#b6791a,color:#663800
+  classDef err fill:#ffe9e5,stroke:#bb5447,color:#78291d
+  class Paid,Closed ok
+  class Reserve,Refund warn
+  class Reject,Alert err
+```
+
+支付确认需要渠道交易号。Stripe 回调的金额和币种必须与订单一致。若重新扣库存失败，[退款服务](MAPstore/services/shop_order/refund_service.py)还需核实渠道的退款结果。因此，看到 `cancelled` 时要一起核对 `payment_ref` 和退款凭据。
+
+[订单状态契约](MAPstore/contracts/order.py)还允许部分发货与部分退款。一张订单同时发生两者时，汇总状态优先展示退款进度。客服要判断某件商品是否发出、退了几件，应分别查看明细的 `shipped_qty` 和 `refunded_qty`。
+
+### 店铺与权限
+
+[Identity](MAPstore/identity/README.md)决定谁能代表租户操作，[Catalog](MAPstore/services/shop_catalog/sellers.py)保存店铺及其经营状态。登录后可用 `GET /v1/auth/validate` 核对身份。店铺菜单不可见时，先查账号类型，再查店铺状态。
+
+| `account_type` | `store_access` | 操作范围 |
+| --- | --- | --- |
+| `platform_manager` | `false` | 平台管理和审核。管理员不能切换成某个租户的经营成员 |
+| `merchant` | `true` | 申请开店，经营被授权的商家店铺 |
+| `self_operated` | `true` | 经营被授权的自营店，不获得平台管理权限 |
+
+```mermaid
+flowchart TB
+  subgraph Merchant["商家入驻 · Catalog 审核"]
+    direction TB
+    A["经营成员提交申请"] --> Apply["apply · 待审核"]
+    Apply -->|approve| Open["active · 营业"]
+    Apply -->|reject| Denied["rejected · 驳回"]
+    Denied -->|重新申请| Apply
+    Open -->|suspend| Stop["suspended · 暂停"]
+    Stop -->|resume| Open
+  end
+  subgraph Self["平台自营 · 分两步开通"]
+    direction TB
+    Admin["平台管理员选择经营成员"] --> Tenant["Identity 创建自营租户<br/>并授予经营角色"]
+    Tenant --> Ensure["Catalog 按租户<br/>创建或确认店铺"]
+    Ensure -->|成功| Store["active · 自营店"]
+    Ensure -->|中断| Retry["保留原 tenant_id"]
+    Retry -->|重试第二步| Ensure
+  end
+  style Self fill:transparent,stroke:#548cce
+  style Merchant fill:transparent,stroke:#399e89
+  classDef ok fill:#def6ee,stroke:#24856e,color:#104f43
+  classDef wait fill:#fff2d6,stroke:#b6791a,color:#663800
+  classDef paused fill:#ffe9e5,stroke:#bb5447,color:#78291d
+  class Open,Store ok
+  class Apply,Retry wait
+  class Stop,Denied paused
+```
+
+- **商家申请**　经营成员通过 `POST /v1/erp/shop-apply` 提交申请，[ERP](MAPstore/services/shop_erp/api.py)校验成员后交由 Catalog 保存。管理员在 `/erp/store?tab=shops` 通过 `POST /v1/platform/shops/{tenant_id}/{action}` 执行[审核操作](MAPstore/services/shop_catalog/seller_api.py)。历史状态 `approved` 也可批准或驳回。若传入的 `expected_version` 过期，服务返回 409，刷新店铺后再决定是否操作。
+- **自营开店**　先调用 `POST /v1/platform/self-operated-stores` [创建租户并绑定成员](MAPstore/identity/admin_api.py)，保存返回的 `tenant_id`。再调用 `POST /v1/platform/shops/{tenant_id}/ensure-self` 确认店铺。第二步超时可以沿用同一个租户重试。自营店不走商家审核流程。
+- **追溯操作**　Catalog 和 Order 将变更与审计记录一起提交。`GET /v1/platform/audit?tenant_id=...` 汇总两端记录，任一上游不可用时返回 503。账号和成员授权变更另查 `GET /v1/platform/identity-audit`。
+
+## 跨应用连接
+
+一个常见需求是让 Thor 观察 ERP 已发布的退款或取消事件，再把决策结果发回 ERP。**读取信号和投递结果需要分别授权**。两个 HTTP 请求都由 Thor 发起，数据流向相反。ERP 侧分别用 `COMMERCE_SIGNAL_CONNECTORS` 和 `COMMERCE_OUTCOME_CONNECTORS` 配置授权范围。
+
+```mermaid
+sequenceDiagram
+    participant T as Thor Agent
+    participant R as 注册表与策略
+    participant D as Thor 数据库
+    participant E as Commerce ERP
+    T->>R: 校验 signals.observe.v1
+    R-->>T: 返回授权范围、来源和端点
+    T->>D: 读取上次提交的时间与事件 ID
+    T->>E: POST signals/observations/v1
+    E->>E: 核对凭据、租户、环境、应用与来源
+    E-->>T: 已发布事件与下一页游标
+    alt 新事件或内容一致的重放
+        T->>D: 去重，原子提交观察记录与游标
+    else 同一事件 ID 对应不同内容
+        T->>D: 回滚本页，保留原游标
+    end
+    Note over T,E: 决策到达结算窗口后，单独校验写权限
+    T->>D: 一起提交决策结果和待投递事件
+    T->>R: 校验 outcomes.deliver.v1
+    alt 绑定可用
+        T->>E: POST decision-settled 与幂等键
+        E-->>T: 返回事件 ID，键与内容冲突时返回 409
+    else 写入授权不可用
+        T->>D: 记录失败并按退避策略重试
+    end
+```
+
+| 联调步骤 | 检查点 |
+| --- | --- |
+| 1. 注册连接 | [注册表](thor/connectors/registry.py)按 `tenant_id`、`env`、`application_id` 解析绑定与访问策略。生产端点要求 HTTPS，凭据使用专用的密钥引用 |
+| 2. 启动轮询 | [Agent 生命周期](thor/connectors/lifecycle.py)默认关闭 `THOR_SIGNAL_CONNECTORS_ENABLED`。启用后向 [ERP 观察接口](MAPstore/services/shop_erp/connector_api.py)发起 `POST /internal/erp/events/signals/observations/v1` |
+| 3. 检查进度 | [连接器](thor/connectors/bridge.py)按 `published_at` 和事件 ID 分页。`SignalObservation` 保存事件和内容摘要，`ConnectorCheckpoint` 保存游标。缺少可用的应用绑定时，决策保持待结算，不能将缺失观测记成零 |
+| 4. 检查回写 | `OUTCOME_SETTLER_ENABLED` 默认开启，控制[结果结算器](thor/intelligence/outcome/settler.py)。[ERP 接收接口](MAPstore/services/shop_erp/events_internal_api.py)处理 `POST /internal/erp/events/decision-settled`，相同键和内容重试时返回原事件 ID |
+
+**投递失败与重试**　Thor 在同一事务写入 `DecisionOutcome` 和 `DecisionOutcomeEventOutbox`。待投递事件的 `available_at` 初始值等于本次结算时间，提交后即可领取。若 ERP 已入库但响应丢失，Thor 按退避时间重发，保留原幂等键。连续失败达到记录的 `max_attempts`（默认 12）后，状态转为 `dead`。排查时用 `decision_id` 对照 `attempts`、`available_at` 和 `sent_at`，详见[断线与重启测试](thor/tests/test_registered_signal_connector.py)。
+
+**凭据方向**　Commerce 用 `COMMERCE_THOR_SERVICE_CREDENTIALS` 校验获准调用指定业务路由的 Thor 服务。反向调用 Thor 时，身份连接、分析查询、模型对话分别使用 `COMMERCE_THOR_CONNECTOR_TOKEN`、`COMMERCE_THOR_ANALYTICS_TOKEN`、`COMMERCE_THOR_MODEL_TOKEN`。这些路由凭据与上图的注册连接器密钥分开配置。详见 [Commerce 凭据校验](MAPstore/core/service_credentials.py)、[Thor 路由授权](thor/core/service_credentials.py)和[跨进程重试测试](tests/test_registered_signal_real_http.py)。
 
 ## 数据库迁移
 
@@ -254,19 +551,64 @@ flowchart TB
 - [Thor](thor/scripts/adopt_database.py) 和 [Commerce](MAPstore/scripts/commerce_adopt.py) 各自通过 `inspect → verify → adopt` 核验历史版本、表结构、行级安全策略、权限及备份凭据。
 - [Identity](MAPstore/identity/migrate.py) 和 [SellerShop](MAPstore/scripts/migrate_seller_shops.py) 使用显式清单执行 `inspect → copy → verify`。保留业务 ID，单独指定 Commerce 管理员，旧会话和令牌不迁移。完成两边数据核对后，才能让 `thor_0002` 归档旧店铺和租户经营类型。`thor_0003` 增加连接器游标和观察记录。
 
+## 排查问题
+
+在选择模式的终端中执行 `map_compose ps -a`，再用 `map_compose logs --tail=100 服务名` 查看相关进程。一次性迁移任务以退出码 0 结束属于正常情况。对外分享日志前请清除令牌、连接串和个人数据。
+
+| 现象 | 优先检查 | 判断依据 |
+| --- | --- | --- |
+| 全栈登录进入了错误的应用 | Commerce 开发服务器的 `VITE_API_TARGET` | `full` 的 Commerce 入口在 8001，两个单栈模式都在 8000 |
+| Commerce 网关未启动或 `/readyz` 返回 503 | `shop-identity` 的数据库、Redis、JWT、OTP、SMTP，再查 Catalog、Order、ERP 和 Support | [网关就绪检查](MAPstore/gateway/app.py)并发检查五个上游。`/healthz` 只反映进程存活 |
+| Thor 就绪，但提交消息失败 | `GET /v1/applications`、租户、环境、工作区、会话与并发限制 | [平台探针](thor/governance/readiness.py)检查数据库和 Redis。漏传应用返回 400，应用不可见或会话不匹配返回 404，并发受限返回 429 |
+| 有 `run_id` 但一直排队 | 先查派发记录，再查 `scheduler`、队列和 `worker` 日志 | [执行时序](#从提交消息到收到事件)区分未派发、未消费与旧代次消息。若已在等待子任务，改查[恢复流程](#agent-委派与恢复) |
+| 对话正常，风控指标为空 | 从事件总线依次检查 JSON 镜像、Flink、`risk-metrics` 与 Doris 导入 | [数据链路](#从运行事件到分析指标)中的实时推送与分析入库可以独立失败 |
+| 订单已生成，库存或付款状态未同步 | 先按 `order_no` 查订单和支付状态，再用 `order_id` 查库存投递记录 | 预留中断查 `CheckoutSaga`，经营库存延迟查 [ERP 库存投递](#库存为何要核对两次)，取消后收款查[支付确认与退款](#取消后又收到付款怎么办) |
+| 跨应用数据停在旧时间 | 核对两端授权、事件来源和最后一次提交的游标 | 先区分无新事件、无权读取和整页校验失败，再检查独立的结果投递权限 |
+
 ## 测试与发布
 
-### 如何选择测试
+[镜像与 CI](#镜像与工作流回归) · [应用与集成测试](#应用与集成测试) · [发布与部署](#从提交到部署)
 
-| 变更范围 | 验证入口 | 需要的环境 |
-| --- | --- | --- |
-| Python 导入、镜像、路由与 CI 配置 | [根目录测试](tests/)中的 `test_application_*`、`test_split_*` 和跨应用契约 | 依赖组合见 [CI](.github/workflows/ci.yml) 的 `artifacts`、`engine-purity` 任务。运行前端路由测试前先安装 Commerce 前端依赖 |
-| Thor 或 Commerce 后端 | [thor/tests/](thor/tests/) 和 [MAPstore/tests/](MAPstore/tests/) | 分别使用 CI 的 `test` 矩阵安装依赖。完整测试还需要 PostgreSQL 16 工具、Docker 和 `postgres:16` 镜像 |
-| Commerce 六服务与跨应用连接 | [身份、店铺、管理和浏览器](tests/test_hard_split_real_services.py) · [Signals 与 Outcome 重启重试](tests/test_registered_signal_real_http.py) | [隔离测试环境](integration/six_blocks/live_fixture.py)、Redis、当前静态产物、Playwright 与 Chrome。用 `SIX_BLOCK_PG_BIN` 指定 PostgreSQL 工具目录，或通过 `SIX_BLOCK_POSTGRES_IMAGE=postgres:16` 选择已缓存的镜像 |
+### 镜像与工作流回归
+
+先用标准库检查跨应用导入和构建、部署引用。两次输出的 `violation_count` 均应为 0。
+
+```bash
+python3.12 scripts/check_application_imports.py --root . --strict
+python3.12 scripts/check_application_artifacts.py --root . --strict
+```
+
+以下命令在临时 Python 3.12 环境中复现 [CI 的 `artifacts` 任务](.github/workflows/ci.yml)。在仓库根目录执行，保留两套应用和静态目录。
+
+```bash
+artifact_env=$(mktemp -d)
+python3.12 -m venv "$artifact_env"
+"$artifact_env/bin/python" -m pip install \
+  -r MAPstore/services/shop_order/requirements.txt -r thor/requirements-dev.txt \
+  alembic==1.13.2 PyYAML==6.0.2 kubernetes-asyncio==30.1.0
+"$artifact_env/bin/python" -m pytest -q --no-cov \
+  tests/test_application_artifacts.py tests/test_application_coverage_policy.py \
+  tests/test_split_image_artifacts.py tests/test_split_ci_release.py \
+  tests/test_split_native_fixture_artifacts.py tests/test_six_block_fixture_config.py
+```
+
+| 检查对象 | 回归测试验证的内容 |
+| --- | --- |
+| [Commerce 业务镜像](MAPstore/services/Dockerfile.microservice) | [镜像测试](tests/test_split_image_artifacts.py)检查四个服务所需的源码和启动导入。构建只使用 `MAPstore/` 下的应用文件，历史工具包保留在 [integration/commerce/packs/](integration/commerce/packs/) |
+| [Thor Flink 镜像](thor/flink/Dockerfile) | 构建上下文为仓库根目录。`thor/flink/configure-flink.sh` 进入 `/opt/flink/`，`risk_job.py` 与 `metrics_transform.py` 进入 `/opt/jobs/`。测试核对三个源文件和目标路径 |
+| [CI 依赖](tests/test_split_ci_release.py) | [原生 PostgreSQL 测试](tests/test_split_native_fixture_artifacts.py)导入 Thor 时会加载 Kubernetes 客户端。`artifacts` 显式安装与[平台依赖](thor/requirements-platform.txt)一致的 `kubernetes-asyncio` |
+
+上述检查可以在本地发现文件缺失和导入错误。基础镜像拉取、系统依赖安装、容器启动与 Flink 作业提交需要各自的运行环境。
+
+### 应用与集成测试
 
 后端测试分环境运行。Thor 使用 [平台依赖](thor/requirements-platform.txt)、[Agent 依赖](thor/requirements.txt)和[测试依赖](thor/requirements-dev.txt)。Commerce 测试使用 [Order 依赖](MAPstore/services/shop_order/requirements.txt)、同一份测试工具清单及 CI 指定的 Alembic、数据库驱动等附加包。两套测试分别执行 [40% 源码覆盖率门槛](.coveragerc)。
 
-排查构建问题时请区分两类失败。[镜像文件检查](tests/test_split_image_artifacts.py)会在解析 Dockerfile 时报告缺少 `MAPstore/packs`。[本地 PostgreSQL 测试配置检查](tests/test_split_native_fixture_artifacts.py)还会导入 Thor 包，单用当前 CI 的 `artifacts` 依赖会缺少 `kubernetes_asyncio`，这组测试可在完整 Thor 环境中复查。
+| 验证范围 | 环境与入口 |
+| --- | --- |
+| [Thor](thor/tests/) 和 [Commerce](MAPstore/tests/) | 按 CI 的 `test` 矩阵准备 PostgreSQL 16 工具、Docker 与 `postgres:16` 镜像 |
+| [六服务 HTTP 与浏览器流程](tests/test_hard_split_real_services.py)、[连接器重启与重试](tests/test_registered_signal_real_http.py) | [隔离环境](integration/six_blocks/live_fixture.py)使用 Redis、最新静态产物、Playwright 与 Chrome。设置 `SIX_BLOCK_PG_BIN` 指向 PostgreSQL 15 工具目录，或设置 `SIX_BLOCK_POSTGRES_IMAGE=postgres:16` 使用已缓存的镜像 |
+| [前端开发](#前端开发)与应用边界 | 分别在两套 npm 工作区运行类型、路由、边界和构建检查。Commerce 另有下方的开发回归 |
 
 ```bash
 # 在各自的测试环境中择一执行
@@ -277,7 +619,10 @@ python -m pytest MAPstore/tests -q --cov=MAPstore --cov-report=term-missing --co
 python -m pytest tests/test_hard_split_real_services.py tests/test_registered_signal_real_http.py -v --no-cov
 ```
 
-Commerce 还有一套前端开发回归，覆盖页面交互、类型检查、构建和生产模拟数据检查。请保留完整仓库目录，[店面模块测试](MAPstore/webfront/apps/erp/src/storefront/storefront-module-matrix.test.cjs)会读取 [Thor 文档目录中的测试矩阵](thor/webfront/docs/storefront-module-support-matrix.json)。每次使用新的输出路径，避免覆盖既有报告。
+> [!NOTE]
+> [六服务测试环境](integration/six_blocks/live_fixture.py)刻意留空 SMTP 配置。此时 Identity 和网关的 `/readyz` 应返回 503，另外四个业务服务应返回 200。该测试验证依赖未就绪时的行为。本地正常启动仍需配置邮件服务。
+
+Commerce 的开发回归覆盖页面交互、类型检查、构建和生产模拟数据检查。请保留完整仓库目录，[店面模块测试](MAPstore/webfront/apps/erp/src/storefront/storefront-module-matrix.test.cjs)会读取 [Thor 文档目录中的测试矩阵](thor/webfront/docs/storefront-module-support-matrix.json)。每次使用新的输出路径，避免覆盖既有报告。
 
 ```bash
 report_dir=$(mktemp -d)
@@ -285,13 +630,52 @@ npm --prefix MAPstore/webfront run verify:development -- \
   --build-dir "$report_dir/static" --output "$report_dir/frontend.json"
 ```
 
-### 发布边界
+<details>
+<summary>本地验证记录 · 2026-12-17</summary>
 
-[主工作流](.github/workflows/ci.yml)检查源码与构建边界、引擎约束、后端覆盖率、真实 PostgreSQL 租户隔离、前端和六服务集成。镜像使用刚构建的静态文件，在容器内验证导入和运维命令。推送到 `main` 且前置检查通过后，发布已测试的镜像到 GHCR。部署还要求 `DEPLOY_K8S=true`、`production` 环境授权和集群配置。
+- **源码与构建**　两项严格边界检查均为 0 违规。Python 3.12 按 `artifacts` 依赖运行 76 项测试，全部通过。
+- **服务与数据库**　Python 3.11 隔离环境运行根目录 `tests/`，112 项通过，其中包含前述构建检查。六服务联调用本地 PostgreSQL 15、Redis 和 Chrome。另用 PostgreSQL 16 容器验证了 Agent 完成、超时和取消的并发处理。
+- **专项回归**　Thor 连接器与结果结算 80 项、Commerce 店铺、网关、订单管理与连接器 197 项通过。重启测试覆盖 ERP 已接收事件但响应丢失时的幂等重试。
+- **前端**　两个工作区均通过类型、路由、边界和构建检查。Commerce 开发回归 68 组通过。
+- **构建输入**　三套 Compose 配置解析通过。Flink 三个文件经 Docker 复制后逐一比对，另有 16 项指标与导入配置测试通过。完整 Flink 镜像构建、Doris 实库和生产交易未在本轮验证。
 
-- [Thor 清单](thor/deploy/k8s.yaml)使用 `thor` 命名空间。数据库需事先迁移，部署工作流会核对当前版本与 Alembic head。
-- [Commerce 清单](MAPstore/deploy/k8s-shop.yaml)使用 `shop` 命名空间。先准备[数据库](MAPstore/deploy/k8s-shop-databases.yaml)和各服务 Secret，再等待三个迁移 Job 成功。Ingress 将部分路径直接转发给业务服务，其余请求由 `shop/api:80` 转给 Commerce 网关。发布时需确认公网拒绝 `/internal` 和子路径。
-- [Commerce 发布检查](MAPstore/scripts/shop_release_gate.sh)需要目标地址、支付、邮件、物流配置及真实交付证据。前端回归、配置解析和容器就绪检查都无法证明真实付款、退款或履约成功。
+</details>
+
+### 从提交到部署
+
+[CI/CD 工作流](.github/workflows/ci.yml)在面向 `main` 的拉取请求以及推送到 `main`、`codex/**` 时触发。下图把并行检查按依赖关系分组。任何必需检查失败都会阻止发布。
+
+```mermaid
+flowchart TB
+  In["推送或拉取请求"] --> A["源码与构建边界<br/>artifacts"]
+  In --> F["两套前端<br/>检查与构建"]
+  In --> T["两套后端覆盖率<br/>引擎约束 · PostgreSQL 隔离"]
+  A --> I["构建 9 个镜像<br/>导入与命令行检查"]
+  F --> I
+  F --> H["真实 HTTP<br/>与浏览器测试"]
+  T --> G{"全部通过且为<br/>main 推送？"}
+  I --> G
+  H --> G
+  G -->|否| End["停止发布"]
+  G -->|是| P["发布已测试的镜像到 GHCR"]
+  P --> D{"启用部署并获得<br/>生产环境授权？"}
+  D -->|否| Hold["保留镜像"]
+  D -->|是| Thor["thor · 数据库已预迁移"]
+  D -->|是| Shop["shop · 等待三个迁移任务"]
+  Thor --> Check["滚动更新与就绪探测<br/>Thor 另核对迁移版本"]
+  Shop --> Check
+  classDef ci fill:#e7f1ff,stroke:#3671b9,color:#123862
+  classDef ok fill:#def6ee,stroke:#24856e,color:#104f43
+  classDef gate fill:#fff2d6,stroke:#b6791a,color:#663800
+  class A,F,T,I,H ci
+  class G,D gate
+  class P,Check ok
+```
+
+- **构建与发布**　镜像矩阵包含 Thor 平台与 Agent、Commerce 网关与 Identity、四个业务服务以及 Catalog/Support 迁移镜像。Flink 独立构建。发布任务复用检查过的镜像，部署清单按提交 SHA 固定版本。
+- **部署前提**　需要 `DEPLOY_K8S=true`、`production` 环境授权和集群凭据。[Thor 清单](thor/deploy/k8s.yaml)使用 `thor` 命名空间，需预先迁移数据库。工作流在滚动更新后检查数据库版本与 Alembic head 是否相同。
+- **Commerce 切流**　[Commerce 清单](MAPstore/deploy/k8s-shop.yaml)使用 `shop` 命名空间。先准备[数据库](MAPstore/deploy/k8s-shop-databases.yaml)和服务 Secret，等待三个迁移 Job 完成。Ingress 将部分路径直接转发给业务服务，其余请求由 `shop/api:80` 转给网关。确认公网拒绝 `/internal` 及其子路径。
+- **业务验收**　[Commerce 发布检查](MAPstore/scripts/shop_release_gate.sh)需要目标地址、支付、邮件、物流配置及真实交付证据。镜像发布和 `/readyz` 成功都不能证明真实付款、退款或履约已完成。
 
 ## 维护与历史
 

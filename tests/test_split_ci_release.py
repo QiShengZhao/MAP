@@ -99,6 +99,20 @@ def test_artifact_job_runs_authoritative_owner_coverage_policy():
         "artifacts must execute the source-only coverage policy contract")
 
 
+def test_artifact_job_installs_thor_fixture_dependency():
+    # Importing thor.tests also imports the sandbox through thor.__init__.
+    requirements = (ROOT / "thor/requirements-platform.txt").read_text().splitlines()
+    pin, = (line for line in requirements if line.startswith("kubernetes-asyncio=="))
+    for step in workflow()["jobs"]["artifacts"]["steps"]:
+        command = shlex.split(step.get("run", ""), comments=True)
+        if command[:3] == ["python", "-m", "pytest"]:
+            break
+        if (command[:4] == ["python", "-m", "pip", "install"] and pin in command
+                and not step.get("if") and not step.get("continue-on-error")):
+            return
+    pytest.fail(f"artifacts must install {pin} before collecting Thor fixtures")
+
+
 def test_owner_job_prepares_real_native_pg_and_required_docker_policy_image():
     job = workflow()["jobs"]["test"]
     assert job["runs-on"] == "ubuntu-24.04"

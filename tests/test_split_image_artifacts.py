@@ -60,10 +60,10 @@ def image_trees(dockerfile: str, service: str = "shop_catalog") -> dict[str, Ima
                 if host_path.is_dir():
                     for child in host_path.rglob("*.py"):
                         tree.files[destination / child.relative_to(host_path)] = child
-                elif host_path.suffix in {".py", ".txt"}:
+                elif host_path.suffix in {".py", ".sh", ".txt"}:
                     target = (destination / host_path.name
                               if len(words) > 3 or words[-1].endswith("/") else destination)
-                    if host_path.suffix == ".py":
+                    if host_path.suffix in {".py", ".sh"}:
                         tree.files[target] = host_path
                     else:
                         tree.requirement_files[target] = host_path
@@ -139,9 +139,18 @@ def missing_imports(tree: ImageTree, prefix: str, seeds: list[str], *, lazy=Fals
     return missing
 
 
+def test_flink_image_packages_entrypoint_and_job_from_thor():
+    tree = image_trees("thor/flink/Dockerfile")["final"]
+    for destination in ("/opt/flink/configure-flink.sh", "/opt/jobs/risk_job.py",
+                        "/opt/jobs/metrics_transform.py"):
+        target = PurePosixPath(destination)
+        assert tree.files[target] == ROOT / "thor/flink" / target.name
+
+
 @pytest.mark.parametrize("service", ["shop_catalog", "shop_order", "shop_support", "shop_erp"])
 def test_business_image_startup_ast_import_closure(service):
     tree = image_trees(MICROSERVICE, service)[service]
+    assert all(source.is_relative_to(ROOT / "MAPstore") for source in tree.files.values())
     missing = missing_imports(tree, "/srv/backend", [f"MAPstore.services.{service}.main"])
     assert not missing, "Missing Docker COPY imports:\n" + "\n".join(missing)
 

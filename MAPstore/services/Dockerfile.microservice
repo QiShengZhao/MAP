@@ -16,7 +16,6 @@ RUN pip install --no-cache-dir alembic==1.13.2
 COPY MAPstore/__init__.py MAPstore/__init__.py
 COPY MAPstore/contracts MAPstore/contracts
 COPY MAPstore/runtime MAPstore/runtime
-COPY MAPstore/packs MAPstore/packs
 # Keep the importable package tree under the final workdir; otherwise the
 # shared /srv/MAPstore package shadows service-specific modules.
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
@@ -29,7 +28,6 @@ COPY MAPstore/core/service_credentials.py MAPstore/core/after_sales_security.py 
 # Public identity facts and token verification, not identity ORM/authority.
 COPY MAPstore/identity/__init__.py MAPstore/identity/tokens.py MAPstore/identity/dto.py /srv/backend/MAPstore/identity/
 COPY MAPstore/core/mailer.py /srv/backend/MAPstore/core/
-COPY MAPstore/packs /srv/backend/MAPstore/packs
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/content_attribution.py MAPstore/services/sale_policy.py MAPstore/services/product_edit_version.py /srv/backend/MAPstore/services/
 COPY MAPstore/backend/domain /srv/backend/MAPstore/backend/domain
