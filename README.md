@@ -603,11 +603,26 @@ python3.12 -m venv "$artifact_env"
 
 ### Flink 镜像与故障恢复
 
-要单独验证 [`risk-metric-aggregation`](thor/flink/risk_job.py)，只需 Docker BuildKit、Docker Compose v2 和 Python 3.12。在仓库根目录执行。首次构建需要获取 Flink 基础镜像、Ubuntu 系统包、PyPI 依赖和 Maven Central 的 Kafka 连接器。ARM64 会在镜像内编译 PyFlink 和 `pemja`，宿主机无需安装 JDK。
+在仓库根目录准备 Docker BuildKit、Docker Compose v2 和 Python 3.12。验证 [`risk-metric-aggregation`](thor/flink/risk_job.py) 时，可以拉取发布镜像，也可以从源码构建。两种方式都使用同一套验收脚本。
+
+**拉取发布镜像**　访问私有包前，先用拥有读取权限的账号登录 `ghcr.io`。下方命令查看多架构索引，拉取当前平台的镜像，并为本次终端会话设置测试目标。复现指定版本时，把 `latest` 换成已发布的完整提交 SHA。
 
 ```bash
-docker buildx build --load -t map-flink:local -f thor/flink/Dockerfile .
+export FLINK_IMAGE=ghcr.io/qishengzhao/thor-flink:latest
+docker buildx imagetools inspect "$FLINK_IMAGE"
+docker pull "$FLINK_IMAGE"
+```
 
+**从源码构建**　首次构建需要获取 Flink 基础镜像、Ubuntu 系统包、PyPI 依赖和 Maven Central 的 Kafka 连接器。ARM64 会在镜像内编译 PyFlink 和 `pemja`，宿主机无需安装 JDK。
+
+```bash
+export FLINK_IMAGE=map-flink:local
+docker buildx build --load -t "$FLINK_IMAGE" -f thor/flink/Dockerfile .
+```
+
+**验证所选镜像**　两条测试命令分别启动新集群。两次均须出现 `PASS`，并且 `new_checkpoint` 大于 `restored`。
+
+```bash
 flink_env=$(mktemp -d)
 python3.12 -m venv "$flink_env"
 "$flink_env/bin/python" -m pip install aiokafka==0.11.0 PyYAML==6.0.2
@@ -661,14 +676,14 @@ npm --prefix MAPstore/webfront run verify:development -- \
 ```
 
 <details>
-<summary>本地验证记录 · 2026-12-17</summary>
+<summary>本地与 GitHub Actions 验证记录 · 2026-12-17</summary>
 
-- **源码与构建**　两项严格边界检查均为 0 违规。Python 3.12 按 `artifacts` 依赖运行 76 项测试，全部通过。
+- **源码与构建**　两项严格边界检查均为 0 违规。Python 3.12 按 `artifacts` 依赖运行 78 项测试，全部通过，包含新增的双架构测试与发布顺序检查。
 - **服务与数据库**　Python 3.11 隔离环境运行根目录 `tests/`，112 项通过，其中包含前述构建检查。六服务联调用本地 PostgreSQL 15、Redis 和 Chrome。另用 PostgreSQL 16 容器验证了 Agent 完成、超时和取消的并发处理。
 - **专项回归**　Thor 连接器与结果结算 80 项、Commerce 店铺、网关、订单管理与连接器 197 项通过。重启测试覆盖 ERP 已接收事件但响应丢失时的幂等重试。
 - **前端**　两个工作区均通过类型、路由、边界和构建检查。Commerce 开发回归 68 组通过。
 - **Flink 镜像**　三套 Compose 配置均解析通过。在 `linux/arm64` 完整构建了 Flink 1.18.1、[PyFlink 1.18.1](thor/requirements-flink.txt)、Java 11 和 Python 3.10 镜像。构建使用校验过的 Ubuntu 和 PyPI 缓存，Kafka 连接器通过 SHA-256 校验，S3 插件取自基础镜像。`pip check` 和 16 项指标与导入配置测试通过。
-- **Flink 作业**　Kafka 3.9.1 下，本地卷和 MinIO 两轮测试各核对 28 项指标。两轮均验证了检查点元数据，重启 TaskManager 后从第 2 个检查点恢复并完成第 3 个。未测试 AMD64 构建、Doris 实库或生产交易。
+- **Flink 双架构**　GitHub Actions 原生构建 `linux/amd64` 和 `linux/arm64`，每种架构分别搭配 Kafka 3.9.1 验证本地卷和 MinIO。四轮均核对 28 项指标和检查点元数据，重启 TaskManager 后均从第 2 个检查点恢复并完成第 3 个。未验证 Doris 实库或生产交易。
 
 </details>
 
