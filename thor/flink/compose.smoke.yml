@@ -1,4 +1,4 @@
-# Isolated services used by smoke_test.py --local. The script imports the
+# Isolated services used by smoke_test.py. The script imports the
 # Flink commands, health check and memory settings from docker-compose.thor.yml.
 x-flink: &flink
   image: ${FLINK_IMAGE:-map-flink:local}

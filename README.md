@@ -681,15 +681,20 @@ flowchart TB
   In["推送或拉取请求"] --> A["源码与构建边界<br/>artifacts"]
   In --> F["两套前端<br/>检查与构建"]
   In --> T["两套后端覆盖率<br/>引擎约束 · PostgreSQL 隔离"]
-  A --> I["构建 9 个镜像<br/>导入与命令行检查"]
+  A --> I["9 个应用镜像<br/>导入与命令行检查"]
   F --> I
   F --> H["真实 HTTP<br/>与浏览器测试"]
+  In --> X["Flink 原生构建<br/>AMD64 和 ARM64"]
+  X --> S["每种架构验证 Kafka 窗口<br/>本地卷与 MinIO 恢复"]
+  S --> G
   T --> G{"全部通过且为<br/>main 推送？"}
   I --> G
   H --> G
   G -->|否| End["停止发布"]
-  G -->|是| P["发布已测试的镜像到 GHCR"]
-  P --> D{"启用部署并获得<br/>生产环境授权？"}
+  G -->|是| P["发布 9 个应用镜像"]
+  G -->|是| M["核对两份 Flink 归档<br/>发布并校验多架构索引"]
+  P --> D{"两组发布均成功<br/>且获得部署授权？"}
+  M --> D
   D -->|否| Hold["保留镜像"]
   D -->|是| Thor["thor · 数据库已预迁移"]
   D -->|是| Shop["shop · 等待三个迁移任务"]
@@ -698,12 +703,14 @@ flowchart TB
   classDef ci fill:#e7f1ff,stroke:#3671b9,color:#123862
   classDef ok fill:#def6ee,stroke:#24856e,color:#104f43
   classDef gate fill:#fff2d6,stroke:#b6791a,color:#663800
-  class A,F,T,I,H ci
+  class A,F,T,I,H,X,S ci
   class G,D gate
-  class P,Check ok
+  class P,M,Check ok
 ```
 
-- **构建与发布**　镜像矩阵包含 Thor 平台与 Agent、Commerce 网关与 Identity、四个业务服务以及 Catalog/Support 迁移镜像。Flink 独立构建。发布任务复用检查过的镜像，部署清单按提交 SHA 固定版本。
+- **构建与发布**　9 个应用镜像包含 Thor 平台与 Agent、Commerce 网关与 Identity、四个业务服务以及 Catalog/Support 迁移镜像。Flink 有独立的双架构测试矩阵。两组发布任务共用全部检查，直接加载已测试的镜像归档。部署清单按提交 SHA 固定版本。
+- **Flink 验收**　`ubuntu-24.04` 和 `ubuntu-24.04-arm` 分别原生构建 `linux/amd64` 和 `linux/arm64`。每个运行器先核对镜像架构、Python 依赖和非 root 写权限，再依次运行[两套故障恢复测试](#flink-镜像与故障恢复)。任一架构失败都会阻止发布。
+- **Flink 标签**　`publish-flink` 在推送前检查两份归档的 SHA-256、架构和提交标签。它将两个平台的清单按摘要合并到 `ghcr.io/qishengzhao/thor-flink:<完整提交 SHA>`，核验平台与摘要后再更新 `latest`，并比对两个索引。拉取时 Docker 根据主机架构选择对应镜像。这个流程只发布 Flink 镜像，不会新增 Kubernetes 工作负载。
 - **部署前提**　需要 `DEPLOY_K8S=true`、`production` 环境授权和集群凭据。[Thor 清单](thor/deploy/k8s.yaml)使用 `thor` 命名空间，需预先迁移数据库。工作流在滚动更新后检查数据库版本与 Alembic head 是否相同。
 - **Commerce 切流**　[Commerce 清单](MAPstore/deploy/k8s-shop.yaml)使用 `shop` 命名空间。先准备[数据库](MAPstore/deploy/k8s-shop-databases.yaml)和服务 Secret，等待三个迁移 Job 完成。Ingress 将部分路径直接转发给业务服务，其余请求由 `shop/api:80` 转给网关。确认公网拒绝 `/internal` 及其子路径。
 - **业务验收**　[Commerce 发布检查](MAPstore/scripts/shop_release_gate.sh)需要目标地址、支付、邮件、物流配置及真实交付证据。镜像发布和 `/readyz` 成功都不能证明真实付款、退款或履约已完成。

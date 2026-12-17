@@ -355,6 +355,53 @@ def test_publish_pushes_tested_images_not_rebuilds_and_keeps_all_gates():
     assert "|| true" not in steps(jobs["deploy"])
 
 
+def test_flink_native_images_pass_both_checkpoint_tests_before_export():
+    job = workflow()["jobs"]["flink"]
+    cases = job["strategy"]["matrix"]["include"]
+    assert {(c["arch"], c["runner"]) for c in cases} == {
+        ("amd64", "ubuntu-24.04"), ("arm64", "ubuntu-24.04-arm"),
+    }
+    assert job["runs-on"] == "${{ matrix.runner }}"
+    assert job.get("permissions", {}).get("packages") != "write"
+    checks = []
+    for step in job["steps"]:
+        if step.get("if"):
+            continue
+        options = step.get("with", {})
+        if step.get("uses", "").startswith("docker/build-push-action@"):
+            assert options["file"] == "thor/flink/Dockerfile"
+            assert options["platforms"] == "linux/${{ matrix.arch }}"
+            assert options["load"] is True and options["push"] is False
+            checks.append("build")
+        for line in step.get("run", "").replace("\\\n", " ").splitlines():
+            if line.strip().startswith("python thor/flink/smoke_test.py"):
+                checks.append("s3" if "--minio-image" in shlex.split(line) else "file")
+            if "docker save" in line:
+                checks.append("save")
+        if step.get("uses", "").startswith("actions/upload-artifact@"):
+            assert options["name"] == "flink-${{ matrix.arch }}"
+            checks.append("upload")
+    assert checks == ["build", "file", "s3", "save", "upload"]
+
+
+def test_flink_publication_reuses_tested_archives_only_after_all_gates():
+    jobs = workflow()["jobs"]
+    publish = jobs["publish-flink"]
+    gates = {"test", "engine-purity", "postgres-security", "native-http", "artifacts", "image", "flink"}
+    for job in (jobs["publish"], publish):
+        assert gates <= set(job["needs"])
+        assert job["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert publish["permissions"]["packages"] == "write"
+    assert any(s.get("uses", "").startswith("actions/download-artifact@")
+               and s["with"].get("pattern") == "flink-*" for s in publish["steps"])
+    assert not any(s.get("uses", "").startswith("docker/build-push-action@") for s in publish["steps"])
+    commands = steps(publish)
+    assert not re.search(r"docker (?:buildx )?build\b", commands)
+    assert commands.index("docker load") < commands.index("docker push") < commands.index(
+        "docker buildx imagetools create") < commands.rindex("docker buildx imagetools inspect")
+    assert {"publish", "publish-flink"} <= set(jobs["deploy"]["needs"])
+
+
 def test_deploy_uses_existing_split_manifests_namespaces_and_secret():
     deploy = workflow()["jobs"]["deploy"]
     cases = deploy.get("strategy", {}).get("matrix", {}).get("include", [])
