@@ -6,16 +6,6 @@ import { session } from "./session";
 import { syncWishlist } from "./wishlist";
 
 // ---------- 商品 / 分类 ----------
-export function useSellerShop(shop: string | undefined, lang: string) {
-  // The cart represents the platform as an empty slug. Its public shop uses "platform".
-  const slug = shop === "" || shop === "self" ? "platform" : shop;
-  return useQuery({
-    queryKey: ["product-seller-shop", slug, lang],
-    queryFn: () => shopApi.getShop(slug!),
-    enabled: Boolean(slug), staleTime: 60_000, retry: false,
-  });
-}
-
 export const useMarketplaceProducts = (params?: MarketplaceProductsParams, enabled = true) =>
   useQuery({ queryKey: ["marketplace-products", currentLang(), params ?? {}],
     queryFn: () => shopApi.getMarketplaceProducts(params), enabled, staleTime: 0, retry: false });
@@ -247,29 +237,30 @@ export const useWishlist = ({ includeProducts = false } = {}) => {
 
   const owner = server.data?.user_id;
   const saved = server.data?.product_ids ?? [];
+  const legacyGuest = !scope && wishlistStore.hasLegacyGuest();
   const [attempt, retrySync] = useState(0);
   const [sync, setSync] = useState<{ scope: number; failed: boolean }>();
   useEffect(() => {
-    if (!scope || !owner) return;
+    if (!owner && !legacyGuest) return;
     let active = true;
     setSync(undefined);
-    syncWishlist(scope, owner, saved, shopApi.addToWishlist).then(async changed => {
+    syncWishlist(scope, owner, saved, shopApi.getWishlistProducts, shopApi.addToWishlist).then(async changed => {
       if (changed && scope === wishlistStore.scope()) {
         await qc.invalidateQueries({ queryKey: ["wishlist", scope] });
       }
-      if (active) setSync({ scope, failed: wishlistStore.get(owner).length > 0 });
+      if (active) setSync({ scope, failed: !!owner && wishlistStore.get(owner).length > 0 });
     }).catch(() => {
       if (active) setSync({ scope, failed: true });
     });
     // Refetching the server list must not start an automatic retry loop.
     return () => { active = false; };
-  }, [scope, owner, attempt, qc]);
+  }, [scope, owner, legacyGuest, attempt, qc]);
 
   const local = scope && !owner ? [] : wishlistStore.get(owner);
   const known = new Set(saved);
   const pending = local.filter(id => !known.has(id));
   const ids = [...saved, ...pending];
-  const syncing = !!owner && sync?.scope !== scope;
+  const syncing = (!!owner || legacyGuest) && sync?.scope !== scope;
   const cards = useQuery({
     queryKey: ["wishlist-products", scope, lang, pending],
     queryFn: ({ signal }) => shopApi.getWishlistProducts(pending, signal),
@@ -311,8 +302,8 @@ export const useWishlist = ({ includeProducts = false } = {}) => {
     products: [...(server.data?.products ?? []), ...(cards.data ?? [])],
     isLoggedIn: !!scope,
     isLoading: server.isLoading || cards.isLoading || syncing,
-    isError: server.isError || cards.isError,
-    syncFailed: sync?.scope === scope && sync.failed,
+    isError: server.isError || cards.isError || (!scope && sync?.scope === scope && sync.failed),
+    syncFailed: !!scope && sync?.scope === scope && sync.failed,
     retry: () => {
       if (server.isError) void server.refetch();
       if (cards.isError) void cards.refetch();

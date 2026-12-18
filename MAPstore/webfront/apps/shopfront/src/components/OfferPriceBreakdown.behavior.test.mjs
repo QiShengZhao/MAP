@@ -58,40 +58,36 @@ test("OfferPriceBreakdown real React rendering", async t => {
       const translated = Object.fromEntries(Object.keys(labels).map(key => [key, `localized:${key}`]));
       assert.deepEqual(render({ labels: translated }).values, [base.formattedItemPrice, translated.notQuoted, translated.notQuoted]);
     });
-    await t.test("actual ProductOffers list renders fee metadata and fails closed for legacy responses", async () => {
+    await t.test("comparison only links verified local IDs even with cached seller offers and stale slugs", async () => {
       const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
       const { StaticRouter } = await import("react-router");
-      const { ProductOffers } = await vite.ssrLoadModule("/src/components/offers.tsx");
+      const { ComparePage } = await vite.ssrLoadModule("/src/pages/shop.tsx");
+      const { compareStore } = await vite.ssrLoadModule("/src/state/compare.ts");
       const { I18nProvider } = await vite.ssrLoadModule("/src/i18n/index.tsx");
-      const { default: en } = await vite.ssrLoadModule("/src/i18n/en.ts");
-      const { money } = await vite.ssrLoadModule("/src/lib/format.ts");
-      const offer = { id: "test-offer", slug: "test/item", shop: "test-seller", seller_name: "Test seller",
-        options: {}, price_cents: 1234, currency: "EUR", price_basis: "item_price_only", fees: base.fees };
-      for (const legacy of [false, true]) {
-        const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
-        try {
-          client.setQueryData(["product-offers", "test-product", "test-seller", undefined, 1, "en"], {
-            catalog_product: { title: "Test product", specification: "Test specification" },
-            condition: "new", currency: "EUR", total: 1,
-            offers: [{ ...offer, ...(legacy ? { price_basis: undefined, fees: undefined } : {}) }],
+      const client = new QueryClient();
+      try {
+        assert.equal(compareStore.add({ id: "foreign", shop: "elsewhere" }), false);
+        const rows = [
+          { id: "first", name: "First item", slug: "new/slug", seller: { store_slug: "platform" } },
+          { id: "second", name: "Foreign item", slug: "foreign", seller: { store_slug: "another" } },
+          { id: "wrong", name: "Reused slug", slug: "old" },
+        ];
+        for (const [index, id] of ["first", "second", "third"].entries()) {
+          assert.equal(compareStore.add({ id, slug: "old" }), true);
+          client.setQueryData(["compare-product", id, "platform", "en"], {
+            price_cents: 1234, currency: "EUR", ...rows[index],
           });
-          const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
-            createElement(StaticRouter, { location: "/product/test-product?shop=test-seller" }, createElement(I18nProvider, null,
-              createElement(ProductOffers, { productId: "test-product", shop: "test-seller" })))));
-          const fragment = JSDOM.fragment(markup);
-          const productLink = fragment.querySelector('a[data-offer-product-link="test-offer"][href="/product/test%2Fitem?shop=test-seller"]');
-          assert.ok(productLink, "exact seller product navigation is preserved");
-          assert.ok(productLink.textContent.includes("Test seller"));
-          const shopLink = fragment.querySelector('a[data-offer-shop-link="test-offer"][href="/shop/test-seller"]');
-          assert.ok(shopLink, "direct seller shop navigation is present");
-          assert.equal(shopLink.textContent, "Test seller");
-          assert.deepEqual([...productLink.querySelectorAll("dt")].map(n => n.textContent),
-            [en["offers.itemPrice"], en["offers.shipping"], en["offers.tax"]]);
-          assert.deepEqual([...productLink.querySelectorAll("dd")].map(n => n.textContent), legacy
-            ? Array(3).fill(en["offers.priceUnavailable"])
-            : [money(1234, "EUR"), en["offers.notQuoted"], en["offers.notQuoted"]]);
-        } finally { client.clear(); }
-      }
+        }
+        client.setQueryData(["product-offers", "first", "other"], { offers: [{ seller_name: "Other store" }] });
+        const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+          createElement(StaticRouter, { location: "/compare" }, createElement(I18nProvider, null,
+            createElement(ComparePage)))));
+        const fragment = JSDOM.fragment(markup);
+        assert.equal(fragment.querySelector('a[href="/product/new%2Fslug"]')?.textContent, "First item");
+        assert.equal(fragment.querySelectorAll('a[href^="/product/"]').length, 1);
+        assert.equal(fragment.querySelector('a[href^="/shop/"], a[href*="shop="]'), null);
+        assert.doesNotMatch(fragment.textContent, /Foreign item|Reused slug|Other store/);
+      } finally { compareStore.clear(); client.clear(); }
     });
   } finally { await vite.close(); }
 });

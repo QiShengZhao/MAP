@@ -106,7 +106,7 @@
 .marketplace-category-list a:nth-child(4n) .marketplace-category-icon { color: #8046ac; background: #f4eaff; }
 .home-page .marketplace-shelf { margin-bottom: var(--section-space); padding: 0; border: 0; background: transparent; }
 .home-page .marketplace-shelf-heading { align-items: center; margin-bottom: 12px; }
-.home-page .marketplace-shelf-heading h2, .marketplace-merchant-callout h2 {
+.home-page .marketplace-shelf-heading h2 {
   margin: 0;
   font-weight: 720;
   font-size: clamp(20px, 1.9vw, 28px);
@@ -114,7 +114,7 @@
   line-height: 1.25;
   letter-spacing: -.025em;
 }
-.home-page .marketplace-shelf-action, .marketplace-shop-links a {
+.home-page .marketplace-shelf-action {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -123,7 +123,7 @@
   color: var(--home-blue);
   font-weight: 600;
 }
-.home-page .marketplace-shelf-action:hover, .marketplace-shop-links a:hover { text-decoration: underline; }
+.home-page .marketplace-shelf-action:hover { text-decoration: underline; }
 .home-page .marketplace-products { gap: var(--shop-gap); }
 .home-page .marketplace-state { margin-block: var(--shop-gap); }
 .marketplace-discovery-links {
@@ -150,7 +150,7 @@
 .marketplace-discovery-links svg { flex-shrink: 0; }
 .marketplace-discovery-links svg:last-child { margin-inline-start: auto; }
 :is(.marketplace-category-list, .marketplace-discovery-links) a:hover { color: var(--shop-action); border-color: #98b5ec; }
-.marketplace-merchant-callout, .marketplace-delivery-note {
+.marketplace-delivery-note {
   display: flex;
   align-items: center;
   gap: 20px;
@@ -160,10 +160,7 @@
   border: 1px solid var(--shop-line);
   margin-bottom: var(--section-space);
 }
-.marketplace-merchant-callout { justify-content: space-between; flex-wrap: wrap; }
-.marketplace-shop-links { display: flex; gap: 4px 22px; align-items: center; flex-wrap: wrap; min-width: 0; }
-.marketplace-shop-links a { overflow-wrap: anywhere; max-width: 100%; }
-.marketplace-merchant-callout p, .marketplace-delivery-note p { margin-top: 5px; color: #505e76; font-size: 14px; }
+.marketplace-delivery-note p { margin-top: 5px; color: #505e76; font-size: 14px; }
 .marketplace-delivery-note > svg { color: var(--home-blue); flex-shrink: 0; }
 .marketplace-delivery-note a { font-weight: 650; color: var(--shop-night); text-decoration: underline; text-underline-offset: 3px; }
 @media (prefers-reduced-motion: no-preference) {
@@ -195,5 +192,5 @@
   .home-page .marketplace-shelf-action { font-size: 13px; gap: 4px; }
   .marketplace-discovery-links { grid-template-columns: 1fr; gap: 8px; }
   .marketplace-discovery-links a { padding: 14px 16px; font-size: 14px; }
-  .marketplace-merchant-callout, .marketplace-delivery-note { align-items: flex-start; gap: 12px; }
+  .marketplace-delivery-note { align-items: flex-start; gap: 12px; }
 }

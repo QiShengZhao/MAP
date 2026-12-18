@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
-import { productShop } from "@/lib/product-seller";
+import { isStoreProduct } from "@/lib/product-seller";
 import { SmartLink } from "@/router/SmartLink";
 import { cn } from "@/lib/cn";
 import { money, discountPct } from "@/lib/format";
@@ -10,11 +10,11 @@ import { useUI } from "@/state/ui";
 import { usePrefersReducedMotion } from "./experience/Reveal";
 import type { Category, Product } from "@/api/types";
 import { StatusPanel } from "@shop/shared";
-import { Check, ImageOff, ShoppingCart, SlidersHorizontal, Star, Store } from "lucide-react";
+import { Check, ImageOff, ShoppingCart, SlidersHorizontal, Star } from "lucide-react";
 import "@/styles/product-card.css";
 
-export function Container({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("shop-container", className)}>{children}</div>;
+export function Container({ children, className, ...attributes }: React.HTMLAttributes<HTMLDivElement>) {
+  return <div {...attributes} className={cn("shop-container", className)}>{children}</div>;
 }
 
 export function SectionTitle({
@@ -150,7 +150,7 @@ function ImageSource({
   );
 }
 
-function QuickAdd({ p, shop }: { p: Product; shop: string }) {
+function QuickAdd({ p }: { p: Product }) {
   const { t } = useI18n();
   const name = p.name?.trim();
   const { add } = useCart();
@@ -166,7 +166,7 @@ function QuickAdd({ p, shop }: { p: Product; shop: string }) {
       <button type="button" className="product-card-action" data-added={added}
         aria-label={name ? t("product.addProductToCart", { name }) : t("common.addToCart")} aria-controls="cart-drawer"
         onClick={() => {
-          setAdded(add(p, 1, undefined, shop));
+          setAdded(add(p, 1));
           // The drawer also explains rejected additions, e.g. incompatible subscriptions.
           openCart();
         }}>
@@ -177,15 +177,23 @@ function QuickAdd({ p, shop }: { p: Product; shop: string }) {
   );
 }
 
-export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?: string; shop?: string }) {
+function PreviewLabel({ children, className }: { children: ReactNode; className?: string }) {
+  return <span className={className}>{children}</span>;
+}
+
+export function ProductCard({ p, searchQuery, shop, preview = false }: {
+  p: Product; searchQuery?: string; shop?: string; preview?: boolean;
+}) {
   const { t } = useI18n();
   const off = discountPct(p.price_cents, p.compare_at_price_cents);
   const rating = p.rating?.average ?? 0;
   const ratingCount = p.rating?.count ?? 0;
   const name = p.name?.trim() || t("product.details");
-  shop = productShop(p, shop);
+  // Only ERP's signed preview passes a shop binding. It cannot open a PDP or mutate the buyer cart.
+  if (preview ? !shop || (p.seller && p.seller.store_slug !== shop) : !isStoreProduct(p, shop)) return null;
+  const CardLink = preview ? PreviewLabel : SmartLink;
   const slug = p.slug || p.id;
-  const productUrl = `/product/${slug}${shop ? `?shop=${encodeURIComponent(shop)}` : ""}`;
+  const productUrl = `/product/${encodeURIComponent(slug)}`;
   const lowStock = p.in_stock && p.stock != null && p.stock > 0 && p.stock <= 10;
   const needsOptions = p.has_variants || p.variants?.length || p.sale_policy?.custom_fields?.length;
   const trackProductClick = () => {
@@ -193,20 +201,17 @@ export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?
   };
   return (
     <article dir="auto" className="marketplace-product-card card-surface">
-      <SmartLink to={productUrl} onClick={trackProductClick} className="product-card-media" aria-label={name}>
+      <CardLink to={productUrl} onClick={trackProductClick} className="product-card-media" aria-label={name}>
         <Img src={p.image_url || p.images?.[0]?.url} alt={name} fallback="card" width={640} height={640} className="h-full w-full" />
         <div className="product-card-badges">
           {!!off && <span className="product-card-discount">-{off}%</span>}
           {p.badges?.slice(0, off ? 1 : 2).map(b => <span key={b}>{b}</span>)}
         </div>
-      </SmartLink>
+      </CardLink>
       <div className="product-card-body">
         <h3 dir="auto" className="line-clamp-2 min-w-0 break-words">
-          <SmartLink to={productUrl} onClick={trackProductClick}>{name}</SmartLink>
+          <CardLink to={productUrl} onClick={trackProductClick}>{name}</CardLink>
         </h3>
-        {p.seller && <SmartLink to={`/shop/${encodeURIComponent(p.seller.store_slug)}`} className="product-card-seller">
-          <Store size={14} aria-hidden="true" /><bdi>{p.seller.store_name}</bdi>
-        </SmartLink>}
         <div className="product-card-facts">
           {rating > 0 && ratingCount > 0 && rating <= 5 && (
             <span className="product-card-rating">
@@ -220,10 +225,10 @@ export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?
         </div>
         <div className="product-card-offer">
           <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} />
-          {p.in_stock && (needsOptions
+          {!preview && p.in_stock && (needsOptions
             ? <SmartLink to={productUrl} onClick={trackProductClick} className="product-card-action product-card-options"
                 aria-label={`${t("product.options")} · ${name}`}><SlidersHorizontal size={19} aria-hidden="true" /></SmartLink>
-            : <QuickAdd key={productUrl} p={p} shop={shop} />)}
+            : <QuickAdd key={productUrl} p={p} />)}
         </div>
       </div>
     </article>

@@ -1,3 +1,5 @@
+import { singleStoreRedirect, isStoreShop } from "../lib/single-store.ts";
+
 const value = (input: unknown) => typeof input === "string" ? input : "";
 const preferred = (config: Record<string, unknown>, current: string, legacy: string) =>
   typeof config[current] === "string" ? value(config[current]) : value(config[legacy]);
@@ -12,14 +14,16 @@ export function safeStorefrontUrl(input: unknown) {
   } catch { return ""; }
 }
 
-/** Relative product and catalog links in a published shop belong to that shop.
- * Keep explicit merchant links, variant selections, fragments and external URLs. */
+/** The public site has one catalog. Only an ERP preview can have another binding. */
 export function storefrontLink(input: unknown, shop: string) {
   const href = safeStorefrontUrl(input);
   if (!href.startsWith("/")) return href;
   const url = new URL(href, "https://shop.invalid");
   const route = url.pathname.replace(/^\/store(?=\/)/, "");
   if (!safeStorefrontUrl(route)) return "";
+  if (isStoreShop(shop)) {
+    return singleStoreRedirect({ pathname: route, search: url.search, hash: url.hash }) ?? route + url.search + url.hash;
+  }
   if (shop && /^\/product\/[^/]+\/?$/.test(route) && !url.searchParams.get("shop")?.trim()) {
     url.searchParams.set("shop", shop);
   }

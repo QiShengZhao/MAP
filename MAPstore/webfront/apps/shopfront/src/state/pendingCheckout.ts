@@ -1,3 +1,5 @@
+import { isStoreShop } from "../lib/single-store.ts";
+import { otherStoreRows } from "../lib/store-history.ts";
 import { useSyncExternalStore } from "react";
 
 /**
@@ -63,7 +65,7 @@ export function checkoutIntentFingerprint(items: PendingCheckoutItem[]): string 
     variant_id: item.variant_id || "",
     ...(item.cart_revision ? {cart_revision: item.cart_revision} : {}),
     qty: item.qty,
-    shop: item.shop === "platform" || item.shop === "self" ? "" : item.shop || "",
+    shop: isStoreShop(item.shop) ? "" : item.shop,
     ...(item.currency ? { currency: item.currency } : {}),
   })).map((item) => JSON.stringify(item)).sort().join("|");
 }
@@ -81,7 +83,7 @@ function validItem(value: unknown): value is PendingCheckoutItem {
     && (item.cart_revision === undefined || (typeof item.cart_revision === "string" && item.cart_revision.length <= 64))
     && Number.isInteger(item.qty) && Number(item.qty) > 0 && Number(item.qty) <= 99
     && (item.currency === undefined || (typeof item.currency === "string" && /^[A-Z]{3}$/.test(item.currency)))
-    && (item.shop === undefined || (typeof item.shop === "string" && item.shop.length <= 128));
+    && (item.shop === undefined || (typeof item.shop === "string" && isStoreShop(item.shop)));
 }
 
 /** Parse untrusted storage fail-closed and discard unknown fields. */
@@ -111,7 +113,6 @@ export function readPendingCheckout(raw: string | null): PendingCheckout {
           ...(source.variant_id ? { variant_id: source.variant_id } : {}),
           qty: source.qty,
           ...(source.currency ? { currency: source.currency } : {}),
-          ...(source.shop ? { shop: source.shop } : {}),
         };
       }),
     };
@@ -128,16 +129,21 @@ export function serializePendingCheckout(value: PendingCheckout): string {
   return JSON.stringify(parsed);
 }
 
+// Leave a previous store's entire payment attempt untouched, including mixed snapshots.
+function storageKey() {
+  return otherStoreRows(STORAGE_KEY, "items").length ? STORAGE_KEY + ":platform" : STORAGE_KEY;
+}
+
 let current: PendingCheckout = empty();
-try { current = readPendingCheckout(localStorage.getItem(STORAGE_KEY)); } catch { /* SSR/private storage */ }
+try { current = readPendingCheckout(localStorage.getItem(storageKey())); } catch { /* SSR/private storage */ }
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((listener) => listener());
 
 function persist(value: PendingCheckout) {
   current = value;
   try {
-    if (value.idempotency_key) localStorage.setItem(STORAGE_KEY, serializePendingCheckout(value));
-    else localStorage.removeItem(STORAGE_KEY);
+    if (value.idempotency_key) localStorage.setItem(storageKey(), serializePendingCheckout(value));
+    else localStorage.removeItem(storageKey());
   } catch { /* in-memory fallback still protects the current tab */ }
   emit();
 }
@@ -148,7 +154,10 @@ export const pendingCheckoutStore = {
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
-  save(value: PendingCheckout) { persist(readPendingCheckout(JSON.stringify(value))); },
+  save(value: PendingCheckout) {
+    const pending = readPendingCheckout(JSON.stringify(value));
+    if (pending.idempotency_key) persist(pending);
+  },
   update(orderNo: string) {
     if (!current.idempotency_key) return;
     persist(readPendingCheckout(JSON.stringify({ ...current, order_no: orderNo })));

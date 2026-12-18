@@ -27,12 +27,19 @@ test("Header keeps one search, preserves filters, opens categories first and dro
     const { Header } = await vite.ssrLoadModule("/src/components/layout.tsx");
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
     const router = createMemoryRouter([{ path: "*", element: h(Header) }], {
-      basename: "/store", initialEntries: ["/store/search?q=chair&currency=USD&in_stock=true&page=3"],
+      basename: "/store", initialEntries: ["/store/search?q=chair&currency=USD&in_stock=true&page=3&shop=old-store"],
     });
     const root = createRoot(document.getElementById("root"));
     try {
       await act(async () => root.render(h(QueryClientProvider, { client }, h(I18nProvider, null, h(CartProvider, null, h(UIProvider, null, h(RouterProvider, { router })))))));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+      const assertSingleStoreMenu = menu => {
+        assert.ok(menu.querySelector('a[href="/store/shop"]'));
+        assert.ok(menu.querySelector('a[href="/store/shop?sort=new"]'));
+        assert.ok(menu.querySelector('a[href="/store/sale"]'));
+        assert.equal(menu.querySelector('a[href^="/store/shops"], a[href^="/store/shop/"], a[href*="shop="]'), null);
+      };
+      assertSingleStoreMenu(document.querySelector(".shop-main-links"));
       const input = document.querySelector('form[role="search"] input[name="q"]');
       assert.equal(input?.value, "chair");
       assert.equal(input.labels[0].textContent, "Search");
@@ -51,6 +58,7 @@ test("Header keeps one search, preserves filters, opens categories first and dro
       categories.focus();
       await act(async () => categories.click());
       assert.equal(document.querySelectorAll('input[name="q"]').length, 1);
+      assertSingleStoreMenu(document.querySelector('[role="dialog"]'));
       assert.equal(document.querySelector('[role="dialog"] nav a').getAttribute("href"), "/store/c/home");
       await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
       assert.equal(document.activeElement, categories);

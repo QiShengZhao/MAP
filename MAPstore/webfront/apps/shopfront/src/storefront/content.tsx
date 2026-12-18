@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { req } from "@/api/client";
 import { useStorefrontActivities, useStorefrontCategories, useStorefrontProducts } from "@/api/hooks";
 import { Container, ProductCard, Spinner } from "@/components/ui";
-import type { Shop } from "@/api/types";
+import { STORE_SLUG, isStoreShop } from "@/lib/single-store";
 import { useI18n } from "@/i18n";
 import { useShopping } from "@/state/shopping";
 import { gridColumnClass, heroPresentation, richTextBody, storefrontLink } from "./module-presentation";
@@ -28,7 +28,11 @@ function collectionLimit(value: unknown) {
 export function usePublishedStorefront(shopSlug: string, country: string, lang: string, enabled = true) {
   return useQuery({
     queryKey: ["storefront-page", shopSlug, country, lang],
-    queryFn: () => req<PublishedPage>(`/v1/shop/storefront/pages/${encodeURIComponent(shopSlug)}`, { query: { shop: shopSlug, country } }),
+    queryFn: async () => {
+      const page = await req<PublishedPage>(`/v1/shop/storefront/pages/${encodeURIComponent(shopSlug)}`, { query: { shop: shopSlug, country } });
+      if (!page || !isStoreShop(page.shop_slug)) throw new Error("Invalid storefront");
+      return page;
+    },
     enabled: enabled && !!shopSlug,
     retry: false,
   });
@@ -80,7 +84,7 @@ function ProductCollection({ shop, config, requiresCategory = false }: { shop: s
     {activities.isError && activityHandle && <p role="alert" className="mb-4 text-sm text-err">{t("merchant.activityError")}</p>}
     {title}
     {items.length ? <div className={`mt-4 grid gap-4 ${gridColumnClass(config.columns)}`}>
-      {items.map((product) => <ProductCard key={product.id} p={product} shop={shop} />)}
+      {items.map((product) => <ProductCard key={product.id} p={product} shop={shop} preview={!!window.__MAP_STOREFRONT_PREVIEW__} />)}
     </div> : <>
       <p role="status" className="mt-3 text-sm text-ink-dim">{t("merchant.emptyCollection")}</p>
       <Link className="btn-outline mt-4 inline-flex" to={storefrontLink("/shop", shop)}>{t("merchant.browseAll")}</Link>
@@ -116,11 +120,15 @@ function ModuleView({ module, shop }: { module: Module; shop: string }) {
   if (module.type === "collection") return <ProductCollection shop={shop} config={config} requiresCategory />;
   if (module.type === "hero" || module.type === "image_banner") return <HeroModule config={config} shop={shop} />;
   if (module.type === "rich_text" || module.type === "about") return <section className="my-6 max-w-3xl" data-storefront-about><h2 className="text-xl font-semibold text-ink">{text(config.title)}</h2><p className="mt-3 whitespace-pre-wrap break-words leading-7 text-ink-dim">{richTextBody(config)}</p></section>;
-  if (module.type === "contact" || module.type === "policy_links") return <section className="my-6 flex flex-wrap gap-3 border-y border-line py-5" data-storefront-information>
-    <span className="font-medium text-ink">{text(config.title) || t("merchant.about")}</span>
-    {text(config.contact_url) && <Link className="link-action" data-storefront-contact to={text(config.contact_url)}>{t("nav.contact")}</Link>}
-    {text(config.policy_url) && <Link className="link-action" data-storefront-policy to={text(config.policy_url)}>{t("policy.eyebrow")}</Link>}
-  </section>;
+  if (module.type === "contact" || module.type === "policy_links") {
+    const contact = storefrontLink(config.contact_url, shop);
+    const policy = storefrontLink(config.policy_url, shop);
+    return <section className="my-6 flex flex-wrap gap-3 border-y border-line py-5" data-storefront-information>
+      <span className="font-medium text-ink">{text(config.title) || t("merchant.about")}</span>
+      {contact && <Link className="link-action" data-storefront-contact to={contact}>{t("nav.contact")}</Link>}
+      {policy && <Link className="link-action" data-storefront-policy to={policy}>{t("policy.eyebrow")}</Link>}
+    </section>;
+  }
   return <section role="status" aria-label={t("merchant.moduleUnavailable")} className="my-6 rounded-xl border border-line bg-white p-5">
     <h2 className="font-semibold text-ink">{t("merchant.moduleUnavailable")}</h2>
     <p className="mt-2 text-sm leading-6 text-ink-dim">{t("merchant.moduleSkipped", { type: module.type })}</p>
@@ -131,13 +139,14 @@ function StorefrontModules({ modules, shop }: { modules: Module[]; shop: string 
   return <>{modules.map((module) => <ModuleView key={module.id} module={module} shop={shop} />)}</>;
 }
 
-export function ConfiguredStorefront({ shop, page }: { shop: Shop; page: ReturnType<typeof usePublishedStorefront> }) {
+export function ConfiguredStorefront({ page }: { page: ReturnType<typeof usePublishedStorefront> }) {
   if (page.isPending) return <Container className="pt-5"><div className="flex justify-center py-6"><Spinner /></div></Container>;
   if (page.isError) return null;
   const modules = Array.isArray(page.data?.modules) ? page.data.modules.filter((module) => module.visibility?.enabled !== false) : [];
   if (!modules.length) return null;
-  const merchantSlug = shop.store_slug.trim().toLowerCase();
-  return <div data-storefront-revision={page.data?.variant_id || page.data?.revision}><StorefrontModules modules={modules} shop={merchantSlug} /></div>;
+  return <Container className="py-5" data-storefront-revision={page.data?.variant_id || page.data?.revision}>
+    <StorefrontModules modules={modules} shop={STORE_SLUG} />
+  </Container>;
 }
 
 export function StorefrontPreviewFrame() {

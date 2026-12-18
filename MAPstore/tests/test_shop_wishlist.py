@@ -22,6 +22,7 @@ async def wishlist(monkeypatch):
         dict(tenant_id="closed", store_slug="closed", store_name="Closed", status="suspended"),
     ]
     monkeypatch.setattr(api.platform_client, "list_active_seller_shops", AsyncMock(return_value=shops))
+    monkeypatch.setattr(api, "platform_tenant_id", AsyncMock(return_value="home"))
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     sessions = async_sessionmaker(engine)
     try:
@@ -141,3 +142,28 @@ async def test_wishlist_shop_filter_prefers_slug_even_when_it_looks_like_a_tenan
     assert (await client.get("wishlist", params={"shop": key})).json()["products"] == []
     assert (await client.get("wishlist?shop=self")).json()["products"] == []
     assert (await client.get("wishlist?shop=" + "b" * 36)).status_code == 404
+
+
+async def test_single_shop_wishlist_preserves_other_stores_and_local_delisted_ids(wishlist):
+    app, client, shops, sessions = wishlist
+    # The canonical tenant owns this storefront, even if its registered slug was changed.
+    shops[0]["store_slug"] = "primary"
+    guest = await client.post("wishlist/products?shop=platform", json={"product_ids": ["second", "first"]})
+    assert [p["id"] for p in guest.json()["products"]] == ["first"]
+    _sign_in(app, "alice")
+    assert (await client.post("wishlist?shop=platform", json={"product_id": "second"})).status_code == 404
+    assert (await client.post("wishlist?shop=platform", json={"product_id": "first"})).status_code == 200
+    for key in ("self", "platform", "primary"):
+        result = (await client.get("wishlist", params={"shop": key})).json()
+        assert result["product_ids"] == ["first"]
+        assert [p["id"] for p in result["products"]] == ["first"]
+    async with sessions() as db:
+        (await db.get(Product, "first")).active = False
+        await db.commit()
+    result = (await client.get("wishlist?shop=platform")).json()
+    assert result["product_ids"] == ["first"] and result["products"] == []
+    for product_id in ("second", "first"):
+        assert (await client.delete(f"wishlist/{product_id}?shop=platform")).status_code == 200
+    assert (await client.get("wishlist?shop=platform")).json()["product_ids"] == []
+    assert (await client.get("wishlist")).json()["product_ids"] == ["second"]
+    assert (await client.get("wishlist?shop=river")).json()["product_ids"] == ["second"]

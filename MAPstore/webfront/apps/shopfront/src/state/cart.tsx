@@ -4,7 +4,8 @@ import { useI18n } from "@/i18n";
 import { shopApi } from "@/api/client";
 import { loadCartLabels } from "@/lib/cart-labels";
 import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { productShop } from "@/lib/product-seller";
+import { otherStoreRows } from "@/lib/store-history";
+import { isStoreProduct } from "@/lib/product-seller";
 import type { CartItem, Product, ProductVariant } from "@/api/types";
 import { trackFunnel } from "@/api/track";
 
@@ -29,14 +30,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(items));
+      localStorage.setItem(KEY, JSON.stringify([...items, ...otherStoreRows(KEY)]));
     } catch {
       /* ignore */
     }
   }, [items]);
 
-  const add = (p: Product, qty = 1, variant?: ProductVariant, shop?: string, customization: Record<string, string> = {}, contentSourceToken = "", shopName?: string) => {
-    shop = productShop(p, shop);
+  const add = (p: Product, qty = 1, variant?: ProductVariant, shop?: string, customization: Record<string, string> = {}, contentSourceToken = "") => {
+    if (!isStoreProduct(p, shop)) {
+      setNotice(t("product.notFoundHint"));
+      return false;
+    }
     qty = cartQuantity(qty);
     const variantId = variant?.id || "";
     if (((p.has_variants || p.variants?.length) && !variantId)
@@ -50,14 +54,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
       || (f.kind === 'choice' && customization[f.key] && !f.choices.includes(customization[f.key])))) {
       setNotice(t('sale.customRequired')); return false;
     }
-    const relevant = items.filter(i => i.shop === shop && i.currency === p.currency);
+    const relevant = items.filter(i => i.currency === p.currency);
     if (relevant.some(i => (i.sale_policy?.kind === 'subscription' || p.sale_policy?.kind === 'subscription') && i.productId !== p.id)) {
       setNotice(t('sale.separateSubscription')); return false;
     }
     setNotice("");
     const custom = Object.fromEntries(fields.map(f => [f.key, (customization[f.key] || '').trim()]));
     const fingerprint = JSON.stringify(Object.entries(custom).sort());
-    const matching = items.find(i => i.productId === p.id && i.shop === shop && i.variant_id === (variantId || undefined)
+    const matching = items.find(i => i.productId === p.id && i.currency === p.currency && i.variant_id === (variantId || undefined)
       && JSON.stringify(Object.entries(i.customization || {}).sort()) === fingerprint);
     const revision = fields.length ? matching?.cart_revision || crypto.randomUUID() : undefined;
     // 埋点放在 setItems 外：StrictMode 下 updater 会被调用两次，放进去会把
@@ -73,8 +77,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       sale_policy: p.sale_policy, customization: custom, cart_revision: revision,
       image_url: variant?.image_url || p.image_url,
       price_cents: variant?.price_cents ?? p.price_cents, currency: p.currency, qty,
-      variant_id: variantId || undefined, variant_sku: variant?.sku, variant_label: variant?.label, shop,
-      shopName: (productShop(p) === shop && p.seller?.store_name?.trim()) || shopName?.trim() || undefined,
+      variant_id: variantId || undefined, variant_sku: variant?.sku, variant_label: variant?.label, shop: "",
       content_source_token: contentSourceToken || undefined,
     }));
     return true;

@@ -6,6 +6,7 @@ import {
   useLocation,
   useNavigationType,
   Outlet,
+  Navigate,
 } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ROUTER_BASENAME } from "@/lib/base";
@@ -18,8 +19,10 @@ import { Header, Footer, CartDrawer, MockBadge } from "@/components/layout";
 import { ScrollProgress } from "@/components/ScrollProgress";
 import { Spinner } from "@/components/ui";
 import { HomePage } from "@/components/home";
+import { singleStoreRedirect, STORE_SLUG } from "@/lib/single-store";
+import { useShopping } from "@/state/shopping";
 import { AnnouncementBar, CmsPage } from "@/components/content";
-import { StorefrontPreviewFrame } from "@/storefront/content";
+import { ConfiguredStorefront, StorefrontPreviewFrame, usePublishedStorefront } from "@/storefront/content";
 import { trackShopEvent } from "@/lib/analytics";
 import { pageViewNavigationId, shouldTrackPageView } from "@/lib/page-view-tracker";
 import { useAnalyticsConsent } from "@/state/analytics-consent";
@@ -30,10 +33,7 @@ import { useStorefrontTheme } from "@/api/hooks";
 // 路由级代码分割：除首屏 HomePage 外全部按需加载，首屏 JS 体积显著下降。
 const ShopPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ShopPage })));
 const CatalogAdminPage = lazy(() => import("@/pages/CatalogAdminPage").then(m=>({default:m.CatalogAdminPage})));
-const MerchantsPage = lazy(() => import("@/pages/MerchantsPage").then(m => ({ default: m.MerchantsPage })));
-const MerchantShopPage = lazy(() => import("@/pages/ShopPage").then((m) => ({ default: m.ShopPage })));
 const ShopPolicyPage = lazy(() => import("@/pages/ShopPolicyPage").then((m) => ({ default: m.ShopPolicyPage })));
-const ShopJournalPage = lazy(() => import("@/pages/ShopJournalPage").then((m) => ({ default: m.ShopJournalPage })));
 const CategoryPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.CategoryPage })));
 const ProductPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ProductPage })));
 const ComparePage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ComparePage })));
@@ -75,7 +75,7 @@ function BrowseScrollRestoration() {
     return () => { history.scrollRestoration = original; };
   }, []);
   useLayoutEffect(() => {
-    const listing = /^\/(?:search|shop|shops|c|sale)?(?:\/|$)/.test(pathname);
+    const listing = /^\/(?:search|shop|c|sale)?(?:\/|$)/.test(pathname);
     const restore = action === "POP" ? positions.current.get(key) : undefined;
     const reset = previousPath.current !== pathname || (listing && action === "PUSH");
     previousPath.current = pathname;
@@ -174,12 +174,30 @@ function ShopfrontStateProviders({ children }: { children: ReactNode }) {
   );
 }
 
+function StoreHome() {
+  const { country } = useShopping();
+  const { lang } = useI18n();
+  const theme = useStorefrontTheme();
+  const configured = theme.isSuccess && theme.data.site !== null;
+  const page = usePublishedStorefront(STORE_SLUG, country, lang, configured);
+  const modules = page.data?.modules;
+  if (theme.isPending || (configured && page.isPending)) return <RouteFallback />;
+  if (!configured) return <HomePage />;
+  if (page.isError || !Array.isArray(modules) || !modules.some(m => m.visibility?.enabled !== false)) {
+    return <HomePage />;
+  }
+  return <ConfiguredStorefront page={page} />;
+}
+
 function Layout() {
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   const { cartOpen } = useUI();
   const isCheckout = /^\/checkout\/?$/.test(pathname);
   const safeUtilitySurface = cartOpen || pathname === "/cart" || isCheckout;
   const mainRef = useRef<HTMLElement>(null);
+  const redirect = singleStoreRedirect(location);
+  if (redirect) return <Navigate to={redirect} replace />;
   return (
     <div className="flex min-h-screen flex-col">
       <ScrollProgress />
@@ -215,14 +233,10 @@ export default function App() {
               <PageViewTracker />
               <Routes>
                 <Route element={<Layout />}>
-                  <Route path="/" element={<HomePage />} />
+                  <Route path="/" element={<StoreHome />} />
                   <Route path="/messages" element={<div className="min-h-[60vh]" />} />
                   <Route path="/shop" element={<ShopPage />} />
-                  <Route path="/shops" element={<MerchantsPage />} />
-                  <Route path="/shop/:slug" element={<MerchantShopPage />} />
-                  <Route path="/shop/:slug/policy/returns" element={<ShopPolicyPage />} />
-                  <Route path="/shop/:slug/journal" element={<ShopJournalPage />} />
-                  <Route path="/shop/:slug/journal/:article" element={<ShopJournalPage />} />
+                  <Route path="/returns" element={<ShopPolicyPage />} />
                   <Route path="/c/:slug" element={<CategoryPage />} />
                   <Route path="/product/:slug" element={<ProductPage />} />
                   <Route path="/compare" element={<ComparePage />} />

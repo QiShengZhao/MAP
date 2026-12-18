@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { req } from "@/api/client";
 import { useI18n } from "@/i18n";
 import { money } from "@/lib/format";
+import { isStoreShop, STORE_SLUG } from "@/lib/single-store";
 import { useShopping } from "@/state/shopping";
 
 type RelatedProduct = {
@@ -15,35 +16,33 @@ type RelatedProduct = {
   availability: "available" | "out_of_stock" | "unavailable";
   purchasable?: boolean;
   unavailable_reason?: string;
-  merchant_tenant_id: string;
   product_id: string;
   variant_id: string;
-  seller?: { store_slug: string; store_name: string };
+  seller?: { store_slug: string };
   content_source_token?: string;
   selected_variant?: { sku?: string; options?: Record<string, string> };
 };
 
 function productUrl(product: RelatedProduct) {
-  if (!product.slug || !product.seller?.store_slug) return "";
-  const params = new URLSearchParams({ shop: product.seller.store_slug });
+  if (!product.slug) return "";
+  const params = new URLSearchParams();
   if (product.variant_id) params.set("variant", product.variant_id);
   if (product.content_source_token) params.set("content_source", product.content_source_token);
-  return `/product/${encodeURIComponent(product.slug)}?${params}`;
+  return `/product/${encodeURIComponent(product.slug)}${params.size ? "?" + params : ""}`;
 }
 
-export function BlogProductShelf({ slug, shop }: { slug: string; shop?: string }) {
+export function BlogProductShelf({ slug }: { slug: string }) {
   const { t, lang } = useI18n();
   const { country } = useShopping();
   const query = useQuery({
-    // Never carry placeholder data between articles, merchants, markets or languages.
-    queryKey: ["blog-product-shelf", shop ?? null, slug, country, lang],
+    queryKey: ["blog-product-shelf", STORE_SLUG, slug, country, lang],
     queryFn: async ({ signal }): Promise<RelatedProduct[]> => {
       const payload = await req<{ products: RelatedProduct[] }>(
         `/v1/shop/blog/${encodeURIComponent(slug)}/products`,
-        { query: { shop, country }, signal },
+        { query: { shop: STORE_SLUG, same_shop_only: true, country }, signal },
       );
       if (!Array.isArray(payload?.products)) throw new Error("invalid content products response");
-      return payload.products;
+      return payload.products.filter(product => isStoreShop(product.seller?.store_slug));
     },
     retry: false,
   });
@@ -78,7 +77,6 @@ export function BlogProductShelf({ slug, shop }: { slug: string; shop?: string }
             {product.image_url && <img src={product.image_url} alt="" className="h-20 w-20 rounded-lg object-cover" />}
             <span className="min-w-0 flex-1">
               {(product.name || !unavailable) && <span className="block truncate font-medium text-ink">{product.name || t("product.details")}</span>}
-              {product.seller?.store_name && <span className="mt-1 block text-xs text-ink-dim">{product.seller.store_name}</span>}
               {optionText && <span className="mt-1 block text-xs text-ink-dim">{optionText}{product.selected_variant?.sku ? ` · ${product.selected_variant.sku}` : ""}</span>}
               {unavailable ? <span className="mt-2 block text-sm text-ink-dim" data-related-unavailable>{reason}</span> : <span className="mt-2 block text-sm font-semibold text-action-700" data-related-price>{money(product.price_cents || 0, product.currency || "USD")}</span>}
             </span>

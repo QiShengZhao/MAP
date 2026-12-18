@@ -1,5 +1,6 @@
 /* Run with: node --experimental-strip-types src/lib/pending-checkout.contract.mjs */
 import fs from "node:fs";
+import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -7,6 +8,7 @@ import {
   checkoutIntentFingerprint,
   normalizePendingOrderStatus,
   pendingVerificationState,
+  pendingCheckoutStore,
   readPendingCheckout,
   serializePendingCheckout,
 } from "../state/pendingCheckout.ts";
@@ -64,11 +66,36 @@ if (!checkoutSource.includes("startFreshCheckout")) throw new Error("existing pe
 if (!checkoutSource.includes("status === 409")) throw new Error("idempotency conflicts must expose a fresh-checkout recovery path");
 if (checkoutSource.indexOf("if (pendingOrderNo)") > checkoutSource.indexOf("shopApi.createOrder")) throw new Error("pending-order guard must precede createOrder");
 
-console.log("phase4C pending checkout contract: ok");
-
 const grouped = readPendingCheckout(JSON.stringify({version: PENDING_CHECKOUT_SCHEMA_VERSION, idempotency_key: "key", destination_country: "US", items: [{...sameCart[0], currency: "USD"}]}));
 if (grouped.items[0].currency !== "USD") throw new Error("group identity currency must survive reload");
 if (checkoutIntentFingerprint(grouped.items) === checkoutIntentFingerprint([{...grouped.items[0], currency: "EUR"}])) throw new Error("different currency must not reuse an order attempt");
 if (readPendingCheckout(JSON.stringify({...grouped, items: [{...grouped.items[0], currency: "bad"}]})).idempotency_key) throw new Error("invalid currency must fail closed");
 if (!checkoutSource.includes("consume(pending.items)")) throw new Error("paid checkout must consume only its snapshot");
-if (/\n\s+clear\(\);/.test(checkoutSource)) throw new Error("paid checkout must never clear the entire multi-seller cart");
+if (/\n\s+clear\(\);/.test(checkoutSource)) throw new Error("paid checkout must never clear the entire multi-currency cart");
+
+const foreign = { ...sameCart[0], shop: "foreign" };
+for (const items of [[foreign], [sameCart[0], foreign]]) {
+  if (readPendingCheckout(JSON.stringify({ ...valid, items })).idempotency_key) throw new Error("foreign or mixed checkout must not resume");
+}
+if (checkoutIntentFingerprint([{ ...sameCart[0], shop: "self" }]) !== checkoutIntentFingerprint(sameCart)) throw new Error("default store aliases must resume the original checkout");
+
+const stored = new Map();
+const key = "mapshop_pending_checkout_v2";
+const previous = JSON.stringify({ ...valid, order_no: "prior-store-order", items: [foreign] });
+stored.set(key, previous);
+globalThis.localStorage = {
+  getItem: name => stored.get(name) ?? null,
+  setItem: (name, value) => stored.set(name, value),
+  removeItem: name => stored.delete(name),
+};
+pendingCheckoutStore.save(grouped);
+pendingCheckoutStore.update("current-store-order");
+assert.equal(stored.get(key), previous, "a new checkout preserves the old store's payment envelope");
+assert.equal(pendingCheckoutStore.get().order_no, "current-store-order");
+assert.equal(readPendingCheckout(stored.get(key + ":platform")).order_no, "current-store-order");
+pendingCheckoutStore.save(JSON.parse(previous));
+assert.equal(pendingCheckoutStore.get().order_no, "current-store-order", "a foreign save cannot replace a local payment");
+pendingCheckoutStore.clear();
+assert.equal(stored.get(key), previous);
+assert.equal(stored.size, 1);
+console.log("phase4C pending checkout contract: ok");

@@ -1,3 +1,5 @@
+import { isStoreShop } from "../lib/single-store.ts";
+import { otherStoreRows } from "../lib/store-history.ts";
 import { useSyncExternalStore } from "react";
 
 export const COMPARE_SCHEMA_VERSION = 1 as const;
@@ -22,7 +24,7 @@ function validRef(value: unknown): value is CompareRef {
     && typeof (value as CompareRef).id === "string"
     && (value as CompareRef).id.length > 0
     && ((value as CompareRef).slug === undefined || typeof (value as CompareRef).slug === "string")
-    && ((value as CompareRef).shop === undefined || typeof (value as CompareRef).shop === "string"));
+    && isStoreShop((value as CompareRef).shop));
 }
 
 export function readCompareState(raw: string | null | undefined): CompareState {
@@ -30,17 +32,12 @@ export function readCompareState(raw: string | null | undefined): CompareState {
   try {
     const value = JSON.parse(raw) as Partial<CompareState>;
     if (value.version !== COMPARE_SCHEMA_VERSION || !Array.isArray(value.items)) return emptyState();
-    const items = value.items.filter(validRef).slice(0, MAX_COMPARE_ITEMS);
-    const seen = new Set<string>();
-    return {
-      version: COMPARE_SCHEMA_VERSION,
-      items: items.filter((item) => {
-        const key = `${item.shop || ""}:${item.id}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      }),
-    };
+    const items = new Map<string, CompareRef>();
+    for (const item of value.items) {
+      if (validRef(item) && !items.has(item.id)) items.set(item.id, { id: item.id, slug: item.slug });
+      if (items.size === MAX_COMPARE_ITEMS) break;
+    }
+    return { version: COMPARE_SCHEMA_VERSION, items: [...items.values()] };
   } catch {
     return emptyState();
   }
@@ -49,7 +46,7 @@ export function readCompareState(raw: string | null | undefined): CompareState {
 export function serializeCompareState(state: CompareState): string {
   return JSON.stringify({
     version: COMPARE_SCHEMA_VERSION,
-    items: state.items.slice(0, MAX_COMPARE_ITEMS),
+    items: state.items.filter(validRef).slice(0, MAX_COMPARE_ITEMS),
   });
 }
 
@@ -70,7 +67,10 @@ function emit() {
 
 function save(next: CompareState) {
   current = next;
-  try { localStorage.setItem(STORAGE_KEY, serializeCompareState(next)); } catch { /* private mode */ }
+  try {
+    const legacy = otherStoreRows(STORAGE_KEY, "items");
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, items: [...next.items, ...legacy] }));
+  } catch { /* private mode */ }
   emit();
 }
 
@@ -82,15 +82,13 @@ export const compareStore = {
   },
   add(ref: CompareRef): boolean {
     if (!validRef(ref)) return false;
-    const key = `${ref.shop || ""}:${ref.id}`;
-    if (current.items.some((item) => `${item.shop || ""}:${item.id}` === key)) return true;
+    if (current.items.some((item) => item.id === ref.id)) return true;
     if (current.items.length >= MAX_COMPARE_ITEMS) return false;
-    save({ version: COMPARE_SCHEMA_VERSION, items: [...current.items, { id: ref.id, slug: ref.slug, shop: ref.shop }] });
+    save({ version: COMPARE_SCHEMA_VERSION, items: [...current.items, { id: ref.id, slug: ref.slug }] });
     return true;
   },
   remove(ref: Pick<CompareRef, "id" | "shop">) {
-    const key = `${ref.shop || ""}:${ref.id}`;
-    save({ version: COMPARE_SCHEMA_VERSION, items: current.items.filter((item) => `${item.shop || ""}:${item.id}` !== key) });
+    if (isStoreShop(ref.shop)) save({ version: COMPARE_SCHEMA_VERSION, items: current.items.filter(item => item.id !== ref.id) });
   },
   clear() {
     if (!current.items.length) return;

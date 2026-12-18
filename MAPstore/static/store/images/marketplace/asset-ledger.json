@@ -126,8 +126,8 @@
       "alt": "",
       "decorative": true,
       "visible_status_text": {
-        "en": "Merchant has not provided a product image",
-        "zh_cn": "商家暂未提供商品图片"
+        "en": "Product image unavailable",
+        "zh_cn": "暂无商品图片"
       },
       "not_product_photography": true,
       "pages": ["Shopfront ProductCard", "Shopfront ProductPage", "Shopfront store and search listings"],

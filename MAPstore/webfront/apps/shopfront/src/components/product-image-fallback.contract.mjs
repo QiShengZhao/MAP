@@ -13,8 +13,8 @@ assert.ok(asset, "product fallback must be recorded in the visual asset ledger")
 assert.equal(asset.generation.generator, "built-in imagegen");
 assert.equal(asset.generation.review_status, "approved-for-honest-fallback");
 assert.equal(asset.decorative, true);
-assert.equal(asset.visible_status_text.en, "Merchant has not provided a product image");
-assert.equal(asset.visible_status_text.zh_cn, "商家暂未提供商品图片");
+assert.equal(asset.visible_status_text.en, "Product image unavailable");
+assert.equal(asset.visible_status_text.zh_cn, "暂无商品图片");
 assert.ok(fs.existsSync(path.join(appRoot, "public", asset.source.file)));
 for (const derivative of asset.derivatives) {
   assert.equal(derivative.format, "avif");

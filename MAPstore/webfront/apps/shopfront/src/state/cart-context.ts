@@ -11,8 +11,8 @@ interface CartValue {
   groups: CartGroup[];
   acceptReview: (review: CartReview) => void;
   consume: (purchased: PendingCheckoutItem[]) => void;
-  /** Add to the seller/currency group; checkout selects one group explicitly. */
-  add: (p: Product, qty?: number, variant?: ProductVariant, shop?: string, customization?: Record<string, string>, contentSourceToken?: string, shopName?: string) => boolean;
+  /** Add to the currency group; checkout selects one group explicitly. */
+  add: (p: Product, qty?: number, variant?: ProductVariant, shop?: string, customization?: Record<string, string>, contentSourceToken?: string) => boolean;
   remove: (id: string) => void;
   setQty: (id: string, qty: number) => void;
   clear: () => void;

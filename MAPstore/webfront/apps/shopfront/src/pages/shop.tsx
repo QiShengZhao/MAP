@@ -7,7 +7,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { useI18n } from "@/i18n";
 import { localizedMarkets } from "@/i18n/markets";
 import { useCart } from "@/state/cart";
-import { useCartSeller } from "@/state/cart-seller";
+import { STORE_SLUG } from "@/lib/single-store";
 import { CartGroupHeading, CartLines } from "@/components/cart-lines";
 import { shouldTrackCurrentProductView, trackFunnel } from "@/api/track";
 import { useUI } from "@/state/ui";
@@ -15,7 +15,7 @@ import { useSeo } from "@/seo/useSeo";
 import { pageUrl } from "@/seo/site";
 import { buildProductLd, buildBreadcrumbLd } from "@/seo/schema";
 import {
-  useMarketplaceProducts, useAskProductQuestion, useCategories, useCreateReview, useProduct, useProducts, useSellerShop,
+  useMarketplaceProducts, useAskProductQuestion, useCategories, useCreateReview, useProduct, useProducts,
   useProductQa, useReviewableItems, useReviews, useSession, useWishlist, useSavedSearches, useSavedSearchMutations,
 } from "@/api/hooks";
 import { shopApi, ShopApiError } from "@/api/client";
@@ -47,11 +47,10 @@ import {
 } from "@/components/ui";
 import { CartReviewPanel, useCartReview } from "@/components/cart-review";
 import { checkoutGroup, checkoutPath } from "@/lib/cart-groups";
-import { productShop } from "@/lib/product-seller";
+import { isStoreProduct } from "@/lib/product-seller";
 import { CatalogControls, catalogParams, withoutCatalogFilters } from "@/components/catalog-controls";
 import { offerSelection } from "@/lib/offer-selection";
 import { variantForOptions, variantGallery } from "@/lib/variant-selection";
-import { ProductOffers } from "@/components/offers";
 import { CartDeliveryEstimate, DeliveryEstimate, DestinationPicker } from "@/components/shopping";
 import { useShippingQuote } from "@/api/shipping-quote";
 import { hasKnownShippingFee, hasServerQuoteId, hasServerQuoteSnapshot, isShippingQuoteReady, isShippingUnavailableError, shippingQuoteItems } from "@/lib/shipping-quote";
@@ -60,7 +59,7 @@ import { useAnalyticsConsent } from "@/state/analytics-consent";
 import { StickyBar } from "@/components/experience";
 import {
   ArrowRight, Bookmark, Eye, EyeOff, LockKeyhole, Mail, Package, ShieldCheck, UserRound, X,
-  Store, ShoppingCart, ChevronDown, ImageOff,
+  ShoppingCart, ChevronDown, ImageOff,
   CheckCircle2,
   CircleCheckBig,
   Heart,
@@ -123,12 +122,13 @@ function CompareLink() {
   return <Link to="/compare" className="btn-ghost shrink-0">{t("compare.title")}{items.length ? ` (${items.length})` : ""}</Link>;
 }
 
-function CompareButton({ product, shop }: { product: Product; shop?: string }) {
+function CompareButton({ product }: { product: Product }) {
   const { t } = useI18n();
   const { items } = useCompare();
-  const ref: CompareRef = { id: product.id, slug: product.slug, shop: productShop(product, shop) };
-  const selected = items.some((item) => item.id === ref.id && (item.shop || "") === (ref.shop || ""));
+  const ref: CompareRef = { id: product.id, slug: product.slug };
+  const selected = items.some((item) => item.id === ref.id);
   const [full, setFull] = useState(false);
+  if (!isStoreProduct(product)) return null;
   const toggle = () => {
     setFull(false);
     if (selected) {
@@ -147,13 +147,14 @@ function CompareButton({ product, shop }: { product: Product; shop?: string }) {
   );
 }
 
-function ProductGridWithCompare({ items, shop }: { items: Product[]; shop?: string }) {
+function ProductGridWithCompare({ items }: { items: Product[] }) {
+  items = items.filter(product => isStoreProduct(product));
   return (
     <div className="marketplace-catalog-grid" data-product-count={items.length}>
       {items.map((product) => (
-        <div key={`${product.seller?.tenant_id ?? "platform"}:${product.id}`} className="min-w-0">
-          <ProductCard p={product} shop={shop} />
-          <CompareButton product={product} shop={shop} />
+        <div key={product.id} className="min-w-0">
+          <ProductCard p={product} />
+          <CompareButton product={product} />
         </div>
       ))}
     </div>
@@ -283,16 +284,16 @@ function ProductGallery({ images, name }: { images: string[]; name: string }) {
 export function ProductPage() {
   const { slug } = useParams();
   const [params, setParams] = useSearchParams();
-  const shop = params.get("shop") || "";
+  const shop = STORE_SLUG;
   const contentSourceToken = params.get("content_source") || "";
   const { t, lang } = useI18n();
-  const { data: p, isLoading, isError, error, refetch } = useProduct(slug, shop || undefined);
-  const sellerShopQuery = useSellerShop(shop, lang);
-  const reviewsQuery = useReviews(slug, shop || undefined);
+  const { data: product, isLoading, isError, error, refetch } = useProduct(slug, shop);
+  const p = product && isStoreProduct(product) ? product : undefined;
+  const reviewsQuery = useReviews(slug, shop);
   const reviewFeed = reviewsQuery.isSuccess ? reviewsQuery.data : undefined;
   const reviews = reviewFeed?.reviews;
-  const { data: qa } = useProductQa(slug, shop || undefined);
-  const askQuestion = useAskProductQuestion(slug, shop || undefined);
+  const { data: qa } = useProductQa(slug, shop);
+  const askQuestion = useAskProductQuestion(slug, shop);
   const { add, notice } = useCart();
   const { openCart } = useUI();
   const navigate = useNavigate();
@@ -325,7 +326,7 @@ export function ProductPage() {
   }, [selectedVariant?.id, maxQty]);
 
   useEffect(() => { setQty(1); }, [p?.id]);
-  useEffect(() => { if (p?.id) shoppingStore.view({ id: p.id, shop: shop || undefined }); }, [p?.id, shop]);
+  useEffect(() => { if (p?.id) shoppingStore.view({ id: p.id }); }, [p?.id]);
 
   useSeo({
     title: p?.name,
@@ -334,7 +335,7 @@ export function ProductPage() {
     type: "product",
     jsonLd: p
       ? [
-          buildProductLd(p, pageUrl(`/product/${p.slug ?? p.id}${shop ? `?shop=${encodeURIComponent(shop)}` : ""}`)),
+          buildProductLd(p, pageUrl(`/product/${encodeURIComponent(p.slug || p.id)}`)),
           buildBreadcrumbLd([
             { label: t("nav.home"), to: "/" },
             { label: t("nav.shop"), to: "/shop" },
@@ -347,7 +348,6 @@ export function ProductPage() {
   const imgs = combinationUnavailable || requestedVariantUnavailable ? [] : variantGallery(p, selectedVariant);
   const rating = reviewFeed?.summary?.average ?? 0;
   const ratingCount = reviewFeed?.summary?.count ?? 0;
-  const seller = p?.seller?.store_slug && p.seller.store_name ? p.seller : sellerShopQuery.data;
 
   // 必须声明在下面的早退之前——hooks 不能条件调用。依赖 p?.id 而非 p，
   // 避免 react-query 后台重取返回新对象引用时重复上报同一次浏览。
@@ -402,11 +402,11 @@ export function ProductPage() {
   const unavailable = requestedVariantUnavailable || combinationUnavailable ? t("offers.unavailable") : t("common.outOfStock");
   const purchase = (checkout = false) => {
     if (!selectedInStock) return;
-    if (!add(p, qty, selectedVariant, shop, customization, contentSourceToken, seller?.store_name)) {
+    if (!add(p, qty, selectedVariant, shop, customization, contentSourceToken)) {
       purchaseActions.current?.scrollIntoView({ block: "center" });
       return;
     }
-    if (checkout) navigate(checkoutPath(productShop(p, shop), p.currency));
+    if (checkout) navigate(checkoutPath(shop, p.currency));
     else openCart();
   };
 
@@ -417,17 +417,6 @@ export function ProductPage() {
         <ProductGallery key={JSON.stringify([p.id, shop, selectedVariant?.id])} images={imgs} name={p.name} />
         <div className="marketplace-product-panel">
           <h1 data-pdp-title className="marketplace-product-title" dir="auto">{p.name}</h1>
-          {seller?.store_slug && seller.store_name && (
-            <Link
-              to={`/shop/${encodeURIComponent(seller.store_slug)}`}
-              data-seller-link={seller.store_slug}
-              data-pdp-seller
-              className="pdp-seller"
-            >
-              <Store size={17} aria-hidden="true" />
-              <bdi>{seller.store_name}</bdi>
-            </Link>
-          )}
           {rating > 0 && ratingCount > 0 && (
             <a href="#pdp-reviews" className="pdp-rating" data-review-summary="published" data-review-count={ratingCount}>
               <RatingStars value={rating} />
@@ -444,10 +433,10 @@ export function ProductPage() {
               {selectedInStock ? (lowStock ? t("product.lowStock", { n: availableStock }) : t("product.cardAvailable")) : unavailable}
             </span>
           </div>
-          {requestedVariantUnavailable && <p className="text-sm text-err" role="alert">{t("offers.variantUnavailable")} <button type="button" className="underline" onClick={() => { const next = new URLSearchParams(params); next.delete("variant"); setSelectedVariantId(""); setSelectedOptions(null); setParams(next, {replace:true}); }}>{t("offers.resetVariant")}</button></p>}
+          {requestedVariantUnavailable && <p className="text-sm text-err" role="alert">{t("offers.variantUnavailable")} <button type="button" className="underline" onClick={() => { const next = new URLSearchParams(params); next.delete("variant"); next.delete("shop"); setSelectedVariantId(""); setSelectedOptions(null); setParams(next, {replace:true}); }}>{t("offers.resetVariant")}</button></p>}
           {(!p.sale_policy?.kind || p.sale_policy.kind === "physical") && !requestedVariantUnavailable && !combinationUnavailable && (
             <div className="marketplace-product-delivery-summary" data-pdp-delivery-summary>
-              <DeliveryEstimate productId={p.id} variantId={selectedVariant?.id} quantity={qty} shop={shop || undefined} inStock={selectedInStock} currency={p.currency} />
+              <DeliveryEstimate productId={p.id} variantId={selectedVariant?.id} quantity={qty} inStock={selectedInStock} currency={p.currency} />
             </div>
           )}
 
@@ -503,7 +492,7 @@ export function ProductPage() {
                 <Plus className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <CompareButton product={p} shop={shop} />
+            <CompareButton product={p} />
             <button
               type="button"
               aria-label={has(p.id) ? t("product.wishRemove") : t("product.wishSave")}
@@ -527,11 +516,9 @@ export function ProductPage() {
             <SupportLink productId={p.id} />
             <Link to="/policy/returns" className="link-action">{t("policy.returns")}</Link>
           </div>
-          {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && <div className="marketplace-product-offer-summary" data-pdp-offer-summary><ProductOffers key={`${p.id}:${selectedVariant?.id || ""}`} productId={p.id} shop={shop} variantId={selectedVariant?.id} /></div>}
 
           <div className="pdp-details">
             {p.description && <Accordion title={t("product.details")} defaultOpen>
-              <p className="mb-1 text-xs text-ink-faint">{t("product.merchantInfo")}</p>
               <p className="whitespace-pre-line">{p.description}</p>
             </Accordion>}
             <Accordion title={t("product.shipping")}>
@@ -570,7 +557,7 @@ export function ProductPage() {
               <Accordion title={t("product.related")}>
                 <div className="flex flex-wrap gap-2">
                   {p.model.relations.map((relation) => (
-                    <Link key={`${relation.kind}-${relation.to_id}`} to={`/product/${relation.to_id}${shop ? `?shop=${encodeURIComponent(shop)}` : ""}`}
+                    <Link key={`${relation.kind}-${relation.to_id}`} to={`/product/${encodeURIComponent(relation.to_id)}`}
                       className="chip text-xs">
                       {relation.kind}: {relation.to_id}
                     </Link>
@@ -666,7 +653,7 @@ function AskQuestion({ productId, shop, mutation }: {
       event.preventDefault();
       const value = question.trim();
       if (!value) return;
-      mutation.mutate({ product_id: productId, question: value, shop: shop || undefined });
+      mutation.mutate({ product_id: productId, question: value, shop });
       setQuestion("");
     }}>
       <label className="font-medium text-ink" htmlFor="product-question">{t("product.askTitle")}</label>
@@ -790,12 +777,12 @@ export function ComparePage() {
   const { items } = useCompare();
   const queries = useQueries({
     queries: items.map((item) => ({
-      queryKey: ["compare-product", item.id, item.slug, item.shop, lang],
-      queryFn: () => shopApi.getProduct(item.slug || item.id, item.shop || undefined),
+      queryKey: ["compare-product", item.id, STORE_SLUG, lang],
+      queryFn: () => shopApi.getProduct(item.id, STORE_SLUG),
       retry: false,
     })),
   });
-  const products = queries.map((query) => query.data as Product | undefined);
+  const products = queries.map(({ data }, i) => data?.id === items[i].id && isStoreProduct(data) ? data : undefined);
   const loading = queries.some((query) => query.isLoading);
   const remove = (item: CompareRef) => compareStore.remove(item);
   const rows: Array<{ label: string; value: (product?: Product) => ReactNode }> = [
@@ -831,7 +818,7 @@ export function ComparePage() {
       },
     },
     {
-      label: t("compare.merchantDescription"),
+      label: t("product.description"),
       value: (product) => product?.description || compareUnknown(t),
     },
   ];
@@ -861,7 +848,14 @@ export function ComparePage() {
                 <th scope="col" className="w-40 p-4 font-medium text-ink-dim">{t("compare.facts")}</th>
                 {items.map((item, index) => {
                   const product = products[index];
-                  return <th scope="col" key={`${item.shop}:${item.id}`} className="min-w-48 p-4 align-top"><div className="flex items-start justify-between gap-2"><Link to={`/product/${product?.slug || item.slug || item.id}${item.shop ? `?shop=${encodeURIComponent(item.shop)}` : ""}`} className="font-sans text-lg font-semibold text-ink hover:text-action-700">{product?.name || item.id}</Link><button type="button" className="text-xs text-ink-faint hover:text-err" onClick={() => remove(item)} aria-label={t("compare.removeProduct", { value: product?.name || item.id })}>×</button></div>{queries[index].isError && <p className="mt-2 text-xs text-err">{t("compare.unavailable")}</p>}</th>;
+                  return <th scope="col" key={item.id} className="min-w-48 p-4 align-top">
+                    <div className="flex items-start justify-between gap-2">
+                      {product
+                        ? <Link to={`/product/${encodeURIComponent(product.slug || product.id)}`} className="font-sans text-lg font-semibold text-ink hover:text-action-700">{product.name}</Link>
+                        : <span className="text-xs text-err">{t("compare.unavailable")}</span>}
+                      <button type="button" className="text-xs text-ink-faint hover:text-err" onClick={() => remove(item)} aria-label={t("compare.removeProduct", { value: product?.name || item.id })}>×</button>
+                    </div>
+                  </th>;
                 })}
               </tr>
             </thead>
@@ -899,7 +893,6 @@ export function CartPage() {
         </EmptyState>
       ) : (
         <>
-          {groups.length > 1 && <p className="text-sm text-ink-dim">{t("cart.groupHint")}</p>}
           <CartReviewPanel review={cartReview} />
           {groups.map(group => <section key={group.key} className="cart-group">
             <div className="min-w-0">
@@ -911,10 +904,10 @@ export function CartPage() {
                 <span>{t("cart.subtotal")}</span>
                 <strong>{money(group.subtotalCents, group.currency)} {group.currency}</strong>
               </div>
-              <CartDeliveryEstimate items={group.items} shop={group.shop || undefined} currency={group.currency} />
+              <CartDeliveryEstimate items={group.items} currency={group.currency} />
               <button type="button" className="btn-primary mt-4 w-full" data-action="checkout-group"
-                onClick={() => navigate(checkoutPath(group.shop, group.currency))}>
-                {t(groups.length === 1 ? "cart.checkout" : "cart.checkoutGroup")}<ArrowRight size={18} aria-hidden="true" className="rtl:rotate-180" />
+                onClick={() => navigate(checkoutPath("", group.currency))}>
+                {t("cart.checkout")}<ArrowRight size={18} aria-hidden="true" className="rtl:rotate-180" />
               </button>
             </div>
           </section>)}
@@ -932,12 +925,11 @@ export function CheckoutPage() {
   const { items: allItems, groups, consume } = useCart();
   const [checkoutParams] = useSearchParams();
   const selectedGroup = checkoutGroup(groups, checkoutParams.get("group"));
-  const sellerName = useCartSeller(selectedGroup);
   const items = selectedGroup?.items ?? [];
   const itemCount = items.reduce((count, item) => count + item.qty, 0);
   const subtotalCents = selectedGroup?.subtotalCents ?? 0;
   const currency = selectedGroup?.currency ?? "";
-  const shop = selectedGroup?.shop ?? "";
+  const shop = STORE_SLUG;
   const cartReview = useCartReview(items);
   const cartReviewReady = cartReview.isSuccess && !cartReview.isFetching && cartReview.data.every(row => !row.issue);
   const checkoutRevision = JSON.stringify([selectedGroup?.key, items.map(i => [i.id, i.qty, i.price_cents, i.customization])]);
@@ -983,7 +975,7 @@ export function CheckoutPage() {
   const checkoutMarkets = localizedMarkets(lang);
   const quote = useShippingQuote({
     country,
-    shop: shop || undefined,
+    shop,
     lines: quoteLines,
     revision: `${currency}:${subtotalCents}`,
     currency,
@@ -1007,7 +999,7 @@ export function CheckoutPage() {
     // from a language, shipping zone, or a previously selected provider.
     queryKey: ["checkout-payment-methods", country, paymentCurrency, shop, quoteItems],
     queryFn: () => shopApi.getPaymentMethods(
-      country, paymentCurrency, shop || undefined, quoteItems),
+      country, paymentCurrency, shop, quoteItems),
     enabled: country.length === 2 && paymentCurrency.length === 3 && items.length > 0,
     retry: false,
   });
@@ -1040,7 +1032,6 @@ export function CheckoutPage() {
     ...(item.variant_id ? { variant_id: item.variant_id } : {}),
     qty: item.qty,
     currency: item.currency,
-    ...(item.shop ? { shop: item.shop } : {}),
   }));
   const cartFingerprint = checkoutIntentFingerprint(cartIntentItems);
   const checkoutFingerprint = `${cartFingerprint}|${country}`;
@@ -1156,7 +1147,7 @@ export function CheckoutPage() {
           <p className="mt-2 text-ink-dim">#{order?.order_no}</p>
           <div className="mt-6 flex justify-center gap-3">
             <Link to="/orders" className="btn-outline">{t("account.orders")}</Link>
-            {allItems.length > 0 && <Link to="/cart" className="btn-outline">{t("cart.reviewGroups")}</Link>}
+            {allItems.length > 0 && <Link to="/cart" className="btn-outline">{t("cart.back")}</Link>}
             <Link to="/shop" className="btn-primary">{t("nav.shop")}</Link>
           </div>
         </Container>
@@ -1214,7 +1205,7 @@ export function CheckoutPage() {
       },
       items: items.map((i) => ({ product_id: i.productId, variant_id: i.variant_id, qty: i.qty, customization: i.customization })),
       currency,
-      shop: shop || undefined,
+      shop,
       quote_id: quote.data.quote_id,
       quote_snapshot: quote.data.quote_snapshot,
     };
@@ -1231,19 +1222,11 @@ export function CheckoutPage() {
       // Persist references before leaving this origin. This envelope contains
       // no address, email, prices, tax, or stock facts and survives provider
       // navigation even if the create response is interrupted afterwards.
-      const pendingItems: PendingCheckoutItem[] = items.map((item) => ({
-        product_id: item.productId,
-    ...(item.cart_revision ? { cart_revision: item.cart_revision } : {}),
-        ...(item.variant_id ? { variant_id: item.variant_id } : {}),
-        qty: item.qty,
-        currency: item.currency,
-        ...(item.shop ? { shop: item.shop } : {}),
-      }));
       pendingCheckoutStore.save({
         version: 2,
         idempotency_key: attemptKey.current,
         destination_country: country,
-        items: pendingItems,
+        items: cartIntentItems,
       });
       const created = await shopApi.createOrder(payload, attemptKey.current);
       if (created.guest_token) guestOrderStore.save(created.order_no, created.guest_token);
@@ -1332,18 +1315,18 @@ export function CheckoutPage() {
       {pendingBanner}
       {conflictBanner}
       {items.length === 0 ? (
-        <EmptyState title={t(allItems.length ? "cart.selectGroup" : "cart.empty")}>
-          <Link to={allItems.length ? "/cart" : "/shop"} className="btn-primary mt-4">{t(allItems.length ? "cart.reviewGroups" : "nav.shop")}</Link>
+        <EmptyState title={t(allItems.length ? "cart.title" : "cart.empty")}>
+          <Link to={allItems.length ? "/cart" : "/shop"} className="btn-primary mt-4">{t(allItems.length ? "cart.back" : "nav.shop")}</Link>
         </EmptyState>
       ) : (
         <form className="checkout-layout" onSubmit={submit}>
           <div className="checkout-basket">
             <details className="checkout-card" data-checkout-summary key={selectedGroup?.key}>
               <summary>
-                <Store size={21} aria-hidden="true" />
+                <ShoppingCart size={21} aria-hidden="true" />
                 <span data-currency-role="payment">
-                  <strong><bdi>{sellerName}</bdi></strong>
-                  <span>{t("cart.itemCount", { count: itemCount })} · <bdi>{currency}</bdi></span>
+                  <strong><bdi>{currency}</bdi></strong>
+                  <span>{t("cart.itemCount", { count: itemCount })}</span>
                 </span>
                 <span className="checkout-subtotal">
                   <span>{t("cart.subtotal")}</span>
@@ -1548,13 +1531,14 @@ function searchEvidence(product: Product, query: string, lang: string, t: (key: 
 }
 
 function SearchResultGrid({ items, query, lang, t, region = "results", showEvidence = true }: { items: Product[]; query: string; lang: string; t: (key: string, vars?: Record<string, any>) => string; region?: "results" | "recommendations"; showEvidence?: boolean }) {
+  items = items.filter(product => isStoreProduct(product));
   const sparse = items.length > 0 && items.length <= 2;
   return (
     <div className={sparse ? "search-result-grid search-result-grid--sparse" : "search-result-grid marketplace-catalog-grid"} data-search-region={region} data-search-density={sparse ? "sparse" : "full"} data-search-count={items.length} data-product-count={items.length}>
       {items.map((product) => {
         const evidence = searchEvidence(product, query, lang, t);
         return (
-          <div key={`${product.seller?.tenant_id ?? "platform"}:${product.id}`} className="min-w-0">
+          <div key={product.id} className="min-w-0">
             <ProductCard p={product} searchQuery={query} />
             {showEvidence && <div className="px-1 pt-2 text-[11px] leading-4 text-ink-faint" role="note">
               <p>{evidence.reason}</p>
@@ -1625,6 +1609,7 @@ export function SearchPage() {
     const updated = new URLSearchParams(params);
     if (query) updated.set("q", query); else updated.delete("q");
     updated.delete("page");
+    updated.delete("shop");
     setParams(updated);
   };
   const remove = (condition: DiscoveryCondition) => {
@@ -1687,7 +1672,7 @@ export function SearchPage() {
       ) : data?.items.length ? (
         <section aria-label={t("search.resultsRegion")} data-search-state="results" data-search-region="results" data-result-count={data.total}>
           <SearchResultGrid items={data.items} query={q} lang={lang} t={t} />
-          {data.items.length <= 2 && <div className="search-results-end" data-search-end="results"><p>{t("search.resultsEnd", { count: data.items.length })}</p><div className="search-results-end-links"><Link to="/shop?sort=new">{t("search.browseCatalog")}</Link><Link to="/shops">{t("search.browseMerchants")}</Link></div></div>}
+          {data.items.length <= 2 && <div className="search-results-end" data-search-end="results"><p>{t("search.resultsEnd", { count: data.items.length })}</p><div className="search-results-end-links"><Link to="/shop?sort=new">{t("search.browseCatalog")}</Link></div></div>}
         </section>
       ) : q ? (
         <div data-search-state="empty">
@@ -1705,7 +1690,6 @@ export function SearchPage() {
             <div className="mt-5 flex flex-wrap gap-2" aria-label={t("search.recoveryActions")}>
               {hasSearchFilters && <button type="button" className="btn-outline" onClick={clearSearchFilters}>{t("search.clearFilters")}</button>}
               <Link to="/shop" className="chip bg-white">{t("search.browseCategories")}</Link>
-              <Link to="/shops" className="chip bg-white">{t("search.browseMerchants")}</Link>
             </div>
             </div>
           </section>
@@ -1716,7 +1700,7 @@ export function SearchPage() {
               <h3 id="search-recommendations-title" className="mb-2 font-sans text-2xl font-semibold text-ink">{t(serverSuggestions.length ? "search.recommendationsTitle" : "search.catalogBrowseTitle")}</h3>
               <p className="mb-5 text-sm text-ink-dim">{serverSuggestions.length ? t("search.serverSuggestions") : t("search.catalogBrowseSub")}</p>
               <SearchResultGrid items={recommendationItems} query="" lang={lang} t={t} region="recommendations" showEvidence={false} />
-              {recommendationItems.length <= 2 && <div className="search-results-end" data-search-end="recommendations"><p>{t("search.recommendationsEnd", { count: recommendationItems.length })}</p><div className="search-results-end-links"><Link to="/shop?sort=rating">{t("search.browseCatalog")}</Link><Link to="/shops">{t("search.browseMerchants")}</Link></div></div>}
+              {recommendationItems.length <= 2 && <div className="search-results-end" data-search-end="recommendations"><p>{t("search.recommendationsEnd", { count: recommendationItems.length })}</p><div className="search-results-end-links"><Link to="/shop?sort=rating">{t("search.browseCatalog")}</Link></div></div>}
             </section>
           ) : null}
         </div>
@@ -2108,11 +2092,12 @@ function SupportLink({ productId, orderId }: { productId?: string; orderId?: str
   const { t } = useI18n();
   const location = useLocation();
   const query = new URLSearchParams(location.search);
+  query.delete("shop");
   const destination = supportLink({ channel: "merchant", product_id: productId, order_id: orderId });
   new URLSearchParams(destination.split("?")[1]).forEach((value, key) => query.set(key, value));
   return (
     <Link className="link-action inline-flex items-center gap-2 py-2 text-sm" to={`${location.pathname}?${query}`}>
-      {t("merchant.contactSeller")}
+      {t("support.messages")}
     </Link>
   );
 }

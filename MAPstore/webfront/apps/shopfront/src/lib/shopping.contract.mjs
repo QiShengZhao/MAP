@@ -7,16 +7,18 @@ const { shoppingStore, parseShoppingState, normalizeSavedSearch } = await import
 assert.deepEqual(parseShoppingState("not json").recent, []);
 assert.deepEqual(parseShoppingState('{"version":2,"recent":[{"id":"x"}]}').recent, []);
 assert.deepEqual(parseShoppingState('{"version":1,"recent":[null,{},7],"country":"<script>"}').recent, []);
+cache.set("mapshop_shopping_v1", JSON.stringify({version: 1, recent:[{ id: "foreign", shop: "alpha" }]}));
+assert.deepEqual(parseShoppingState(cache.get("mapshop_shopping_v1")).recent, []);
 shoppingStore.view({ id: "same-id", shop: "alpha" });
-shoppingStore.view({ id: "same-id", shop: "beta" });
-assert.equal(shoppingStore.getSnapshot().recent.length, 2, "different sellers must remain separate");
-shoppingStore.view({ id: "same-id", shop: "alpha" });
-assert.equal(shoppingStore.getSnapshot().recent[0].shop, "alpha");
-assert.equal(shoppingStore.getSnapshot().recent.length, 2);
+assert.deepEqual(shoppingStore.getSnapshot().recent, []);
+shoppingStore.view({ id: "same-id", shop: "platform" });
+shoppingStore.view({ id: "same-id", shop: "self" });
+assert.deepEqual(shoppingStore.getSnapshot().recent, [{id: "same-id"}]);
+assert.ok(JSON.parse(cache.get("mapshop_shopping_v1")).recent.some(row => row.id === "foreign"));
 for (let i = 0; i < 20; i++) shoppingStore.view({ id: `p${i}` });
 assert.equal(shoppingStore.getSnapshot().recent.length, 12);
 assert.equal(shoppingStore.getSnapshot().recent[0].id, "p19");
-const saved = normalizeSavedSearch("category=home&page=8&q=desk&sort=price_asc&redirect=https://example.com");
+const saved = normalizeSavedSearch("category=home&page=8&q=desk&shop=old-store&sort=price_asc&redirect=https://example.com");
 assert.equal(saved, "q=desk&sort=price_asc&category=home");
 shoppingStore.saveSearch({ query: "desk", search: saved });
 shoppingStore.setCountry("US");
@@ -24,6 +26,7 @@ assert.equal(parseShoppingState(cache.get("mapshop_shopping_v1")).searches[0].se
 assert.equal(parseShoppingState(cache.get("mapshop_shopping_v1")).country, "US");
 shoppingStore.clearRecent();
 assert.equal(shoppingStore.getSnapshot().recent.length, 0);
+assert.deepEqual(JSON.parse(cache.get("mapshop_shopping_v1")).recent, [{id: "foreign", shop: "alpha"}]);
 assert.equal(shoppingStore.getSnapshot().searches.length, 1, "clearing history must preserve saved searches");
 shoppingStore.removeSearch(saved);
 assert.equal(shoppingStore.getSnapshot().searches.length, 0);
@@ -36,7 +39,7 @@ assert.equal(catalogParams(new URLSearchParams("q=" + "x".repeat(200))).q.length
 const event = new Event("storage"); Object.assign(event, { key: null, newValue: null }); window.dispatchEvent(event);
 assert.equal(shoppingStore.getSnapshot().country, "");
 assert.equal(shoppingStore.getSnapshot().recent.length, 0);
-console.log("marketplace shopping state: seller isolation, restore, capacity, storage failure, filters and clearing passed");
+console.log("shopping state: legacy store isolation, restore, capacity, storage failure, filters and clearing passed");
 
 assert.equal(normalizeSavedSearch("q=keyboard&currency=EUR&page=9"), "q=keyboard&currency=EUR");
 assert.equal(catalogParams(new URLSearchParams('in_stock=true&min_rating=4')).in_stock, true);

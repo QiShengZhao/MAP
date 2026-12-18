@@ -78,7 +78,7 @@ export function SelfOperatedBrandMasthead({ brand, count }: { brand: SelfOperate
   return <section className="self-store-masthead" data-self-brand={brand.id} style={style}>
     <img className="self-store-masthead-art" src={ART[brand.art]} alt="" aria-hidden="true" />
     <div className="self-store-masthead-copy">
-      <Link to="/shops" className="self-store-back">{t("market.merchants")} <span aria-hidden="true">↗</span></Link>
+      <Link to="/shop" className="self-store-back">{t("nav.shop")} <span aria-hidden="true">↗</span></Link>
       <p>{t(`${brand.copyKey}.eyebrow`)}</p>
       <p className="self-store-brand-name" lang="en" dir="ltr">{brand.name}</p>
       <h2>{t(`${brand.copyKey}.title`)}</h2>

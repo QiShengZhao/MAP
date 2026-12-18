@@ -1,6 +1,7 @@
 import type { Product } from "../api/types";
-/** One canonical seller key for cards, comparison and cart. */
-export function productShop(p: Pick<Product, "seller">, explicitShop?: string) {
-  const shop = explicitShop ?? p.seller?.store_slug ?? "";
-  return shop === "platform" || shop === "self" ? "" : shop;
+import { isStoreShop } from "./single-store.ts";
+
+/** A route override cannot make a product from another store eligible. */
+export function isStoreProduct(p: Pick<Product, "seller">, explicitShop?: string) {
+  return isStoreShop(explicitShop) && isStoreShop(p.seller?.store_slug);
 }

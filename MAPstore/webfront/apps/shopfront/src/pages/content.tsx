@@ -468,7 +468,7 @@ export function WishlistPage() {
       )}
       {products.length > 0 && (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-          {products.map(p => <ProductCard key={p.id} p={p} shop={p.seller?.store_slug} />)}
+          {products.map(p => <ProductCard key={p.id} p={p} />)}
         </div>
       )}
     </Container>

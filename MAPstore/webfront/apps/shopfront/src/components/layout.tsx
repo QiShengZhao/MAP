@@ -60,6 +60,7 @@ export function SearchBox() {
         const params = new URLSearchParams(pathname === "/search" ? currentSearch : "");
         params.set("q", q.trim());
         params.delete("page");
+        params.delete("shop");
         setQ(q.trim());
         // Release the on-screen keyboard before presenting the result list.
         e.currentTarget.querySelector("input")?.blur();
@@ -217,7 +218,6 @@ function MobileNav({ categoriesFirst, onClose }: { categoriesFirst: boolean; onC
   const links = [
     { to: "/", label: t("nav.home") },
     { to: "/shop", label: t("nav.shop") },
-    { to: "/shops", label: t("market.merchants") },
     { to: "/shop?sort=new", label: t("shop.sortNew") },
     { to: "/shop?sort=rating", label: t("shop.sortRating") },
     { to: "/compare", label: t("compare.title") },
@@ -284,7 +284,7 @@ export function Header() {
   const closeMenu = useCallback(() => setMobile(null), []);
   useEffect(closeMenu, [closeMenu, location.key]);
   const checkout = /^\/checkout\/?$/.test(location.pathname);
-  const browsing = /^\/(?:shop(?:\/[^/]+)?|shops|search|c\/[^/]+|sale|kits|wishlist|compare)?\/?$/.test(location.pathname);
+  const browsing = /^\/(?:shop|search|c\/[^/]+|sale|kits|wishlist|compare)?\/?$/.test(location.pathname);
   const [elevated, setElevated] = useState(false);
   useEffect(() => {
     const onScroll = () => setElevated(window.scrollY > 8);
@@ -293,7 +293,7 @@ export function Header() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
   const navLinks = [
-    { to: "/shops", label: t("market.merchants") },
+    { to: "/shop", label: t("nav.shop") },
     { to: "/shop?sort=new", label: t("shop.sortNew") },
     { to: "/sale", label: t("sale.title") },
     { to: "/shop?sort=rating", label: t("shop.sortRating") },
@@ -402,13 +402,12 @@ export function CartDrawer({ fallbackFocusRef }: { fallbackFocusRef?: RefObject<
             <p className="py-12 text-center text-ink-dim">{t("cart.empty")}</p>
           ) : (
             <div className="cart-drawer-groups space-y-6">
-              {!single && <p className="text-sm text-ink-dim">{t("cart.groupHint")}</p>}
               {groups.map(group => <section key={group.key} className="cart-drawer-group">
                 <CartGroupHeading group={group} drawer />
                 <CartLines group={group} onFollow={() => setCartOpen(false)} />
                 {!single && <>
                   <div className="cart-subtotal"><span>{t("cart.subtotal")}</span><strong>{money(group.subtotalCents, group.currency)}</strong></div>
-                  <button type="button" className="cart-drawer-group-cta btn-outline w-full" onClick={() => { setCartOpen(false); navigate(checkoutPath(group.shop, group.currency)); }}>{t("cart.checkoutGroup")}</button>
+                  <button type="button" className="cart-drawer-group-cta btn-outline w-full" onClick={() => { setCartOpen(false); navigate(checkoutPath("", group.currency)); }}>{t("cart.checkoutGroup")}</button>
                 </>}
               </section>)}
             </div>
@@ -423,7 +422,7 @@ export function CartDrawer({ fallbackFocusRef }: { fallbackFocusRef?: RefObject<
             <button type="button" className="cart-drawer-primary btn-primary w-full" data-action={single ? "checkout-group" : "review-groups"}
               onClick={() => {
                 setCartOpen(false);
-                navigate(single ? checkoutPath(single.shop, single.currency) : "/cart");
+                navigate(single ? checkoutPath("", single.currency) : "/cart");
               }}>
               {t(single ? "cart.checkout" : "cart.reviewGroups")}<ArrowRight size={18} className="rtl:rotate-180" aria-hidden="true" />
             </button>

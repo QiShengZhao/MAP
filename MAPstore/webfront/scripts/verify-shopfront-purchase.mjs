@@ -7,8 +7,8 @@ import { chromium } from "playwright";
 
 const base = new URL(process.env.SHOP_UI_BASE || "http://127.0.0.1:5180/store/");
 assert(["localhost", "127.0.0.1"].includes(base.hostname) && base.pathname === "/store/");
-const { SHOP_UI_SELLER: seller, SHOP_UI_PRODUCT: product, SHOP_UI_ALT_PRODUCT: other, SHOP_UI_PLATFORM_PRODUCT: platform } = process.env;
-for (const slug of [seller, product, other, platform]) assert(slug && !/[/?#]/.test(slug), "Set test store and product slugs as described in README");
+const { SHOP_UI_PRODUCT: product, SHOP_UI_ALT_PRODUCT: other, SHOP_UI_PLATFORM_PRODUCT: second } = process.env;
+for (const slug of [product, other, second]) assert(slug && !/[/?#]/.test(slug), "Set the three product slugs as described in README");
 const output = process.env.SHOP_UI_EVIDENCE || await mkdtemp(join(tmpdir(), "shopfront-purchase-"));
 await mkdir(output, { recursive: true });
 const results = [];
@@ -24,7 +24,7 @@ async function purchase(width, height, locale) {
   page.on("response", res => {
     const url = new URL(res.url());
     if (!url.pathname.startsWith("/v1/shop/") || res.status() < 400) return;
-    if (res.status() === 404 && url.pathname === "/v1/shop/storefront/pages/" + seller) return; // undecorated store
+    if (res.status() === 404 && url.pathname === "/v1/shop/storefront/pages/platform") return; // undecorated store
     if (res.status() === 422 && url.pathname === "/v1/shop/quote" && url.searchParams.get("country") === "DE") return;
     errors.push([url.pathname, res.status()]);
   });
@@ -59,36 +59,25 @@ async function purchase(width, height, locale) {
     }), name + " obstructed action " + selector);
   };
   try {
-    await goto("shops");
-    const store = page.locator('.merchant-directory-grid a[href$="/shop/' + seller + '"]');
-    await store.locator(".merchant-directory-preview strong").waitFor();
+    await goto("shop");
     const receipt = page.waitForResponse(res => res.url().endsWith("/analytics-consent") && res.request().method() === "POST");
     await page.locator(".analytics-consent-actions button").last().click();
     assert.equal((await (await receipt).json()).consent, "denied");
     await page.locator(".analytics-consent-panel").waitFor({ state: "hidden" });
-    await capture("directory");
-    await store.click();
     const card = page.locator("main .marketplace-product-card").first();
     await card.waitFor();
-    const sellerName = await page.locator(".merchant-store-identity h1").innerText();
     const firstProduct = (await card.boundingBox()).y;
-    assert(firstProduct < height - 72 && sellerName);
-    assert.equal(await page.locator('form[role="search"]:visible').count(), 1);
-    await capture("shop");
-    await page.locator(".merchant-category-nav > button").click();
-    await page.locator(".merchant-category-dialog[open]").waitFor();
-    await page.keyboard.press("Escape");
-    const search = page.locator(".merchant-store-search input");
+    assert(firstProduct < height - 72);
+    assert.equal(await page.locator('a[href^="/store/shops"],a[href^="/store/shop/"],a[href*="shop="]').count(), 0);
+    await capture("catalog");
+    const search = page.locator('form[role="search"] input[name="q"]');
     const term = await card.locator("h3").innerText();
     await search.fill(term);
     await search.press("Enter");
-    await page.waitForURL(url => url.pathname.endsWith("/shop/" + seller) && url.searchParams.get("q") === term);
-    await page.locator(".merchant-store-search select").selectOption("market");
-    await search.press("Enter");
     await page.waitForURL(url => url.pathname === "/store/search" && url.searchParams.get("q") === term);
-
-    await goto("product/" + product + "?shop=" + seller);
-    assert((await page.locator("[data-pdp-seller]").innerText()).includes(sellerName));
+    await page.locator('[data-search-region="results"] article').first().waitFor();
+    await goto("product/" + product);
+    assert.equal(await page.locator("[data-pdp-seller], [data-pdp-offers]").count(), 0);
     await unknown("destination-required");
     const country = delivery.locator("select");
     await country.selectOption("US");
@@ -114,16 +103,16 @@ async function purchase(width, height, locale) {
     await capture("sticky");
     await page.locator(sticky).click();
     await drawer.waitFor();
-    assert((await drawer.locator(".cart-seller").innerText()).includes(sellerName));
+    assert((await drawer.locator(".cart-currency-title").innerText()).includes("USD"));
     assert.equal(await drawer.locator(".btn-primary").count(), 1);
     await drawer.locator(".cart-line-controls [role=group] button").last().click();
     await capture("drawer");
     await drawer.locator('.cart-drawer-primary[data-action="checkout-group"]').click();
-    await assertGroup(seller, "USD");
+    await assertGroup("", "USD");
     await page.locator('[data-cart-review="ready"]').waitFor();
     await page.locator('[data-total-state="ready"]').waitFor();
     assert.equal(await page.locator(".shop-header-search").count(), 0);
-    assert((await summary.locator("strong bdi").first().innerText()).includes(sellerName));
+    assert.equal(await summary.locator("strong bdi").first().innerText(), "USD");
     assert((await summary.locator('[data-currency-role="payment"] span').innerText()).includes("2"));
     const box = await summary.boundingBox();
     assert(box.y >= 0 && box.y + box.height < height);
@@ -148,27 +137,27 @@ async function purchase(width, height, locale) {
     await page.locator('.cart-group-summary [aria-live="polite"]').waitFor();
     await capture("cart");
 
-    // The two extra offers exercise both dimensions of group identity.
-    for (const path of [other + "?shop=" + seller, platform]) {
+    // A second USD item joins the original basket, while EUR has its own checkout.
+    for (const path of [other, second]) {
       await goto("product/" + path);
       await page.locator("[data-pdp-image-stage] [data-image-placeholder]").waitFor();
       await page.locator('[data-action="add-to-cart"]').click();
       await drawer.waitFor();
     }
-    assert.equal(await drawer.locator(".cart-drawer-group-cta").count(), 3);
+    assert.equal(await drawer.locator(".cart-drawer-group-cta").count(), 2);
     await drawer.locator('[data-action="review-groups"]').click();
-    await page.locator(".cart-group").nth(2).waitFor();
-    assert.equal(await page.locator(".cart-group .cart-subtotal strong").count(), 3);
+    await page.locator(".cart-group").nth(1).waitFor();
+    assert.equal(await page.locator(".cart-group .cart-subtotal strong").count(), 2);
     await capture("groups");
     await page.locator(".cart-group [data-action=checkout-group]").nth(1).click();
-    await assertGroup(seller, "EUR");
+    await assertGroup("", "EUR");
     assert.equal(await page.locator("[data-checkout-summary] li").count(), 1);
     await page.locator(".checkout-cart-link").click();
-    await page.locator(".cart-group [data-action=checkout-group]").nth(2).click();
+    await page.locator(".cart-group [data-action=checkout-group]").first().click();
     await assertGroup("", "USD");
-    assert(!(await summary.innerText()).includes(sellerName));
+    assert.equal(await page.locator("[data-checkout-summary] li").count(), 2);
     assert.deepEqual(errors, []);
-    results.push({ name, firstProduct, summaryBottom: box.y + box.height, groups: 3 });
+    results.push({ name, firstProduct, summaryBottom: box.y + box.height, groups: 2 });
   } catch (error) {
     await page.screenshot({ path: join(output, name + "-failure.png") });
     console.error(name, page.url(), errors);

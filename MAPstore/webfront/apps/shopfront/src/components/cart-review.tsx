@@ -6,7 +6,6 @@ import { useI18n } from "@/i18n";
 import { money } from "@/lib/format";
 import { reviewCart } from "@/lib/cart-review";
 import { useCart } from "@/state/cart";
-import { useCartSeller } from "@/state/cart-seller";
 import { checkoutPath } from "@/lib/cart-groups";
 import { CircleCheck, RefreshCw } from "lucide-react";
 
@@ -21,8 +20,7 @@ export function useCartReview(items: CartItem[]) {
   });
 }
 function ReviewItemTitle({ item }: { item: CartItem }) {
-  const seller = useCartSeller({ shop: item.shop || "", items: [item] });
-  return <p className="font-medium"><bdi>{item.name}</bdi> · <bdi>{seller}</bdi> · {item.currency}</p>;
+  return <p className="font-medium"><bdi>{item.name}</bdi> · {item.currency}</p>;
 }
 
 export function CartReviewPanel({ review }: { review: ReturnType<typeof useCartReview> }) {
@@ -34,7 +32,7 @@ export function CartReviewPanel({ review }: { review: ReturnType<typeof useCartR
   const accept = (row: NonNullable<typeof review.data>[number]) => {
     acceptReview(row);
     if (row.issue === "currency" && row.nextCurrency && location.pathname.endsWith("/checkout")) {
-      navigate(checkoutPath(row.item.shop, row.nextCurrency), { replace: true });
+      navigate(checkoutPath("", row.nextCurrency), { replace: true });
     }
   };
   const ready = review.isSuccess && !review.isFetching && issues.length === 0;

@@ -27,6 +27,7 @@ const nodeTest = (id, app, file, useTestRunner = true) => ({
 });
 const npm = (id, group, app, script) => ({ id, group, cwd: path.join(root, 'apps', app), command: process.platform === 'win32' ? 'npm.cmd' : 'npm', args: ['run', script] });
 const checks = [
+  nodeTest('single-store-content', 'shopfront', 'src/components/content.behavior.test.mjs'),
   nodeTest('home-component-behavior', 'shopfront', 'src/components/home.component.behavior.test.mjs'),
   nodeTest('marketplace-navigation', 'shopfront', 'src/components/marketplace-navigation.behavior.test.mjs'),
   nodeTest('catalog-controls-behavior', 'shopfront', 'src/components/catalog-controls.behavior.test.mjs'),
@@ -38,7 +39,7 @@ const checks = [
   nodeTest('storefront-sort-behavior', 'erp', 'src/storefront/storefront-sort.behavior.test.cjs'),
   nodeTest('erp-unknown-module-behavior', 'erp', 'src/storefront/storefront-unknown-module.behavior.test.cjs'),
   nodeTest('shopfront-unknown-module-behavior', 'shopfront', 'src/storefront/storefront-unknown-module.behavior.test.cjs'),
-  nodeTest('shop-page-t07-behavior', 'shopfront', 'src/storefront/shop-page-t07.behavior.test.cjs'),
+  nodeTest('single-store-home', 'shopfront', 'src/storefront/store-home.test.mjs'),
   nodeTest('catalog-brand-filter-contract', 'shopfront', 'src/lib/catalog-brand-filter.contract.mjs'),
   nodeTest('catalog-attribute-filter-contract', 'shopfront', 'src/lib/catalog-attribute-filter.contract.mjs'),
   nodeTest('catalog-controls-accessibility-contract', 'shopfront', 'src/components/catalog-controls.accessibility.contract.mjs', false),
@@ -68,7 +69,7 @@ const checks = [
   nodeTest('home-page-behavior', 'shopfront', 'src/components/home.behavior.test.mjs'),
   nodeTest('refund-summary-behavior', 'shopfront', 'src/components/RefundSummaryPanel.behavior.test.mjs'),
   nodeTest('buyer-policy', 'shopfront', 'src/lib/shop-policy.test.mjs'),
-  nodeTest('merchant-journal', 'shopfront', 'src/lib/shop-journal.test.mjs'),
+  nodeTest('shop-journal-redirect', 'shopfront', 'src/lib/journal-redirect.test.mjs'),
   nodeTest('module-presentation', 'shopfront', 'src/storefront/module-presentation.test.mjs'),
   nodeTest('artwork-files', 'erp', 'src/storefront/artwork-library.test.mjs'),
   nodeTest('storefront-preview-contract', 'erp', 'src/lib/storefront-preview.contract.mjs', false),
@@ -94,8 +95,8 @@ const checks = [
   nodeTest('editor-draft-reliability', 'erp', 'src/storefront/editor-draft-reliability.test.cjs'),
   npm('editor-fields', 'unit', 'erp', 'verify:storefront-editor'),
   nodeTest('merchant-funnel-ui-contract', 'erp', 'src/pages/merchant-funnel.contract.mjs', false),
-  nodeTest('merchants-page-contract', 'shopfront', 'src/pages/MerchantsPage.contract.mjs', false),
-  nodeTest('merchants-page-behavior', 'shopfront', 'src/pages/MerchantsPage.behavior.test.mjs'),
+  nodeTest('single-store-routes', 'shopfront', 'src/lib/single-store.test.mjs'),
+  nodeTest('single-store-api', 'shopfront', 'src/api/single-store.behavior.test.mjs'),
   nodeTest('opening-readiness-contract', 'erp', 'src/components/OpeningReadinessChecklist.contract.mjs', false),
   nodeTest('opening-readiness-behavior', 'erp', 'src/components/OpeningReadinessChecklist.behavior.test.mjs'),
   nodeTest('offer-price-breakdown-behavior', 'shopfront', 'src/components/OfferPriceBreakdown.behavior.test.mjs'),

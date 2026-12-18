@@ -1,7 +1,9 @@
 import { currentLang } from "../i18n/locale";
 export { currentLang } from "../i18n/locale";
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion, CheckoutResult, CreateOrderPayload, OrderSummary, OrderDetail, ReturnRequest, MarketplaceProductsParams, ShippingQuote } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, ContentItem, ProductQuestion, CheckoutResult, CreateOrderPayload, OrderSummary, OrderDetail, ReturnRequest, MarketplaceProductsParams, ShippingQuote } from "./types";
 import { session } from "./session";
+import { STORE_SLUG, isStoreShop } from "@/lib/single-store";
+import { isStoreProduct } from "@/lib/product-seller";
 import { analyticsSessionId } from "@/lib/analytics";
 
 export class ShopApiError extends Error {
@@ -11,6 +13,7 @@ export class ShopApiError extends Error {
 }
 
 export interface StorefrontThemeResponse {
+  site?: null;
   theme: Partial<Record<"primary" | "font" | "radius", string>> | null;
 }
 
@@ -230,13 +233,23 @@ function toReviewFeed(response: unknown): ReviewFeed {
   return { reviews, ...(count > 0 ? { summary: { average, count } } : {}) };
 }
 
+function storeParams(params?: Record<string, any>) {
+  if (!isStoreShop(params?.shop)) throw new ShopApiError("Invalid store");
+  return { ...params, shop: STORE_SLUG };
+}
+
+function storeProduct(p: Product) {
+  if (!p || !isStoreProduct(p)) throw new ShopApiError("Invalid store product");
+  return p;
+}
+
 function toProductList(r: any): ProductListResult {
-  const items = pick<Product>(r, "products");
+  const items = pick<Product>(r, "products").map(storeProduct);
   return {
     items,
     total: total(r, items),
     fallback: r?.fallback === true,
-    suggestions: pick<Product>(r, "suggestions"),
+    suggestions: pick<Product>(r, "suggestions").map(storeProduct),
     did_you_mean: typeof r?.did_you_mean === "string" ? r.did_you_mean : null,
     facets: r?.facets,
     currencies: r?.currencies,
@@ -255,7 +268,9 @@ function toStorefrontProductList(response: unknown): ProductListResult {
   if (!Array.isArray(payload.products) || payload.fallback === true) {
     throw new ShopApiError("Invalid storefront products response");
   }
-  return toProductList(payload);
+  // ERP previews use the preview token's shop, independently of the public store.
+  const items = pick<Product>(payload, "products");
+  return { items, total: total(payload, items) };
 }
 
 /** Public storefront theme contract: only 200 with `theme: null` means base design. */
@@ -265,8 +280,9 @@ function toStorefrontThemeResponse(response: unknown): StorefrontThemeResponse {
   }
   const payload = response as Record<string, unknown>;
   if (!("theme" in payload)) throw new ShopApiError("Invalid storefront theme response");
+  const site = payload.site === null ? { site: null } : {};
   const value = payload.theme;
-  if (value === null) return { theme: null };
+  if (value === null) return { theme: null, ...site };
   if (typeof value !== "object" || Array.isArray(value)) {
     throw new ShopApiError("Invalid storefront theme response");
   }
@@ -277,7 +293,7 @@ function toStorefrontThemeResponse(response: unknown): StorefrontThemeResponse {
     if (typeof source[key] !== "string") throw new ShopApiError("Invalid storefront theme response");
     theme[key] = source[key];
   }
-  return { theme };
+  return { theme, ...site };
 }
 
 function toContentItems(response: unknown): ContentItem[] {
@@ -303,7 +319,6 @@ export const shopApi = {
     const anchor = document.createElement('a'); anchor.href=url; anchor.download=name; document.body.appendChild(anchor); anchor.click(); anchor.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   },
-  getProductOffers: (id:string, shop:string, variant_id?:string, page=1):Promise<any> => req(`/v1/shop/marketplace/product-offers/${encodeURIComponent(id)}`, {query:{shop,variant_id,page}}),
   getCatalogSource: (shop:string,product_id:string,variant_id:string):Promise<any> => req("/v1/shop/marketplace/admin/source",{query:{shop,product_id,variant_id},auth:true}),
   getCatalogAdmin: ():Promise<any> => req('/v1/shop/marketplace/admin/products',{auth:true}),
   getCatalogOffers: (page=1, active?:boolean):Promise<any> => req('/v1/shop/marketplace/admin/offers',{query:{page,page_size:25,active},auth:true}),
@@ -314,7 +329,7 @@ export const shopApi = {
   validateCatalogOffers: (offer_ids:string[]):Promise<any> => req('/v1/shop/marketplace/admin/offers/validate',{method:'POST',body:{offer_ids},auth:true}),
   // ---------- 商品 ----------
   getCategories: (): Promise<Category[]> =>
-    withMock(req<any>("/v1/shop/categories").then(flattenCategories), (mock) => mock.mockCategories),
+    withMock(req<any>("/v1/shop/categories", { query: storeParams() }).then(flattenCategories), (mock) => mock.mockCategories),
 
   /** Storefront modules are published commerce content: never mask a transport
    * failure with development fixtures, and always scope category lookup to the
@@ -329,28 +344,11 @@ export const shopApi = {
   getStorefrontTheme: (): Promise<StorefrontThemeResponse> =>
     req<unknown>("/v1/shop/storefront/theme").then(toStorefrontThemeResponse),
 
-  // ---------- 商家店铺 ----------
-  getShops: (params?: Record<string, unknown>): Promise<{ shops: Shop[]; total: number; page: number; page_size: number }> =>
-    req("/v1/shop/shops", { query: params }),
-  /** 店铺详情（免登录）：店名按当前语种本地化（后端 ?lang=），含在售商品数 */
-  getShop: (slug: string): Promise<Shop> =>
-    req<any>(`/v1/shop/shops/${encodeURIComponent(slug)}`).then((r) => ({
-      id: r?.shop?.id ?? "",
-      store_slug: r?.shop?.store_slug ?? slug,
-      tenant_id: r?.shop?.tenant_id,
-      is_self_operated: r?.shop?.is_self_operated === true,
-      brand_name: r?.shop?.brand_name,
-      store_name: r?.shop?.store_name ?? "",
-      store_logo: r?.shop?.store_logo ?? "",
-      description: r?.shop?.description ?? "",
-      product_count: r?.shop?.product_count ?? 0,
-    })),
-
   getMarketplaceProducts: (params?: MarketplaceProductsParams): Promise<ProductListResult> =>
-    req<any>("/v1/shop/marketplace/products", { query: { ...params, page_size: params?.limit ?? params?.page_size ?? 24, currency: params?.currency || "USD" } }).then(toProductList),
+    req<any>("/v1/shop/marketplace/products", { query: { ...storeParams(params), page_size: params?.limit ?? params?.page_size ?? 24, currency: params?.currency || "USD" } }).then(toProductList),
 
   getProducts: (params?: Record<string, any>): Promise<ProductListResult> =>
-    withMock(req<any>("/v1/shop/products", { query: params }).then(toProductList),
+    withMock(req<any>("/v1/shop/products", { query: storeParams(params) }).then(toProductList),
              (mock) => mock.mockProducts(params)),
 
   /** Published storefront collection data must fail visibly instead of using
@@ -360,17 +358,17 @@ export const shopApi = {
 
   getProduct: (idOrSlug: string, shop?: string) =>
     withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`, {
-      query: shop ? { shop } : undefined,
-    }),
+      query: storeParams({ shop }),
+    }).then(storeProduct),
              (mock) => mock.mockProduct(idOrSlug)),
 
   // Checkout verification must fail closed even in an explicitly enabled demo session.
   getCartProduct: (id: string, shop?: string) =>
-    req<Product>(`/v1/shop/products/${encodeURIComponent(id)}`, { query: shop ? { shop } : undefined }),
+    req<Product>(`/v1/shop/products/${encodeURIComponent(id)}`, { query: storeParams({ shop }) }).then(storeProduct),
 
   getShippingQuote: (country: string, items: string, shop?: string, signal?: AbortSignal, currency?: string) =>
     req<ShippingQuote>(
-      "/v1/shop/quote", { query: { country, items, shop, currency }, signal }),
+      "/v1/shop/quote", { query: storeParams({ country, items, shop, currency }), signal }),
 
   getShippingZones: () =>
     req<{ zones: Array<{ name: string; countries: string[] }> }>("/v1/shop/zones"),
@@ -378,12 +376,12 @@ export const shopApi = {
   getPaymentMethods: (country: string, currency: string, shop?: string,
                       items?: string) =>
     req<{ methods: Array<{ code: string; display_name: string; kind: string; cod: boolean }> }>(
-      "/v1/shop/payment-methods", { query: { country, currency, shop, items } }),
+      "/v1/shop/payment-methods", { query: storeParams({ country, currency, shop, items }) }),
 
   getReviews: (idOrSlug: string, shop?: string): Promise<ReviewFeed> =>
     withMock(
       req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`, {
-        query: shop ? { shop } : undefined,
+        query: storeParams({ shop }),
       })
         .then(toReviewFeed),
       (mock) => ({ reviews: mock.mockReviews(idOrSlug).map(toReview) }),
@@ -392,11 +390,11 @@ export const shopApi = {
   getProductQa: (idOrSlug: string, shop?: string): Promise<{ questions: ProductQuestion[] }> =>
     req<{ questions: ProductQuestion[] }>(
       `/v1/shop/ugc/products/${encodeURIComponent(idOrSlug)}/qa`,
-      { query: shop ? { shop } : undefined }),
+      { query: storeParams({ shop }) }),
 
   askProductQuestion: (payload: { product_id: string; question: string; shop?: string }) =>
     req<{ id: string; status: string }>("/v1/shop/ugc/questions", {
-      method: "POST", body: payload, auth: true,
+      method: "POST", body: storeParams(payload), auth: true,
     }),
 
   /** 待评价清单：只有本人已妥投的订单行才能评价（后端强校验，防刷评） */
@@ -420,30 +418,30 @@ export const shopApi = {
   // ---------- 合集 / 促销 / 套装 ----------
   getCollection: (handle: string, params?: Record<string, any>): Promise<ProductListResult> =>
     withMock(
-      req<any>(`/v1/shop/collections/${encodeURIComponent(handle)}`, { query: params })
+      req<any>(`/v1/shop/collections/${encodeURIComponent(handle)}`, { query: storeParams(params) })
         .then(toProductList),
       (mock) => mock.mockCollection(handle, params),
     ),
 
   getSaleProducts: (params?: Record<string, any>): Promise<ProductListResult> =>
-    withMock(req<any>("/v1/shop/collections/sale", { query: params }).then(toProductList),
+    withMock(req<any>("/v1/shop/collections/sale", { query: storeParams(params) }).then(toProductList),
              (mock) => mock.mockSaleProducts(params)),
 
   getKits: (params?: Record<string, any>): Promise<ProductListResult> =>
-    withMock(req<any>("/v1/shop/collections/kits", { query: params }).then(toProductList),
+    withMock(req<any>("/v1/shop/collections/kits", { query: storeParams(params) }).then(toProductList),
              (mock) => mock.mockKits(params)),
 
   // ---------- 晒单 / 内容 ----------
   getAllReviews: (params?: Record<string, any>): Promise<Review[]> =>
     withMock(
-      req<any>("/v1/shop/reviews", { query: params })
+      req<any>("/v1/shop/reviews", { query: storeParams(params) })
         .then((r) => toReviewFeed(r).reviews),
       (mock) => mock.mockAllReviews(params),
     ),
 
   getBlogPosts: (params?: Record<string, any>): Promise<BlogListResult> =>
     withMock(
-      req<any>("/v1/shop/blog", { query: params }).then((r) => {
+      req<any>("/v1/shop/blog", { query: storeParams(params) }).then((r) => {
         const items = pick<BlogPost>(r, "posts");
         return { items, total: total(r, items) };
       }),
@@ -451,7 +449,7 @@ export const shopApi = {
     ),
 
   getBlogPost: (slug: string) =>
-    withMock(req<BlogPost>(`/v1/shop/blog/${encodeURIComponent(slug)}`),
+    withMock(req<BlogPost>(`/v1/shop/blog/${encodeURIComponent(slug)}`, { query: storeParams() }),
              (mock) => mock.mockBlogPost(slug)),
 
   // ---------- 平台内容（banner / 公告 / CMS 页） ----------
@@ -476,7 +474,7 @@ export const shopApi = {
   // ---------- 心愿单（登录用户走服务端，游客走 localStorage） ----------
   getWishlist: async (signal?: AbortSignal) => {
     const data = await req<{ user_id: string; product_ids: string[]; products: Product[] }>(
-      "/v1/shop/wishlist", { auth: true, signal },
+      "/v1/shop/wishlist", { query: storeParams(), auth: true, signal },
     );
     if (!data?.user_id || !Array.isArray(data.product_ids) || !Array.isArray(data.products)) {
       throw new ShopApiError("Invalid wishlist response");
@@ -490,7 +488,7 @@ export const shopApi = {
     for (let i = 0; i < unique.length; i += 100) {
       const product_ids = unique.slice(i, i + 100);
       const data = await req<{ products: Product[] }>("/v1/shop/wishlist/products", {
-        method: "POST", body: { product_ids }, signal,
+        method: "POST", query: storeParams(), body: { product_ids }, signal,
       });
       if (!Array.isArray(data?.products)) throw new ShopApiError("Invalid wishlist products");
       products.push(...wishlistProducts(product_ids, data.products));
@@ -499,11 +497,11 @@ export const shopApi = {
   },
 
   addToWishlist: (product_id: string) =>
-    req<{ ok: boolean }>("/v1/shop/wishlist", { method: "POST", body: { product_id }, auth: true }),
+    req<{ ok: boolean }>("/v1/shop/wishlist", { method: "POST", query: storeParams(), body: { product_id }, auth: true }),
 
   removeFromWishlist: (product_id: string) =>
     req<{ ok: boolean }>(`/v1/shop/wishlist/${encodeURIComponent(product_id)}`,
-                         { method: "DELETE", auth: true }),
+                         { method: "DELETE", query: storeParams(), auth: true }),
 
   // ---------- 保存搜索（登录用户服务端持久化，游客仍走 localStorage） ----------
   getSavedSearches: (page = 1, page_size = 12): Promise<{ saved_searches: SavedSearchRecord[]; total: number; page: number; page_size: number; has_more: boolean }> =>
@@ -518,7 +516,7 @@ export const shopApi = {
   // ---------- 下单 ----------
   createOrder: (payload: CreateOrderPayload, idempotencyKey: string): Promise<CheckoutResult> =>
     req<CheckoutResult>("/v1/shop/orders", {
-      method: "POST", body: payload, auth: true, idempotencyKey,
+      method: "POST", body: storeParams(payload), auth: true, idempotencyKey,
     }),
 
   getOrders: (): Promise<{ orders: OrderSummary[] }> =>
@@ -579,7 +577,7 @@ function wishlistProducts(ids: string[], products: Product[]) {
   const byId = new Map(products.map(p => [p.id, p]));
   return ids.flatMap(id => {
     const product = byId.get(id);
-    if (!product) return [];
+    if (!product || !isStoreProduct(product)) return [];
     if (!product.seller?.store_slug?.trim()) throw new ShopApiError("Missing wishlist seller");
     return [product];
   });

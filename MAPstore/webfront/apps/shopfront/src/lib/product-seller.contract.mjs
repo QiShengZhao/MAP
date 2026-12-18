@@ -1,11 +1,11 @@
-import assert from 'node:assert/strict';
-import { productShop } from './product-seller.ts';
-const item = { id: 'same-id', seller: { store_slug: 'merchant-a' } };
-assert.equal(productShop(item), 'merchant-a');
-assert.equal(productShop(item, 'merchant-b'), 'merchant-b');
-assert.equal(productShop(item, ''), '');
-assert.equal(productShop({ seller: { store_slug: 'platform' } }), '');
-assert.equal(productShop({}, 'self'), '');
-assert.equal(productShop({}), '');
-console.log('product seller identity: inferred seller, explicit override and platform normalization passed');
+import assert from "node:assert/strict";
+import { isStoreProduct } from "./product-seller.ts";
 
+for (const shop of ["", undefined, "platform", "self"]) {
+  assert.equal(isStoreProduct({}, shop), true);
+  assert.equal(isStoreProduct({ seller: { store_slug: shop } }), true);
+  assert.equal(isStoreProduct({ seller: { store_slug: "other" } }, shop), false, "explicit aliases must not disguise foreign products");
+}
+assert.equal(isStoreProduct({}, "other"), false);
+assert.equal(isStoreProduct({ seller: { store_slug: "platform" } }, "other"), false);
+console.log("Single store scope rejects foreign products and route overrides");

@@ -19,7 +19,8 @@ assert.match(ui, /className="image-empty-label"/);
 assert.match(ui, /object-contain/);
 assert.match(page, /data-pdp-image-stage/);
 assert.match(page, /data-pdp-title/);
-assert.match(page, /data-pdp-seller/);
+assert.doesNotMatch(page, /data-pdp-seller|ProductOffers|data-pdp-offer-summary|\?shop=|\/shops/);
+assert.match(page, /<CompareButton product=\{p\}/);
 assert.match(page, /data-pdp-price-summary/);
 assert.match(page, /data-pdp-delivery-summary/);
 assert.match(css, /\.marketplace-product-image \{[^}]*aspect-ratio:1 \/ 1/);
@@ -44,9 +45,9 @@ try {
     const client = new QueryClient();
     try {
       shoppingStore.setCountry(country);
-      client.setQueryData(["shipping-quote", country, "store", "item:2", "", "USD"], data);
+      client.setQueryData(["shipping-quote", country, "platform", "item:2", "", "USD"], data);
       // Restore a settled query for SSR. A live mount always refetches.
-      const view = h(DeliveryEstimate, { productId: "item", quantity: 2, shop: "store", currency: "USD", inStock: true });
+      const view = h(DeliveryEstimate, { productId: "item", quantity: 2, currency: "USD", inStock: true });
       return renderToStaticMarkup(h(QueryClientProvider, { client },
         h(IsRestoringProvider, { value: true }, h(I18nProvider, null, view))));
     } finally {

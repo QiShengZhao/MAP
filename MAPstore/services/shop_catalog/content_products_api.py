@@ -146,7 +146,8 @@ async def _public_links(db, links: list[ShopBlogProductLink], *, lang: str,
                         content_post: ShopBlogPost | None = None) -> list[dict]:
     if not links:
         return []
-    sellers = await _active_sellers(db)
+    linked_tenants = {link.merchant_tenant_id for link in links}
+    sellers = {tid: row for tid, row in (await _active_sellers(db)).items() if tid in linked_tenants}
     if not sellers:
         return [{
             **_reference_public(link),
@@ -180,7 +181,7 @@ async def _public_links(db, links: list[ShopBlogProductLink], *, lang: str,
         for link in links:
             product = products.get(link.product_id)
             seller = sellers.get(link.merchant_tenant_id)
-            if not product or not seller:
+            if not product or not seller or product.tenant_id != link.merchant_tenant_id:
                 out.append({
                     **_reference_public(link),
                     "availability": "unavailable",
@@ -259,7 +260,7 @@ async def blog_products(slug: str, shop: str | None = Query(None),
                         lang: str | None = Query(None),
                         country: str | None = Query(None),
                         zone_id: str | None = Query(None),
-                        request: Request = None, db=Depends(get_db)):
+                        request: Request = None, db=Depends(get_db), same_shop_only: bool = False):
     """Current purchasable projection for one published journal article."""
     tenant_id = await resolve_shop_id(db, shop)
     post = await db.scalar(select(ShopBlogPost).where(
@@ -267,9 +268,14 @@ async def blog_products(slug: str, shop: str | None = Query(None),
         ShopBlogPost.status == "published"))
     if not post:
         raise HTTPException(404, "post not found")
-    links = list((await db.scalars(select(ShopBlogProductLink).where(
+    stmt = select(ShopBlogProductLink).where(
         ShopBlogProductLink.tenant_id == tenant_id,
-        ShopBlogProductLink.post_id == post.id).order_by(
+        ShopBlogProductLink.post_id == post.id)
+    if same_shop_only:
+        stmt = stmt.join(Product, (Product.id == ShopBlogProductLink.product_id)
+                         & (Product.tenant_id == ShopBlogProductLink.merchant_tenant_id)).where(
+                             ShopBlogProductLink.merchant_tenant_id == tenant_id)
+    links = list((await db.scalars(stmt.order_by(
             ShopBlogProductLink.created_at, ShopBlogProductLink.id))).all())
     return {"products": await _public_links(
         db, links, lang=_resolve_lang(request, lang), country=country,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { reviewCartItem, reviewCart, acceptReviewedChange } from './cart-review.ts';
-const item = {id:'line',productId:'p',name:'Keyboard',shop:'alpha',currency:'USD',price_cents:1000,qty:2};
+const item = {id:'line',productId:'p',name:'Keyboard',shop:'',currency:'USD',price_cents:1000,qty:2};
 const product = {id:'p',name:'Keyboard',currency:'USD',price_cents:1000,stock:3,in_stock:true,variants:[]};
 assert.equal(reviewCartItem(item,product).issue, undefined);
 assert.equal(reviewCartItem(item,{...product,id:'other'}).issue,'unavailable');
@@ -17,7 +17,7 @@ assert.equal(variantReview.issue,'price');
 assert.equal(variantReview.price,1200);
 const changed=reviewCartItem(item,{...product,price_cents:1300});
 const other={...item,id:'other',shop:'beta'};
-assert.deepEqual(acceptReviewedChange([{...item,qty:5},other],changed),[{...item,qty:5,price_cents:1300,id:'["alpha","USD","p",""]'},other]);
+assert.deepEqual(acceptReviewedChange([{...item,qty:5},other],changed),[{...item,qty:5,price_cents:1300,id:'["","USD","p",""]'},other]);
 assert.deepEqual(acceptReviewedChange([{...item,price_cents:1400}],changed),[{...item,price_cents:1400}], 'old review must not overwrite a newer accepted price');
 assert.deepEqual(acceptReviewedChange([{...item,currency:'EUR'}],changed),[{...item,currency:'EUR'}]);
 const currencyChanged = reviewCartItem(item,{...product,currency:'EUR',price_cents:900});
@@ -32,7 +32,9 @@ assert.equal(acceptReviewedChange([item], reviewCartItem(item,{...product,curren
 assert.equal(acceptReviewedChange([item], { ...currencyChanged, issue: 'variant' })[0].currency, 'USD', 'invalid SKU changes are never acceptable');
 let calls=[];
 const reviewed=await reviewCart([item,{...item,id:'sku',variant_id:'v'},other],async(id,shop)=>{calls.push([id,shop]); return {...product,variants:[sku]};});
-assert.deepEqual(calls,[['p','alpha'],['p','beta']], 'same product reads deduplicate only within seller');
+assert.deepEqual(calls, [['p','platform']], 'review deduplicates platform products and never fetches foreign IDs');
+assert.equal(reviewed[2].issue, 'unavailable');
+assert.equal(reviewCartItem(item, {...product,seller:{store_slug:'beta'}}).issue, 'unavailable');
 assert.equal(reviewed.length,3);
 assert.equal((await reviewCart([item],async()=>{throw {status:404};}))[0].issue,'unavailable');
 assert.equal((await reviewCart([item],async()=>{throw {status:503};}))[0].issue,'error');

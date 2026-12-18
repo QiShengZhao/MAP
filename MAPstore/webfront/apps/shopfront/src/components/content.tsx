@@ -2,8 +2,30 @@
 import { useParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { useContent, useStorefrontPage } from "@/api/hooks";
+import type { ContentItem } from "@/api/types";
+import { isStoreShop, singleStoreRedirect } from "@/lib/single-store";
 import { SmartLink } from "@/router/SmartLink";
 import { Container } from "@/components/ui";
+
+// Drop obsolete shop promotions instead of relabelling them as links to our own products.
+function storeContent(items: ContentItem[] = []) {
+  const origin = typeof window === "undefined" ? "https://localhost" : window.location.origin;
+  const base = import.meta.env.BASE_URL;
+  return items.flatMap(item => {
+    if (!item.link_url) return [item];
+    let url: URL;
+    try { url = new URL(item.link_url, origin); } catch { return []; }
+    if (!["http:", "https:", "mailto:", "tel:"].includes(url.protocol)) return [];
+    if (url.origin !== origin) return [item];
+    const pathname = url.pathname.startsWith(base) ? "/" + url.pathname.slice(base.length) : url.pathname;
+    if (/^\/shops(?:\/|$)/i.test(pathname) || url.searchParams.getAll("shop").some(shop => !isStoreShop(shop))) return [];
+    const oldShop = pathname.match(/^\/shop\/([^/]+)/i);
+    if (oldShop && !isStoreShop(oldShop[1])) return [];
+    const { search, hash } = url;
+    const link_url = singleStoreRedirect({ pathname, search, hash }) ?? pathname + search + hash;
+    return [{ ...item, link_url }];
+  });
+}
 
 function ContentLoadError({ retry }: { retry: () => unknown }) {
   const { t } = useI18n();
@@ -19,8 +41,7 @@ function ContentLoadError({ retry }: { retry: () => unknown }) {
 export function AnnouncementBar() {
   const content = useContent("announcement");
   if (content.isError) return <ContentLoadError retry={content.refetch} />;
-  const data = content.data;
-  const item = data?.[0];
+  const [item] = storeContent(content.data);
   if (!item?.title) return null;
   const inner = (
     <span className="text-sm font-medium">{item.title}</span>
@@ -45,8 +66,7 @@ export function AnnouncementBar() {
 export function BannerCarousel() {
   const content = useContent("banner");
   if (content.isError) return <ContentLoadError retry={content.refetch} />;
-  const data = content.data;
-  const banners = (data ?? []).filter((b) => b.image_url);
+  const banners = storeContent(content.data).filter((b) => b.image_url);
   if (banners.length === 0) return null;
   return (
     <Container className="py-4">
@@ -115,6 +135,7 @@ export function CmsPage() {
 }
 
 function StorefrontModule({ module }: { module: Record<string, any> }) {
+  const { t } = useI18n();
   switch (module.type) {
     case "hero":
       return (
@@ -147,7 +168,7 @@ function StorefrontModule({ module }: { module: Record<string, any> }) {
       return (
         <SmartLink to={`/shop?collection=${encodeURIComponent(module.handle || "")}`}
           className="card-surface block p-6 transition hover:-translate-y-0.5">
-          <h2 className="font-sans text-2xl text-ink">{module.title || module.handle || "Shop collection"}</h2>
+          <h2 className="font-sans text-2xl text-ink">{module.title || module.handle || t("nav.shop")}</h2>
           {module.body && <p className="mt-2 text-ink-dim">{module.body}</p>}
         </SmartLink>
       );

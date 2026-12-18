@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronLeft, ChevronRight, Globe2, Scale, ShoppingBasket, Sparkles, Store, Truck } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, Globe2, Scale, ShoppingBasket, Sparkles, Truck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Link } from "react-router-dom";
@@ -33,7 +33,7 @@ function SparseExploration({ to, items, categories }: { to: string; items: Produ
     <div className="marketplace-shelf-end-links">
       <Link to={to}>{t("home.shelfContinue")} <span aria-hidden="true">→</span></Link>
       <Link to="/coverage"><span>{t("coverage.title")}</span><small>{t("coverage.sub")}</small></Link>
-      <Link to="/shops"><span>{t("market.merchants")}</span><small>{t("market.merchantsHint")}</small></Link>
+      <Link to="/shop">{t("search.browseCatalog")}</Link>
     </div>
   </aside>;
 }
@@ -46,8 +46,8 @@ function ProductShelf({ title, to, items, loading, error, retry, categories }: {
     {loading ? <div className="marketplace-products" role="status" aria-label={t("common.loading")}>{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="marketplace-product-skeleton" />)}</div>
       : error ? <div role="alert" className="marketplace-state"><p>{t("common.loadError")}</p><button className="btn-outline mt-3" onClick={retry}>{t("common.retry")}</button></div>
       : items.length ? sparse
-        ? <div className="marketplace-sparse-layout"><div className="marketplace-products marketplace-products--sparse">{items.map(p => <ProductCard key={`${p.seller?.tenant_id ?? "platform"}:${p.id}`} p={p} />)}</div><SparseExploration to={to} items={items} categories={categories} /></div>
-        : <div className="marketplace-products">{items.map(p => <ProductCard key={`${p.seller?.tenant_id ?? "platform"}:${p.id}`} p={p} />)}</div>
+        ? <div className="marketplace-sparse-layout"><div className="marketplace-products marketplace-products--sparse">{items.map(p => <ProductCard key={p.id} p={p} />)}</div><SparseExploration to={to} items={items} categories={categories} /></div>
+        : <div className="marketplace-products">{items.map(p => <ProductCard key={p.id} p={p} />)}</div>
       : <EmptyState title={t("common.empty")} hint={t("search.manualRecovery")} />}
   </section>;
 }
@@ -65,7 +65,7 @@ function HomeHero() {
         width={1672} height={941} alt="" aria-hidden="true" />
     </picture>
     <div className="marketplace-intro-copy">
-      <p className="eyebrow"><Globe2 size={16} aria-hidden />{t("home.heroKicker")}</p>
+      <p className="eyebrow"><Globe2 size={16} aria-hidden />{t("home.heroEyebrow")}</p>
       <h1 id="marketplace-title">{t("market.title")}</h1>
       <Link to="/shop" className="btn-primary">{t("home.heroCta")} <ArrowRight size={18} aria-hidden /></Link>
     </div>
@@ -133,22 +133,6 @@ function DiscoveryLinks({ hasDeals, hasRatings }: { hasDeals: boolean; hasRating
   </nav>;
 }
 
-function MerchantSpotlight({ items }: { items: Product[] }) {
-  const { t } = useI18n();
-  const shops = new Map<string, string>();
-  for (const { seller } of items) {
-    if (seller?.store_slug && seller.store_name) shops.set(seller.store_slug, seller.store_name);
-  }
-  return <section className="marketplace-merchant-callout">
-    <div><h2>{t("market.merchants")}</h2><p>{t("market.merchantsHint")}</p></div>
-    <div className="marketplace-shop-links">
-      {[...shops].slice(0, 3).map(([slug, name]) =>
-        <Link key={slug} to={`/shop/${encodeURIComponent(slug)}`}><Store size={18} aria-hidden /><bdi>{name}</bdi></Link>)}
-      <Link className="marketplace-shelf-action" to="/shops">{t("common.viewAll")} <ArrowRight size={16} aria-hidden /></Link>
-    </div>
-  </section>;
-}
-
 export function HomeSections() {
   const { t } = useI18n();
   const categories = useCategories();
@@ -167,7 +151,6 @@ export function HomeSections() {
     {(deals.isLoading || deals.isError || (deals.data?.items.length ?? 0) > 0) &&
       <ProductShelf title={t("sale.title")} to="/sale" items={deals.data?.items ?? []}
         loading={deals.isLoading} error={deals.isError} retry={() => deals.refetch()} categories={categories} />}
-    <MerchantSpotlight items={latest.data?.items ?? []} />
     {(rated.isLoading || rated.isError || ratedItems.length > 0) &&
       <ProductShelf title={t("home.trendTitle")} to="/shop?sort=rating" items={ratedItems}
         loading={rated.isLoading} error={rated.isError} retry={() => rated.refetch()} categories={categories} />}

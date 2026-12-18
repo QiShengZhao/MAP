@@ -23,6 +23,10 @@ test("literal t() keys in buyer components are covered by the base dictionary", 
 for (const lang of languages) {
   test(lang + " has every buyer string and preserves interpolation variables", async () => {
     const { default: dictionary } = await import("./" + lang + ".ts");
+    assert.deepEqual(Object.keys(dictionary).sort(), Object.keys(en).sort(), lang + " unexpected dictionary keys");
+    for (const key of ["market.merchants", "search.browseMerchants", "cart.mixedSeller", "merchant.allStores", "offers.title"]) {
+      assert.equal(dictionary[key], undefined, lang + " retired seller entry " + key);
+    }
     const missing = Object.keys(en).filter(key => !dictionary[key]?.trim());
     assert.equal(missing.length, 0, lang + " missing " + missing.length + " strings, including " + missing.slice(0, 5));
     for (const [key, value] of Object.entries(en)) {

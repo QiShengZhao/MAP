@@ -1,3 +1,5 @@
+import { isStoreShop } from "../lib/single-store.ts";
+import { otherStoreRows } from "../lib/store-history.ts";
 import { useSyncExternalStore } from "react";
 export interface RecentProduct { id: string; shop?: string }
 export interface SavedSearch { id?: string; query: string; search: string; updated_at?: string }
@@ -33,9 +35,10 @@ export function parseShoppingState(raw: string | null): ShoppingState {
     const recent: RecentProduct[] = [];
     for (const item of Array.isArray(data.recent) ? data.recent : []) {
       if (!item || typeof item.id !== "string" || !item.id || item.id.length > 128 || (item.shop !== undefined && typeof item.shop !== "string")) continue;
-      const key = JSON.stringify([item.id, item.shop || ""]);
+      if (!isStoreShop(item.shop)) continue;
+      const key = item.id;
       if (seen.has(key)) continue;
-      seen.add(key); recent.push({ id: item.id, shop: item.shop });
+      seen.add(key); recent.push({ id: item.id });
       if (recent.length === 12) break;
     }
     const searches: SavedSearch[] = [];
@@ -55,14 +58,19 @@ const listeners = new Set<() => void>();
 function emit() { listeners.forEach(fn => fn()); }
 function save(next: ShoppingState) {
   state = parseShoppingState(JSON.stringify(next));
-  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* Session remains usable when storage is blocked. */ }
+  try {
+    const legacy = otherStoreRows(KEY, "recent");
+    localStorage.setItem(KEY, JSON.stringify({ ...state, recent: [...state.recent, ...legacy] }));
+  } catch { /* Session remains usable when storage is blocked. */ }
   emit();
 }
 export const shoppingStore = {
   getSnapshot: () => state,
   subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
   setCountry(country: string) { save({ ...state, country: country.trim().toUpperCase() }); },
-  view(item: RecentProduct) { save({ ...state, recent: [item, ...state.recent.filter(p => p.id !== item.id || (p.shop || "") !== (item.shop || ""))].slice(0, 12) }); },
+  view(item: RecentProduct) {
+    if (isStoreShop(item.shop)) save({ ...state, recent: [item, ...state.recent.filter(p => p.id !== item.id)] });
+  },
   clearRecent() { save({ ...state, recent: [] }); },
   saveSearch(item: SavedSearch) { save({ ...state, searches: [item, ...state.searches.filter(s => s.search !== item.search)].slice(0, 12) }); },
   removeSearch(search: string) { save({ ...state, searches: state.searches.filter(s => s.search !== search) }); },

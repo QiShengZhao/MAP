@@ -76,15 +76,19 @@ test("HomePage mounted component behavior with explicit local test fixtures", as
     });
 
     await t.test("home limits discovery to distinct destinations and real catalog entries", async () => {
-      const seller = { tenant_id: "seller", store_slug: "seller & co", store_name: "Seller & Co" };
+      const seller = { tenant_id: "default", store_slug: "platform", store_name: "Platform seller" };
       const item = { ...product, seller, rating: { count: 0, average: 0 } };
       const view = await mount({
         categories: async () => [category, { ...category, id: "empty", slug: "empty", product_count: 0 }],
         products: async params => productsFor(params, { ...populated, items: [item] }, empty, { ...populated, items: [item] }),
       });
       try {
-        await settle(() => view.container.querySelector(".marketplace-shop-links a[href*='seller']"));
-        assert.ok(view.container.querySelector('a[href="/store/shop/seller%20%26%20co"]'));
+        await settle(() => view.container.textContent.includes(item.name));
+        assert.ok(view.container.querySelector('a[href="/store/product/fixture-blue-lamp"]'));
+        assert.ok(view.container.querySelector('a[href="/store/shop"]'));
+        assert.equal(view.container.querySelector('a[href^="/store/shops"], a[href^="/store/shop/"], a[href*="shop="]'), null);
+        assert.ok(!view.container.textContent.includes(seller.store_name));
+        assert.ok(view.container.textContent.includes(en["home.heroEyebrow"]));
         assert.equal(view.container.querySelector('a[href="/store/c/empty"]'), null);
         assert.equal(view.container.querySelectorAll(".marketplace-category-list a").length, 1);
         assert.equal(view.container.querySelectorAll(".marketplace-shelf").length, 1);

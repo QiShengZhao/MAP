@@ -1,3 +1,4 @@
+import { STORE_SLUG } from "@/lib/single-store";
 import { Link } from "react-router-dom";
 import { useState } from "react";
 import { ChevronDown, MapPin, RotateCw, Truck } from "lucide-react";
@@ -6,7 +7,7 @@ import { useI18n } from "@/i18n";
 import { shopApi } from "@/api/client";
 import { useSavedSearchMutations, useSavedSearches, useSession } from "@/api/hooks";
 import { useShippingQuote, type ShippingQuoteLine } from "@/api/shipping-quote";
-import { shoppingStore, useShopping } from "@/state/shopping";
+import { shoppingStore, useShopping, normalizeSavedSearch } from "@/state/shopping";
 import type { CartItem } from "@/api/types";
 import { ProductCard, Skeleton } from "./ui";
 import { money } from "@/lib/format";
@@ -38,10 +39,10 @@ export function DestinationPicker({ compact = false }: { compact?: boolean }) {
   </div>;
 }
 
-export function DeliveryEstimate({ productId, variantId, quantity, shop, inStock, currency }: { productId: string; variantId?: string; quantity: number; shop?: string; inStock: boolean; currency: string }) {
+export function DeliveryEstimate({ productId, variantId, quantity, inStock, currency }: { productId: string; variantId?: string; quantity: number; inStock: boolean; currency: string }) {
   const { t } = useI18n();
   const { country } = useShopping();
-  const quote = useShippingQuote({ country, shop, lines: [{ productId, variantId, quantity }], currency, enabled: inStock });
+  const quote = useShippingQuote({ country, shop: STORE_SLUG, lines: [{ productId, variantId, quantity }], currency, enabled: inStock });
   const delivery = quote.isCurrent && hasServerQuoteId(quote.data?.quote_id)
     && quote.data?.currency === currency && hasKnownShippingFee(quote.data?.shipping_fee_cents)
     ? quote.data : undefined;
@@ -98,12 +99,12 @@ export function DeliveryEstimate({ productId, variantId, quantity, shop, inStock
   );
 }
 
-export function CartDeliveryEstimate({ items, shop, currency }: { items: CartItem[]; shop?: string; currency: string }) {
+export function CartDeliveryEstimate({ items, currency }: { items: CartItem[]; currency: string }) {
   const { t } = useI18n();
   const { country } = useShopping();
   const lines: ShippingQuoteLine[] = items.map((item) => ({ productId: item.productId, variantId: item.variant_id, quantity: item.qty }));
   const subtotal = items.reduce((total, item) => total + item.price_cents * item.qty, 0);
-  const quote = useShippingQuote({ country, shop, lines, currency, revision: `${currency}:${subtotal}` });
+  const quote = useShippingQuote({ country, shop: STORE_SLUG, lines, currency, revision: `${currency}:${subtotal}` });
   const quoteData = quote.isCurrent && hasServerQuoteId(quote.data?.quote_id)
     && quote.data?.currency === currency && quote.data.subtotal_cents === subtotal
     && hasKnownShippingFee(quote.data.shipping_fee_cents) ? quote.data : undefined;
@@ -127,12 +128,12 @@ export function CartDeliveryEstimate({ items, shop, currency }: { items: CartIte
 export function RecentlyViewed() {
   const { t, lang } = useI18n();
   const { recent } = useShopping();
-  const results = useQueries({ queries: recent.map(ref => ({ queryKey: ["product", ref.id, ref.shop, lang], queryFn: () => shopApi.getProduct(ref.id, ref.shop), staleTime: 60_000, retry: false })) });
+  const results = useQueries({ queries: recent.map(ref => ({ queryKey: ["product", ref.id, STORE_SLUG, lang], queryFn: () => shopApi.getProduct(ref.id, STORE_SLUG), staleTime: 60_000, retry: false })) });
   if (!recent.length) return null;
   return <section className="marketplace-shelf" aria-label={t("market.recent")}>
     <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-xl font-semibold">{t("market.recent")}</h2><button className="text-sm link-action" onClick={() => shoppingStore.clearRecent()}>{t("market.clear")}</button></div>
     <p className="mb-4 text-xs text-ink-dim">{t("market.localOnly")}</p>
-    <div className="marketplace-products">{results.map((result, i) => result.data ? <ProductCard key={`${recent[i].shop}:${recent[i].id}`} p={result.data} shop={recent[i].shop} /> : result.isLoading ? <Skeleton key={i} className="h-72" /> : <div key={i} className="rounded-lg border border-line p-4 text-sm"><p>{t("common.loadError")}</p><button className="mt-2 underline" onClick={() => result.refetch()}>{t("common.retry")}</button></div>)}</div>
+    <div className="marketplace-products">{results.map((result, i) => result.data ? <ProductCard key={recent[i].id} p={result.data} /> : result.isLoading ? <Skeleton key={i} className="h-72" /> : <div key={i} className="rounded-lg border border-line p-4 text-sm"><p>{t("common.loadError")}</p><button className="mt-2 underline" onClick={() => result.refetch()}>{t("common.retry")}</button></div>)}</div>
   </section>;
 }
 
@@ -155,7 +156,7 @@ export function SavedSearches() {
     <h2 className="text-xl font-semibold">{t("market.savedSearches")}</h2><p className="mb-4 mt-2 text-xs text-ink-dim">{isLoggedIn ? t("market.savedAccount") : t("market.localOnly")}</p>
     {error && <p className="mb-3 text-sm text-err" role="alert">{t(error)}</p>}
     <ul className="flex flex-wrap gap-2">{searches.map(s => <li key={s.id || s.search} className="flex max-w-full items-center rounded-lg border border-line">
-      {editingId === s.id ? <form className="flex items-center gap-1 p-1" onSubmit={async event => { event.preventDefault(); if (!s.id || !draft.trim()) return; setError(""); try { await actions.rename.mutateAsync({ id: s.id, query: draft.trim() }); setEditingId(""); } catch { setError("market.savedFailed"); } }}><input className="input min-w-0 max-w-48" aria-label={`${renameLabel}: ${s.query}`} value={draft} onChange={event => setDraft(event.target.value)} /><button type="submit" className="btn-outline px-2">{saveLabel}</button></form> : <Link className="min-w-0 truncate px-3 py-2 text-sm link-action" to={`/search?${s.search}`} onClick={() => { const destination = new URLSearchParams(s.search).get("country"); if (destination) shoppingStore.setCountry(destination); }}>{s.query}</Link>}
+      {editingId === s.id ? <form className="flex items-center gap-1 p-1" onSubmit={async event => { event.preventDefault(); if (!s.id || !draft.trim()) return; setError(""); try { await actions.rename.mutateAsync({ id: s.id, query: draft.trim() }); setEditingId(""); } catch { setError("market.savedFailed"); } }}><input className="input min-w-0 max-w-48" aria-label={`${renameLabel}: ${s.query}`} value={draft} onChange={event => setDraft(event.target.value)} /><button type="submit" className="btn-outline px-2">{saveLabel}</button></form> : <Link className="min-w-0 truncate px-3 py-2 text-sm link-action" to={`/search?${normalizeSavedSearch(s.search)}`} onClick={() => { const destination = new URLSearchParams(s.search).get("country"); if (destination) shoppingStore.setCountry(destination); }}>{s.query}</Link>}
       {isLoggedIn && s.id && editingId !== s.id && <button type="button" className="px-2 text-xs link-action" aria-label={`${renameLabel}: ${s.query}`} onClick={() => { setEditingId(s.id!); setDraft(s.query); }}>{renameLabel}</button>}
       <button type="button" className="min-h-11 min-w-11" aria-label={`${t("market.removeSearch")}: ${s.query}`} onClick={async () => { setError(""); try { if (isLoggedIn && s.id) await actions.remove.mutateAsync(s.id); else shoppingStore.removeSearch(s.search); } catch { setError("market.savedFailed"); } }}>×</button>
     </li>)}</ul>

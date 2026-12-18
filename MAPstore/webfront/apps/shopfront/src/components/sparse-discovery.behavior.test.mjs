@@ -20,11 +20,13 @@ test("sparse discovery states stay truthful and actionable", async () => {
   assert.match(home, /data-sparse-exploration/);
   assert.match(home, /categories\.data/);
   assert.match(home, /to="\/coverage"/);
-  assert.match(home, /to="\/shops"/);
+  assert.match(home, /to="\/shop"/);
+  assert.doesNotMatch(home, /to="\/shops"|market\.merchants|MerchantSpotlight/);
   assert.match(shop, /data-search-density/);
   assert.match(shop, /data-search-end="results"/);
   assert.match(shop, /data-search-end="recommendations"/);
-  assert.match(shop, /to="\/shops"/);
+  assert.match(shop, /to="\/shop"/);
+  assert.doesNotMatch(shop, /to="\/shops"/);
   assert.match(styles, /marketplace-products--sparse/);
   assert.match(styles, /marketplace-sparse-layout/);
   assert.match(styles, /@media \(max-width:900px\)/);

@@ -8,10 +8,10 @@ import { LANGUAGE_MARKETS } from "../apps/shopfront/src/i18n/markets.ts";
 
 const base = new URL(process.env.SHOP_UI_BASE || "http://127.0.0.1:5173/store/");
 assert(["127.0.0.1", "localhost"].includes(base.hostname) && base.pathname === "/store/");
-const { SHOP_UI_SELLER: shop, SHOP_UI_PRODUCT: product, SHOP_UI_ARTICLE: article } = process.env;
-assert(shop && product, "Set SHOP_UI_SELLER and SHOP_UI_PRODUCT to an in-stock USD offer");
+const { SHOP_UI_PRODUCT: product, SHOP_UI_ARTICLE: article } = process.env;
+assert(product, "Set SHOP_UI_PRODUCT to an in-stock USD offer");
 const url = new URL("product/" + encodeURIComponent(product), base);
-url.searchParams.set("shop", shop);
+
 const dir = process.env.SHOP_UI_EVIDENCE || await mkdtemp(join(tmpdir(), "shopfront-languages-"));
 await mkdir(dir, { recursive: true });
 const browser = await chromium.launch({ channel: "chrome" });
@@ -130,43 +130,25 @@ async function switchLanguages(width) {
     await page.screenshot({ path: join(dir, width + "-checkout.png"), animations: "disabled" });
     const categories = page.waitForResponse(res => {
       const target = new URL(res.url());
-      return target.pathname === "/v1/shop/categories" && target.searchParams.get("shop") === shop;
+      return target.pathname === "/v1/shop/categories" && target.searchParams.get("shop") === "platform";
     });
-    await page.goto(new URL("shop/" + encodeURIComponent(shop), base).href, { waitUntil: "networkidle" });
+    await page.goto(new URL("shop", base).href, { waitUntil: "networkidle" });
     await page.locator("main .marketplace-product-card").first().waitFor();
     assert.equal(await picker.inputValue(), "zh-CN");
     const payload = await localizedResponse(await categories, "zh-CN");
-    const shortcuts = page.locator(".merchant-category-shortcuts [data-category-id]");
-    await shortcuts.first().waitFor();
-    for (const button of await shortcuts.all()) {
-      const id = await button.getAttribute("data-category-id");
-      const category = (payload.categories ?? payload).find(row => row.id === id);
-      assert.equal(await button.innerText(), category.name);
-    }
+    const firstCategory = (payload.categories ?? payload)[0];
+    assert(firstCategory?.name);
+    const mobile = width < 768;
+    await page.locator(mobile ? 'button[aria-haspopup="dialog"]:has(svg.lucide-layout-grid)' : '[aria-controls="market-departments"]').click();
+    const menu = page.locator(mobile ? "#shop-menu" : "#market-departments");
+    const categoryLink = menu.locator('a[href$="/c/' + encodeURIComponent(firstCategory.slug || firstCategory.id) + '"]').first();
+    const label = mobile ? categoryLink : categoryLink.locator(".truncate");
+    assert.equal((await label.innerText()).trim(), firstCategory.name);
+    await page.keyboard.press("Escape");
     await page.screenshot({ path: join(dir, width + "-shop.png"), animations: "disabled" });
-    if (process.env.SHOP_UI_PLATFORM === "1") {
-      const store = process.env.SHOP_UI_BRAND_SELLER || "platform";
-      const { default: dict } = await import("../apps/shopfront/src/i18n/zh-CN.ts");
-      const result = page.waitForResponse(res => new URL(res.url()).pathname === "/v1/shop/shops/" + store);
-      await page.goto(new URL("shop/" + encodeURIComponent(store), base).href, { waitUntil: "networkidle" });
-      const { shop: current } = await localizedResponse(await result, "zh-CN");
-      assert.equal(await page.locator(".merchant-store-identity h1").innerText(), current.store_name);
-      const brand = page.locator("[data-self-brand]");
-      if (process.env.SHOP_UI_BRAND_SELLER || await brand.count()) {
-        assert.equal(current.is_self_operated, true);
-        await page.locator(".merchant-intro summary").click();
-        await brand.waitFor();
-        const number = (await brand.getAttribute("data-self-brand")).slice(-2);
-        assert.equal(await brand.locator(".self-store-brand-name").innerText(), current.brand_name);
-        assert.equal(await brand.locator("h2").innerText(), dict["brand." + number + ".title"]);
-        await brand.scrollIntoViewIfNeeded();
-      }
-      await page.screenshot({ path: join(dir, width + "-brand.png"), animations: "disabled" });
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    }
     if (article) {
-      const path = "shop/" + encodeURIComponent(shop) + "/journal/" + encodeURIComponent(article);
-      const shelf = page.locator("article aside");
+      const path = "journal/" + encodeURIComponent(article);
+      const shelf = page.locator("main aside").filter({ has: page.locator("[data-related-price]") });
       for (const lang of ["zh-CN", "de", "ar"]) {
         const { default: dict } = await import("../apps/shopfront/src/i18n/" + lang + ".ts");
         const related = page.waitForResponse(res => new URL(res.url()).pathname === "/v1/shop/blog/" + article + "/products");

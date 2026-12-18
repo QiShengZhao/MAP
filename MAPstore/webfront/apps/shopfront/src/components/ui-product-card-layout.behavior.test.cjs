@@ -14,8 +14,8 @@ test('product cards protect long titles and mixed-direction content', () => {
     assert.ok(body.includes(rule), `Missing product body rule: ${rule}`);
   }
   assert.match(source, /<h3 dir="auto" className="line-clamp-2 min-w-0 break-words">/);
-  assert.match(source, /<bdi>\{p\.seller\.store_name\}<\/bdi>/);
-  assert.match(styles, /\.product-card-seller bdi\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.doesNotMatch(source, /product-card-seller|\?shop=|\/shop\//);
+  assert.match(source, /isStoreProduct\(p, shop\)/);
 });
 
 test('product cards use translated titles and image placeholders', () => {

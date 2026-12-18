@@ -59,8 +59,8 @@ for (const marker of [
 ]) {
   if (!searchPageSource.includes(marker) && !enSource.includes(marker)) throw new Error(`Search recovery copy/action missing: ${marker}`);
 }
-if (!searchPageSource.includes('onClick={clearSearchFilters}') || !searchPageSource.includes('to="/shop"') || !searchPageSource.includes('to="/shops"')) {
-  throw new Error("Search recovery must expose clear-filter, category, and merchant actions");
+if (!searchPageSource.includes('onClick={clearSearchFilters}') || !searchPageSource.includes('to="/shop"') || searchPageSource.includes('/shops') || searchPageSource.includes('search.browseMerchants')) {
+  throw new Error("Search recovery must expose filter and category actions without sending buyers to another store");
 }
 
 console.log("phase4B discovery contract: ok");

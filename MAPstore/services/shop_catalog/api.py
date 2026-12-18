@@ -5,6 +5,7 @@
 import logging
 import re
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated
 from urllib.parse import parse_qsl, urlencode
@@ -63,6 +64,7 @@ def _brand_filter(brand: str):
         ProductAttribute.product_id == Product.id,
         ProductAttribute.tenant_id == Product.tenant_id,
         ShopAttributeDef.key == "brand",
+        ShopAttributeDef.active.is_(True),
         func.lower(func.trim(value)) == brand.strip().casefold(),
     ).exists()
 
@@ -79,6 +81,7 @@ async def _brand_options(db, stmt) -> list[str]:
         ProductAttribute.product_id.in_(select(scoped.c.id)),
         ProductAttribute.tenant_id.in_(select(scoped.c.tenant_id)),
         ShopAttributeDef.key == "brand",
+        ShopAttributeDef.active.is_(True),
     ))
     return sorted({str(item).strip() for item in rows if item and str(item).strip()}, key=str.casefold)
 
@@ -190,7 +193,8 @@ async def _load_variants(db, product_ids: list[str]) -> dict[str, list[ProductVa
     if not product_ids:
         return {}
     rows = (await db.scalars(
-        select(ProductVariant).where(
+        select(ProductVariant).join(Product, (Product.id == ProductVariant.product_id)
+                                    & (Product.tenant_id == ProductVariant.tenant_id)).where(
             ProductVariant.product_id.in_(product_ids),
         ).order_by(ProductVariant.product_id, ProductVariant.sort_order,
                    ProductVariant.sku)
@@ -860,6 +864,50 @@ async def delete_platform_category_mapping(
     return {"ok": True}
 
 
+ShopSelector = Annotated[str | None, Query(max_length=128)]
+
+
+async def _catalog_sellers(db, shop: str | None = None) -> dict[str, dict]:
+    """An omitted shop preserves the marketplace API. Explicit stores never widen the scope."""
+    rows = await platform_client.list_active_seller_shops(db)
+    sellers = {s["tenant_id"]: s for s in rows
+               if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")}
+    if shop is None:
+        return sellers
+    key = shop.strip()
+    if key.lower() in ("", "self", "platform"):
+        tenant = await platform_tenant_id(db)
+        if tenant in sellers:
+            return {tenant: sellers[tenant]}
+        raise HTTPException(404, "shop not found")
+    for tenant, seller in sellers.items():
+        if seller["store_slug"] == key:
+            return {tenant: seller}
+    if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", key, re.I):
+        tenant = key.lower()
+        if tenant in sellers:
+            return {tenant: sellers[tenant]}
+    raise HTTPException(404, "shop not found")
+
+
+@asynccontextmanager
+async def _catalog_tenant_scope(db, tenant_id: str | None):
+    """Use the selected shop's RLS context for tenant-only attributes and saved rows."""
+    if tenant_id is None or db.get_bind().dialect.name != "postgresql":
+        yield
+        return
+    previous = await db.scalar(text("SELECT current_setting('app.tenant_id', true)")) or ""
+    bind = text("SELECT set_config('app.tenant_id', :tenant, true)")
+    await db.execute(bind, {"tenant": tenant_id})
+    try:
+        yield
+    except BaseException:
+        await db.rollback()
+        raise
+    else:
+        await db.execute(bind, {"tenant": previous})
+
+
 @router.get("/marketplace/products")
 async def marketplace_products(
     q: str = Query("", max_length=128),
@@ -877,17 +925,16 @@ async def marketplace_products(
     in_stock: bool = Query(False),
     min_rating: int | None = Query(None, ge=1, le=5),
     lang: str | None = Query(None), request: Request = None, db=Depends(get_db),
+    shop: ShopSelector = None,
 ):
-    """Globally sorted public catalog of active sellers, within one currency.
+    """Public catalog of active sellers, optionally scoped to one shop before all filters.
 
     Registry eligibility is resolved on every request. No cached product page
-    can keep a suspended merchant visible. The public RLS scope grants SELECT
-    on three Catalog tables only; it never grants service/write context.
+    can keep a suspended merchant visible. A specific shop also supplies the
+    tenant for brand and attribute lookups, without service-level access.
     """
     from sqlalchemy import case
-    rows = await platform_client.list_active_seller_shops(db)
-    sellers = {s["tenant_id"]: s for s in rows
-               if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")}
+    sellers = await _catalog_sellers(db, shop)
     empty = {"products": [], "total": 0, "page": page, "page_size": page_size,
              "currency": currency, "currencies": [], "fallback": False, "suggestions": [],
              "facets": {"brands": [], "attributes": []}}
@@ -899,25 +946,26 @@ async def marketplace_products(
     mapped_categories: list[tuple[str, str]] | None = None
     if platform_category_id:
         platform_id = await platform_tenant_id(db)
-        await set_tenant_context(db, platform_id)
-        platform_category = await db.scalar(select(ShopCategory.id).where(
-            ShopCategory.id == platform_category_id,
-            ShopCategory.tenant_id == platform_id,
-            ShopCategory.active.is_(True),
-        ))
-        if platform_category is None:
-            return empty
-        mapped_categories = list((await db.execute(select(
-            PlatformCategoryMapping.merchant_tenant_id,
-            PlatformCategoryMapping.merchant_category_id,
-        ).where(
-            PlatformCategoryMapping.tenant_id == platform_id,
-            PlatformCategoryMapping.platform_category_id == platform_category_id,
-            PlatformCategoryMapping.merchant_tenant_id.in_(sellers),
-        ))).all())
+        async with _catalog_tenant_scope(db, platform_id):
+            platform_category = await db.scalar(select(ShopCategory.id).where(
+                ShopCategory.id == platform_category_id,
+                ShopCategory.tenant_id == platform_id,
+                ShopCategory.active.is_(True),
+            ))
+            if platform_category is None:
+                return empty
+            mapped_categories = list((await db.execute(select(
+                PlatformCategoryMapping.merchant_tenant_id,
+                PlatformCategoryMapping.merchant_category_id,
+            ).where(
+                PlatformCategoryMapping.tenant_id == platform_id,
+                PlatformCategoryMapping.platform_category_id == platform_category_id,
+                PlatformCategoryMapping.merchant_tenant_id.in_(sellers),
+            ))).all())
         if not mapped_categories:
             return empty
-    async with public_catalog_scope(db, sellers):
+    selected = next(iter(sellers)) if shop is not None else None
+    async with public_catalog_scope(db, sellers), _catalog_tenant_scope(db, selected):
         base = select(Product).where(Product.active.is_(True), Product.tenant_id.in_(sellers))
         currencies = list((await db.scalars(select(Product.currency).where(
             Product.active.is_(True), Product.tenant_id.in_(sellers)
@@ -1588,13 +1636,17 @@ async def delete_saved_search(saved_search_id: str,
     return {"ok": True}
 
 
-async def _buyer_wishlist_rows(db, auth: AuthContext, product_id: str | None = None):
+async def _buyer_wishlist_rows(db, auth: AuthContext, product_id: str | None = None,
+                               *, tenant_id: str | None = None):
     """Seller-owned rows span tenants. Only read keys belonging to the verified buyer."""
     stmt = select(ShopWishlistItem.tenant_id, ShopWishlistItem.product_id).where(
         ShopWishlistItem.user_id == auth.user_id
     ).order_by(ShopWishlistItem.created_at.desc(), ShopWishlistItem.id.desc())
     if product_id is not None:
         stmt = stmt.where(ShopWishlistItem.product_id == product_id)
+    if tenant_id is not None:
+        async with _catalog_tenant_scope(db, tenant_id):
+            return (await db.execute(stmt.where(ShopWishlistItem.tenant_id == tenant_id))).all()
     if db.get_bind().dialect.name != "postgresql":
         return (await db.execute(stmt)).all()
 
@@ -1612,35 +1664,17 @@ async def _buyer_wishlist_rows(db, auth: AuthContext, product_id: str | None = N
     return rows
 
 
-async def _wishlist_sellers(db, shop: str | None = None) -> dict[str, dict]:
-    rows = await platform_client.list_active_seller_shops(db)
-    sellers = {s["tenant_id"]: s for s in rows
-               if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")}
-    key = (shop or "").strip()
-    if not key:
-        return sellers
-    if key.lower() in ("self", "platform"):
-        key = "platform"
-    for tenant, seller in sellers.items():
-        if seller["store_slug"] == key:
-            return {tenant: seller}
-    if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", key, re.I):
-        tenant = key.lower()
-        if tenant in sellers:
-            return {tenant: sellers[tenant]}
-    raise HTTPException(404, "shop not found")
-
-
 def _wishlist_available(ids: list[str], sellers: dict):
     return select(Product).where(
         Product.id.in_(ids), Product.tenant_id.in_(sellers), Product.active.is_(True))
 
 
-async def _wishlist_cards(db, ids: list[str], lang: str, shop: str | None = None) -> list[dict]:
+async def _wishlist_cards(db, ids: list[str], lang: str, sellers: dict | None = None) -> list[dict]:
     """Public card lookup by global product IDs only. No slug or default-store fallback."""
     if not ids:
         return []
-    sellers = await _wishlist_sellers(db, shop)
+    if sellers is None:
+        sellers = await _catalog_sellers(db)
     if not sellers:
         return []
     async with public_catalog_scope(db, sellers):
@@ -1652,8 +1686,8 @@ async def _wishlist_cards(db, ids: list[str], lang: str, shop: str | None = None
             p = products.get(product_id)
             if not p:
                 continue
-            skus = [v for v in variants.get(p.id, []) if v.tenant_id == p.tenant_id]
-            card = _product_public(p, skus, ratings.get(p.id), lang, has_variants=p.id in variants)
+            card = _product_public(p, variants.get(p.id, []), ratings.get(p.id), lang,
+                                   has_variants=p.id in variants)
             seller = sellers[p.tenant_id]
             card["seller"] = {
                 "tenant_id": p.tenant_id,
@@ -1666,21 +1700,24 @@ async def _wishlist_cards(db, ids: list[str], lang: str, shop: str | None = None
 
 @router.post("/wishlist/products")
 async def wishlist_products(req: WishlistProductsIn, lang: str | None = None,
-                            request: Request = None, db=Depends(get_db)):
+                            request: Request = None, db=Depends(get_db), shop: ShopSelector = None):
     """Guests supply their own local IDs. Never look up or disclose saved entries."""
     ids = list(dict.fromkeys(req.product_ids))
-    return {"products": await _wishlist_cards(db, ids, _resolve_lang(request, lang))}
+    sellers = await _catalog_sellers(db, shop) if shop is not None else None
+    return {"products": await _wishlist_cards(db, ids, _resolve_lang(request, lang), sellers)}
 
 
 @router.get("/wishlist")
-async def list_wishlist(shop: str | None = None,
+async def list_wishlist(shop: ShopSelector = None,
                         lang: str | None = None,
                         auth: AuthContext = Depends(get_auth),
                         request: Request = None, db=Depends(get_db)):
     """Keep the buyer's saved IDs even if a product or store is temporarily unavailable."""
-    rows = await _buyer_wishlist_rows(db, auth)
+    sellers = await _catalog_sellers(db, shop) if shop is not None else None
+    tenant = next(iter(sellers)) if sellers is not None else None
+    rows = await _buyer_wishlist_rows(db, auth, tenant_id=tenant)
     ids = list(dict.fromkeys(row.product_id for row in rows))
-    cards = await _wishlist_cards(db, ids, _resolve_lang(request, lang), shop)
+    cards = await _wishlist_cards(db, ids, _resolve_lang(request, lang), sellers)
     return {"user_id": auth.user_id, "product_ids": ids, "products": cards}
 
 
@@ -1695,9 +1732,9 @@ async def _wishlist_write_tenant(db, tenant_id: str):
 @router.post("/wishlist")
 async def add_to_wishlist(req: WishlistIn,
                           auth: AuthContext = Depends(get_auth),
-                          db=Depends(get_db)):
+                          db=Depends(get_db), shop: ShopSelector = None):
     """Resolve an active public product before inserting into its seller's tenant."""
-    sellers = await _wishlist_sellers(db)
+    sellers = await _catalog_sellers(db, shop)
     if not sellers:
         raise HTTPException(404, "product not found")
     async with public_catalog_scope(db, sellers):
@@ -1720,9 +1757,10 @@ async def add_to_wishlist(req: WishlistIn,
 @router.delete("/wishlist/{product_id}")
 async def remove_from_wishlist(product_id: WishlistProductId,
                                auth: AuthContext = Depends(get_auth),
-                               db=Depends(get_db)):
+                               db=Depends(get_db), shop: ShopSelector = None):
     """Allow buyers to remove their own saved IDs even after delisting."""
-    rows = await _buyer_wishlist_rows(db, auth, product_id)
+    tenant = next(iter(await _catalog_sellers(db, shop))) if shop is not None else None
+    rows = await _buyer_wishlist_rows(db, auth, product_id, tenant_id=tenant)
     for row in rows:
         await _wishlist_write_tenant(db, row.tenant_id)
         await db.execute(delete(ShopWishlistItem).where(

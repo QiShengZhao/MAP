@@ -30,7 +30,8 @@ const requireText = (source, text, reason) => {
   if (!source.includes(text)) throw new Error(reason);
 };
 
-requireText(checkout, "country, paymentCurrency, shop || undefined, quoteItems",
+requireText(checkout, "const shop = STORE_SLUG;", "checkout must always select the default store");
+requireText(checkout, "country, paymentCurrency, shop, quoteItems",
   "checkout must query the Order-owned method endpoint for the selected country/currency and cart");
 requireText(checkout, "paymentMethods.isSuccess", "checkout must wait for an authoritative successful response");
 requireText(checkout, "availablePaymentMethods.length > 0", "checkout must require a non-empty authoritative method list");

@@ -222,22 +222,6 @@
   .shop-bottom-nav > * { font-size: 10px; }
 }
 
-/* Search stays available on custom storefronts without their own search box. */
-body:has(.merchant-store-search, .merchant-directory-search) .shop-header-search { display: none; }
-@media (max-width: 1023px) {
-  body:has(.merchant-store-search, .merchant-directory-search) .shop-nav::after { display: none; }
-  body:has(.merchant-store-search, .merchant-directory-search) .shop-destination {
-    order: 0;
-    margin-inline-start: auto;
-  }
-  body:has(.merchant-store-search, .merchant-directory-search) .shop-header-actions {
-    order: 1;
-    margin-inline-start: 0;
-  }
-}
-@media (max-width: 459px) {
-  body:has(.merchant-store-search, .merchant-directory-search) .shop-brand .shop-logo > span { display: none; }
-}
 #shop-header-tools:has([data-support-placement="flow"]) { padding-inline-start: 0; }
 #shop-header-tools .support-launch[data-support-placement="flow"] { position: static; }
 .checkout-header .shop-nav {

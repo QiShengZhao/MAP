@@ -3,7 +3,7 @@
   padding-block: clamp(1rem, 2.5vw, 2rem) 3rem;
   overflow-wrap: anywhere;
 }
-.cart-page-header, .cart-review-top, .cart-subtotal, .cart-seller, .cart-line-controls {
+.cart-page-header, .cart-review-top, .cart-subtotal, .cart-currency-title, .cart-line-controls {
   display: flex;
   align-items: center;
   gap: .65rem;
@@ -33,7 +33,7 @@
   padding: 1.2rem;
   overflow-wrap: anywhere;
 }
-.cart-seller {
+.cart-currency-title {
   color: var(--shop-night);
   font-size: 1rem;
   font-weight: 680;
@@ -41,8 +41,8 @@
   overflow-wrap: anywhere;
   padding-block-end: .85rem;
 }
-.cart-seller svg { color: var(--shop-action); flex: none; }
-.cart-seller span { margin-inline-start: auto; font-size: .8rem; font-weight: 500; color: #53647e; flex-shrink: 0; }
+.cart-currency-title svg { color: var(--shop-action); flex: none; }
+.cart-currency-title span { margin-inline-start: auto; font-size: .8rem; font-weight: 500; color: #53647e; flex-shrink: 0; }
 .cart-line {
   display: grid;
   grid-template-columns: min(28%, 8rem) minmax(0, 1fr);
@@ -91,7 +91,7 @@
 }
 .cart-review-link:hover { text-decoration: underline; }
 .cart-drawer-group .cart-line { grid-template-columns: min(27%, 5.5rem) minmax(0, 1fr); gap: .75rem; }
-.cart-drawer-group .cart-line-name, .cart-drawer-group .cart-seller { font-size: .9rem; }
+.cart-drawer-group .cart-line-name, .cart-drawer-group .cart-currency-title { font-size: .9rem; }
 .cart-drawer-group .cart-subtotal { margin-block-start: 1rem; }
 .cart-drawer-footer { padding-bottom: max(.65rem, env(safe-area-inset-bottom)); }
 .cart-drawer-footer p { margin-top: .3rem; }

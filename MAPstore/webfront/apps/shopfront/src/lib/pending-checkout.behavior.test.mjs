@@ -75,14 +75,14 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       qty: 1,
       variant_id: "fixture-t13-red",
       variant_label: "Red",
-      shop: "fixture-shop",
+      shop: "",
     };
     const fixturePending = {
       version: 2,
       idempotency_key: "fixture-t13-checkout-key",
       order_no: "T13-FIXTURE-ORDER",
       destination_country: "US",
-      items: [{ product_id: fixtureProduct.id, variant_id: "fixture-t13-red", qty: 1, currency: "USD", shop: "fixture-shop" }],
+      items: [{ product_id: fixtureProduct.id, variant_id: "fixture-t13-red", qty: 1, currency: "USD", shop: "" }],
     };
     const pendingOrder = { id: "fixture-order-id", order_no: fixturePending.order_no, status: "pending_payment", total_cents: 5699, currency: "USD", checkout_url: "" };
     // TEST FIXTURE ONLY: guest lookup uses the real response field order_status.
@@ -91,7 +91,7 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
     const fixtureQuoteId = "a".repeat(64);
     const fixtureSnapshot = {
       schema_version: 1, quote_id: fixtureQuoteId,
-      country: "US", currency: "USD", shop_id: "fixture-shop",
+      country: "US", currency: "USD", shop_id: "platform",
       subtotal_cents: 4200, shipping_fee_cents: 1499, total_cents: 5801,
       brokerage_fee_cents: 56, fee_quote_complete: true,
       lines: [{ product_id: fixtureProduct.id, variant_id: "fixture-t13-red", qty: 1, unit_price_cents: 4200 }],
@@ -107,7 +107,6 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
     };
     const fixturePaymentMethods = { methods: [{ code: "card", display_name: "Card" }] };
     originals = {
-      getShop: shopApi.getShop,
       getCartProduct: shopApi.getCartProduct,
       getShippingZones: shopApi.getShippingZones,
       getShippingQuote: shopApi.getShippingQuote,
@@ -115,7 +114,6 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       lookupGuestOrder: shopApi.lookupGuestOrder,
       createOrder: shopApi.createOrder,
     };
-    shopApi.getShop = async () => ({ store_slug: fixtureCart.shop, store_name: "Fixture Merchant" });
     shopApi.getCartProduct = async () => fixtureProduct;
     shopApi.getShippingZones = async () => [];
     let activeQuote = fixtureQuote;
@@ -173,7 +171,7 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       }
     };
 
-    await t.test("the selected seller, item count and subtotal precede labeled fields and exclude other cart groups", async () => {
+    await t.test("currency, item count and subtotal exclude archived stores and other currency groups", async () => {
       const view = await mount(() => Promise.resolve(pendingOrder), false, fixtureQuote, false, [
         fixtureCart, { ...fixtureCart, shop: "other-shop", qty: 4 }, { ...fixtureCart, currency: "EUR", qty: 2 },
       ]);
@@ -181,11 +179,12 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
         const { container } = view;
         const details = container.querySelector("[data-checkout-summary]");
         const summary = details.querySelector("summary");
-        await settle(() => summary.textContent.includes("Fixture Merchant"));
+        await settle(() => summary.textContent.includes("USD"));
+        assert.equal(JSON.parse(localStorage.getItem("mapshop_cart")).find(row => row.shop === "other-shop").qty, 4);
         assert.ok(summary.compareDocumentPosition(container.querySelector("input")) & Node.DOCUMENT_POSITION_FOLLOWING);
-        assert.match(summary.textContent, /1\D+USD/);
+        assert.match(summary.textContent, /USD.*Items: 1/);
         assert.match(summary.textContent, /Subtotal\s*\$42\.00/);
-        assert.doesNotMatch(summary.textContent, /fixture-shop|other-shop|EUR/);
+        assert.doesNotMatch(summary.textContent, /Fixture Merchant|other-shop|EUR/);
         assert.equal(details.open, false);
         await act(async () => summary.click());
         assert.equal(details.open, true);
@@ -291,7 +290,7 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
         await settle(() => view.container.querySelector('button[type="submit"]')?.disabled === false);
         await act(async () => view.container.querySelector('button[type="submit"]').click());
         await settle(() => calls.length === 1);
-        assert.equal(calls[0].payload.shop, fixtureCart.shop, "display names never change the merchant identifier");
+        assert.equal(calls[0].payload.shop, "platform", "checkout must always use the default store");
         assert.equal(calls[0].payload.currency, fixtureCart.currency);
         assert.equal(calls[0].payload.quote_id, fixtureQuoteId);
         assert.strictEqual(calls[0].payload.quote_snapshot, fixtureSnapshot, "forward the original server object without reconstruction or dropping opaque facts");
@@ -403,7 +402,6 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
     });
   } finally {
     if (originals) {
-      shopApi.getShop = originals.getShop;
       shopApi.getCartProduct = originals.getCartProduct;
       shopApi.getShippingZones = originals.getShippingZones;
       shopApi.getShippingQuote = originals.getShippingQuote;

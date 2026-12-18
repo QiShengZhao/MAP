@@ -19,6 +19,7 @@ test("Img mounts without React DOM warnings and preserves native image priority 
     const { act, createElement: h } = React;
     const { createRoot } = await import("react-dom/client");
     const { Img } = await vite.ssrLoadModule("/src/components/ui.tsx");
+    const { default: en } = await vite.ssrLoadModule("/src/i18n/en.ts");
     const { I18nProvider } = await vite.ssrLoadModule("/src/i18n/index.tsx");
     const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
     const renderImg = props => root.render(h(I18nProvider, null, h(Img, props)));
@@ -34,7 +35,7 @@ test("Img mounts without React DOM warnings and preserves native image priority 
     assert.equal(container.querySelector('figure[role="img"]')?.getAttribute("data-image-asset-state"), "loading");
     assert.equal(container.querySelector('picture')?.getAttribute("data-image-asset-media"), "responsive");
     assert.equal(container.querySelector('source[type="image/avif"]')?.getAttribute("srcset")?.includes("product-image-unavailable-v1-640.avif"), true);
-    assert.equal(container.querySelector('[role="img"]')?.textContent?.includes("Merchant has not provided a product image"), true);
+    assert.equal(container.querySelector('[role="img"]')?.textContent?.includes(en["product.imageUnavailable"]), true);
     assert.equal(warnings.some((warning) => warning.includes("fetchPriority")), false, warnings.join("\n"));
     await act(async () => root.unmount()); container.remove();
   } finally { console.error = originalError; await vite?.close(); dom.window.close(); for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; } }

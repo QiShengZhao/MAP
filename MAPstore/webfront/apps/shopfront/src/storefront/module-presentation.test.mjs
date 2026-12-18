@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { heroPresentation, richTextBody, safeStorefrontUrl, gridColumnClass, storefrontLink } from './module-presentation.ts';
-test('implicit store links keep the current merchant, explicit destinations are preserved', () => {
+test('public decoration opens the single catalog and canonical product URL', () => {
+  assert.equal(storefrontLink('/store/shop', 'platform'), '/shop');
+  assert.equal(storefrontLink('/store/c/books', 'platform'), '/c/books');
+  assert.equal(storefrontLink('/product/shared?variant=a&shop=platform#buy', 'platform'), '/product/shared?variant=a#buy');
+  assert.equal(storefrontLink('/product/shared?shop=other', 'platform'), '/shop');
+  assert.equal(storefrontLink('/shops', 'platform'), '/shop');
+  assert.equal(storefrontLink('/shop/other', 'platform'), '/shop');
+});
+test('bound ERP previews retain variant and shop context', () => {
   assert.equal(storefrontLink('/shop', 'seller-a'), '/shop/seller-a?catalog=1');
   assert.equal(storefrontLink('/store/shop?sort=new', 'seller-a'), '/shop/seller-a?sort=new&catalog=1');
   assert.equal(storefrontLink('/store/product/shared?variant=sku-b#buy', 'seller-b'), '/product/shared?variant=sku-b&shop=seller-b#buy');

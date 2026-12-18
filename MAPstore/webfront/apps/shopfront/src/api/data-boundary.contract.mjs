@@ -113,7 +113,7 @@ try {
   assert.equal(mockState.active, false, "order failures never report a fake success");
 
   globalThis.fetch = async () => response(200, { theme: { primary: "#123456", radius: "10px" }, site: null });
-  assert.deepEqual(await shopApi.getStorefrontTheme(), { theme: { primary: "#123456", radius: "10px" } },
+  assert.deepEqual(await shopApi.getStorefrontTheme(), { theme: { primary: "#123456", radius: "10px" }, site: null },
     "a default theme with no site remains a successful, typed response");
 
   globalThis.fetch = async () => response(200, { theme: null });
