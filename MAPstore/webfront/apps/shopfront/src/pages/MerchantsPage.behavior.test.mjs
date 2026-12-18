@@ -27,7 +27,8 @@ test("MerchantsPage mounted behavior with isolated API injection", async (t) => 
     const { I18nProvider } = await vite.ssrLoadModule("/src/i18n/index.tsx");
     const { default: en } = await vite.ssrLoadModule("/src/i18n/en.ts");
     const empty = { shops: [], total: 0, page: 1, page_size: 24 };
-    const merchant = { id: "test-merchant", store_slug: "seller/one", store_name: "Injected test merchant", product_count: 2 };
+    const merchant = { id: "test-merchant", store_slug: "seller/one", store_name: "Injected test merchant", product_count: 2,
+      preview: { name: "Example item", category: "Books", image_url: "/book.png" } };
     const populated = { ...empty, shops: [merchant], total: 1 };
     const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
     const settle = async (predicate) => {
@@ -72,6 +73,14 @@ test("MerchantsPage mounted behavior with isolated API injection", async (t) => 
         assert.equal(view.container.querySelector('[aria-busy="true"]'), null);
         const link = view.container.querySelector('a[href="/shop/seller%2Fone"]');
         assert.ok(link.textContent.includes(merchant.store_name));
+        assert.ok(link.textContent.includes(merchant.preview.category));
+        assert.ok(link.textContent.includes(merchant.preview.name));
+        const image = link.querySelector(".merchant-item-mark img");
+        assert.equal(image.getAttribute("src"), merchant.preview.image_url);
+        await act(async () => image.dispatchEvent(new dom.window.Event("error")));
+        assert.ok(link.querySelector(".merchant-item-mark svg"), "broken image gets a product icon");
+        assert.ok(link.querySelector(".merchant-brand-mark svg"), "missing logo gets a store icon");
+        assert.equal(view.container.querySelector(".merchant-directory-pagination"), null);
         assert.equal(link.href, "http://localhost/shop/seller%2Fone");
         link.focus(); assert.equal(document.activeElement, link);
       } finally { await view.close(); }
@@ -91,7 +100,7 @@ test("MerchantsPage mounted behavior with isolated API injection", async (t) => 
         await act(async () => clear.click());
         assert.equal(view.router.state.location.search, "");
         assert.equal(view.container.querySelector("input").value, "");
-        assert.deepEqual(requests.at(-1), { q: "", page: 1, page_size: 24 });
+        assert.deepEqual(requests.at(-1), { q: "", page: 1, page_size: 24, include_preview: true });
         assert.ok(view.container.querySelector('[aria-busy="true"]'));
         await act(async () => all.resolve(populated));
         await settle(() => view.container.textContent.includes(merchant.store_name));

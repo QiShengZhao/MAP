@@ -98,6 +98,7 @@ export interface Shop {
   store_logo?: string;
   description?: string;
   product_count: number;
+  preview?: { name: string; image_url?: string; category?: string };
 }
 
 export interface Review {
@@ -143,6 +144,8 @@ export interface CartItem {
   variant_label?: string;
   /** Seller store slug. Empty means the first-party platform store. */
   shop?: string;
+  /** Display fallback only. Never used to identify a seller or place an order. */
+  shopName?: string;
   /** Server-issued journal source capability; never treated as a sale fact. */
   content_source_token?: string;
 }

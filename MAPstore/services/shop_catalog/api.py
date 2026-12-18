@@ -655,12 +655,42 @@ def _public_shop(data: dict, lang: str = "") -> dict:
     }
 
 
+async def _shop_preview(db, tenant_id: str, lang: str) -> dict:
+    """Use the existing per-tenant count query to also pick a public example.
+
+    A missing, inactive or foreign category must not exclude an active product
+    from the count or supply a label. Prefer the most populated active category.
+    """
+    category_size = func.count(ShopCategory.id).over(partition_by=ShopCategory.id)
+    row = (await db.execute(select(
+        func.count().over().label("product_count"),
+        Product.name, Product.names, Product.image_url,
+        ShopCategory.name.label("category"), ShopCategory.names.label("categories"),
+    ).select_from(Product).outerjoin(
+        ShopCategory, (ShopCategory.tenant_id == Product.tenant_id)
+        & (ShopCategory.id == Product.category_id) & ShopCategory.active.is_(True),
+    ).where(
+        Product.tenant_id == tenant_id, Product.active.is_(True),
+    ).order_by(
+        category_size.desc(), (Product.image_url != "").desc(),
+        Product.created_at.desc(), Product.id,
+    ).limit(1))).first()
+    if not row:
+        return {"product_count": 0}
+    return {"product_count": row.product_count, "preview": {
+        "name": _localized(row.names, lang, row.name),
+        "image_url": row.image_url,
+        "category": _localized(row.categories, lang, row.category or ""),
+    }}
+
+
 @router.get("/shops")
 async def list_shops(q: str = Query("", max_length=128),
                      page: int = Query(1, ge=1),
                      page_size: int = Query(24, ge=1, le=48),
                      lang: str | None = Query(None),
-                     request: Request = None, db=Depends(get_db)):
+                     request: Request = None, db=Depends(get_db),
+                     include_preview: bool = False):
     """Active merchant directory; paginate before tenant-scoped product counts."""
     lng = _resolve_lang(request, lang)
     rows = await platform_client.list_active_seller_shops(db)
@@ -675,6 +705,9 @@ async def list_shops(q: str = Query("", max_length=128),
     selected = shops[(page - 1) * page_size:page * page_size]
     for shop in selected:
         await set_tenant_context(db, shop["tenant_id"])
+        if include_preview:
+            shop.update(await _shop_preview(db, shop["tenant_id"], lng))
+            continue
         shop["product_count"] = int(await db.scalar(
             select(func.count()).select_from(Product).where(
                 Product.tenant_id == shop["tenant_id"], Product.active.is_(True))) or 0)

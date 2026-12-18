@@ -54,18 +54,7 @@ export function SectionTitle({
 
 // 统一图片组件：预留宽高比防止布局抖动(CLS)，默认懒加载 + 异步解码，
 // 首屏 LCP 图可传 priority 提升为 fetchpriority=high；加载中骨架、加载失败优雅降级为商城占位。
-export function Img({
-  src,
-  alt,
-  fallback,
-  ratio,
-  priority,
-  srcSet,
-  sizes,
-  className,
-  width = 1600,
-  height = 1000,
-}: {
+type ImgProps = {
   src?: string;
   alt: string;
   fallback?: "product" | "card";
@@ -76,13 +65,31 @@ export function Img({
   className?: string;
   width?: number;
   height?: number;
-}) {
+};
+
+// Reset state synchronously on a new source. A cached image can finish before
+// passive effects run, so an effect that resets loaded may hide it forever.
+export function Img(props: ImgProps) {
+  return <ImageSource key={props.src} {...props} />;
+}
+
+function ImageSource({
+  src,
+  alt,
+  fallback,
+  ratio,
+  priority,
+  srcSet,
+  sizes,
+  className,
+  width = 1600,
+  height = 1000,
+}: ImgProps) {
   const { t } = useI18n();
   const [loaded, setLoaded] = useState(false);
   const [errored, setErrored] = useState(false);
   const [fallbackVisualFailed, setFallbackVisualFailed] = useState(false);
   const [fallbackVisualLoaded, setFallbackVisualLoaded] = useState(false);
-  useEffect(() => { setLoaded(false); setErrored(false); setFallbackVisualFailed(false); setFallbackVisualLoaded(false); }, [src]);
 
   if (!src || errored) {
     const unavailable = t(src ? "product.imageError" : "product.imageUnavailable");

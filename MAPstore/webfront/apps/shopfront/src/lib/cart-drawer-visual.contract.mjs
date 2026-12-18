@@ -14,8 +14,10 @@ requireText(layout, "cart-drawer-scrim", "cart drawer needs a dedicated scrim la
 requireText(layout, "cart-drawer-panel", "cart drawer needs an explicit surface layer");
 requireText(layout, "cart-drawer-enter", "cart drawer entry must not fade the surface through the scrim");
 requireText(layout, "cart-drawer-group", "cart groups need a distinct visual container");
-requireText(layout, "cart-drawer-group-cta btn-outline", "group checkout must remain secondary to review cart");
-requireText(layout, "cart-drawer-primary btn-primary", "review cart must be the unique primary CTA");
+requireText(layout, "cart-drawer-group-cta btn-outline", "multiple groups must offer individual checkout actions");
+requireText(layout, "cart-drawer-primary btn-primary", "the drawer must have one primary CTA");
+requireText(layout, "groups.length === 1 ? groups[0] : undefined", "only one group may be selected automatically");
+requireText(layout, 'navigate(single ? checkoutPath(single.shop, single.currency) : "/cart")', "single group checkout must keep the selected shop and currency");
 requireText(layout, "data-cart-drawer-backdrop", "scrim must preserve the shared close path");
 requireText(layout, "h-11 w-11", "close control must retain a 44px target");
 requireText(css, ".cart-drawer-shell", "cart drawer shell CSS is required");

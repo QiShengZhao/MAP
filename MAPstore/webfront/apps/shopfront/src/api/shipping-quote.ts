@@ -32,7 +32,7 @@ export function useShippingQuote({
 }) {
   const [destination, merchant, items, quoteRevision] = shippingQuoteIdentity({ country, shop, lines, revision });
   const query = useQuery({
-    queryKey: ["shipping-quote", destination, merchant, items, quoteRevision],
+    queryKey: ["shipping-quote", destination, merchant, items, quoteRevision, currency],
     queryFn: ({ signal }) => resolveShippingQuote(
       signal,
       () => shopApi.getShippingQuote(destination, items, merchant || undefined, signal, currency),

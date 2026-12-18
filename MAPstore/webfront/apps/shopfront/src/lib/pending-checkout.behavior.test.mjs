@@ -107,6 +107,7 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
     };
     const fixturePaymentMethods = { methods: [{ code: "card", display_name: "Card" }] };
     originals = {
+      getShop: shopApi.getShop,
       getCartProduct: shopApi.getCartProduct,
       getShippingZones: shopApi.getShippingZones,
       getShippingQuote: shopApi.getShippingQuote,
@@ -114,6 +115,7 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       lookupGuestOrder: shopApi.lookupGuestOrder,
       createOrder: shopApi.createOrder,
     };
+    shopApi.getShop = async () => ({ store_slug: fixtureCart.shop, store_name: "Fixture Merchant" });
     shopApi.getCartProduct = async () => fixtureProduct;
     shopApi.getShippingZones = async () => [];
     let activeQuote = fixtureQuote;
@@ -136,9 +138,9 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       }
       assert.fail(`mounted DOM state did not settle within ${timeoutMs}ms`);
     };
-    const mount = async (orderHandler, access = true, quoteData = fixtureQuote, restorePending = true) => {
+    const mount = async (orderHandler, access = true, quoteData = fixtureQuote, restorePending = true, cart = [fixtureCart]) => {
       activeQuote = quoteData;
-      localStorage.setItem("mapshop_cart", JSON.stringify([fixtureCart]));
+      localStorage.setItem("mapshop_cart", JSON.stringify(cart));
       localStorage.setItem("mapshop_guest_orders", access ? JSON.stringify([{ order_no: fixturePending.order_no, token: "fixture-token" }]) : "[]");
       pendingCheckoutStore.clear();
       if (restorePending) pendingCheckoutStore.save(fixturePending);
@@ -171,6 +173,112 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
       }
     };
 
+    await t.test("the selected seller, item count and subtotal precede labeled fields and exclude other cart groups", async () => {
+      const view = await mount(() => Promise.resolve(pendingOrder), false, fixtureQuote, false, [
+        fixtureCart, { ...fixtureCart, shop: "other-shop", qty: 4 }, { ...fixtureCart, currency: "EUR", qty: 2 },
+      ]);
+      try {
+        const { container } = view;
+        const details = container.querySelector("[data-checkout-summary]");
+        const summary = details.querySelector("summary");
+        await settle(() => summary.textContent.includes("Fixture Merchant"));
+        assert.ok(summary.compareDocumentPosition(container.querySelector("input")) & Node.DOCUMENT_POSITION_FOLLOWING);
+        assert.match(summary.textContent, /1\D+USD/);
+        assert.match(summary.textContent, /Subtotal\s*\$42\.00/);
+        assert.doesNotMatch(summary.textContent, /fixture-shop|other-shop|EUR/);
+        assert.equal(details.open, false);
+        await act(async () => summary.click());
+        assert.equal(details.open, true);
+        assert.equal(details.querySelectorAll("li").length, 1);
+        assert.match(details.querySelector("li").textContent, /T13 isolated product.*Red/);
+        await settle(() => container.querySelector('[data-total-state="ready"]'));
+        assert.match(container.querySelector("[data-checkout-total]").textContent, /\$58\.01/);
+        const submit = container.querySelector('button[type="submit"]');
+        assert.equal(submit.disabled, true);
+        assert.ok(container.querySelector("#checkout-next-step")?.textContent);
+        await fillCheckoutForm(container);
+        await settle(() => !submit.disabled);
+        for (const field of container.querySelectorAll("input,select")) {
+          assert.ok(field.getAttribute("autocomplete"), "contact and address inputs must remain eligible for autofill");
+          assert.ok(field.labels[0]?.querySelector("span")?.textContent, "the field name must remain after entry");
+        }
+        assert.equal(container.querySelector("#checkout-next-step"), null);
+      } finally { await view.close(); }
+    });
+
+    await t.test("an incomplete or inconsistent cost cannot be shown or submitted as a payable total", async () => {
+      for (const change of [
+        { total_cents: null }, { subtotal_cents: 5100 }, { fee_quote_complete: false }, { brokerage: undefined },
+        { tax: { ...fixtureQuote.tax, duty_cents: null } },
+        { brokerage: { ...fixtureQuote.brokerage, currency: "EUR" } },
+      ]) {
+        let calls = 0;
+        shopApi.createOrder = async () => { calls += 1; return pendingOrder; };
+        const view = await mount(() => Promise.resolve(pendingOrder), false, { ...fixtureQuote, ...change }, false);
+        try {
+          await fillCheckoutForm(view.container);
+          await settle(() => view.container.querySelector('[data-status="quote-unavailable"]'));
+          const total = view.container.querySelector("[data-checkout-total]");
+          assert.equal(total.dataset.totalState, "pending");
+          assert.doesNotMatch(total.textContent, /\$/, "unknown totals cannot be shown as zero or a stale amount");
+          assert.ok(view.container.querySelector('button[type="submit"]').disabled);
+          await act(async () => view.container.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+          assert.equal(calls, 0);
+        } finally { await view.close(); }
+      }
+    });
+
+    await t.test("direct form events cannot bypass address, shipping zone or payment method checks", async () => {
+      const originalZones = shopApi.getShippingZones;
+      const originalMethods = shopApi.getPaymentMethods;
+      let calls = 0;
+      shopApi.createOrder = async () => { calls += 1; return pendingOrder; };
+      for (const failure of ["address", "zones", "payment"]) {
+        shopApi.getShippingZones = failure === "zones" ? async () => { throw new Error("zones unavailable"); } : originalZones;
+        shopApi.getPaymentMethods = failure === "payment" ? async () => ({ methods: [] }) : originalMethods;
+        const view = await mount(() => Promise.resolve(pendingOrder), false, fixtureQuote, false);
+        try {
+          const { container } = view;
+          if (failure !== "address") await fillCheckoutForm(container);
+          await settle(() => container.querySelector('[data-total-state="ready"]'));
+          if (failure === "zones") await settle(() => container.querySelector('select[autocomplete="country"]:disabled'));
+          if (failure === "payment") await settle(() => container.querySelector('[data-status="payment-methods-unavailable"]'));
+          assert.ok(container.querySelector('button[type="submit"]').disabled);
+          await act(async () => container.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+          assert.equal(calls, 0, `direct submission must respect the ${failure} check`);
+          assert.equal(pendingCheckoutStore.get().idempotency_key, "");
+        } finally {
+          shopApi.getShippingZones = originalZones;
+          shopApi.getPaymentMethods = originalMethods;
+          await view.close();
+        }
+      }
+    });
+
+    await t.test("stock changes during the final review withdraw the payable total and block order creation", async () => {
+      const product = shopApi.getCartProduct;
+      let calls = 0;
+      shopApi.createOrder = async () => { calls += 1; return pendingOrder; };
+      const view = await mount(() => Promise.resolve(pendingOrder), false, fixtureQuote, false);
+      try {
+        await fillCheckoutForm(view.container);
+        const submit = view.container.querySelector('button[type="submit"]');
+        await settle(() => !submit.disabled);
+        shopApi.getCartProduct = async () => ({
+          ...fixtureProduct, variants: [{ ...fixtureProduct.variants[0], stock: 0, in_stock: false }],
+        });
+        await act(async () => submit.click());
+        await settle(() => view.container.textContent.includes("Insufficient stock"));
+        assert.equal(view.container.querySelector("[data-checkout-total]").dataset.totalState, "pending");
+        assert.ok(submit.disabled);
+        assert.equal(calls, 0);
+        assert.equal(pendingCheckoutStore.get().idempotency_key, "");
+      } finally {
+        shopApi.getCartProduct = product;
+        await view.close();
+      }
+    });
+
     await t.test("successful submission forwards the exact opaque server quote snapshot", async () => {
       const calls = [];
       shopApi.createOrder = async (payload, key) => {
@@ -183,6 +291,8 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
         await settle(() => view.container.querySelector('button[type="submit"]')?.disabled === false);
         await act(async () => view.container.querySelector('button[type="submit"]').click());
         await settle(() => calls.length === 1);
+        assert.equal(calls[0].payload.shop, fixtureCart.shop, "display names never change the merchant identifier");
+        assert.equal(calls[0].payload.currency, fixtureCart.currency);
         assert.equal(calls[0].payload.quote_id, fixtureQuoteId);
         assert.strictEqual(calls[0].payload.quote_snapshot, fixtureSnapshot, "forward the original server object without reconstruction or dropping opaque facts");
         assert.ok(calls[0].key, "submission retains its idempotency key");
@@ -293,6 +403,7 @@ test("CheckoutPage mounted five-state pending checkout behavior", async (t) => {
     });
   } finally {
     if (originals) {
+      shopApi.getShop = originals.getShop;
       shopApi.getCartProduct = originals.getCartProduct;
       shopApi.getShippingZones = originals.getShippingZones;
       shopApi.getShippingQuote = originals.getShippingQuote;

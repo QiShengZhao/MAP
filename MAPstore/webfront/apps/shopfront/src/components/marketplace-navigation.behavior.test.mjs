@@ -54,9 +54,12 @@ test("Header keeps one search, preserves filters, opens categories first and dro
       assert.equal(document.querySelector('[role="dialog"] nav a').getAttribute("href"), "/store/c/home");
       await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
       assert.equal(document.activeElement, categories);
-      await act(async () => router.navigate("/store/checkout"));
-      assert.equal(document.querySelector(".shop-bottom-nav"), null);
-      assert.equal(input.value, "");
+      await act(async () => router.navigate("/checkout"));
+      assert.equal(router.state.location.pathname, "/store/checkout");
+      assert.equal(document.querySelectorAll(".shop-bottom-nav, .shop-header-search").length, 0);
+      assert.equal(document.querySelector(".checkout-cart-link").getAttribute("href"), "/store/cart");
+      await act(async () => router.navigate("/shop"));
+      assert.equal(document.querySelector('input[name="q"]').value, "");
     } finally {
       await act(async () => root.unmount());
       client.clear();

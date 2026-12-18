@@ -116,8 +116,8 @@ try {
   const originalQuote = shopApi.getShippingQuote;
   const requests = [];
   const snapshots = [];
-  shopApi.getShippingQuote = (country, items, shop, signal) => new Promise((resolve, reject) => {
-    requests.push({ country, items, shop, signal, resolve, reject });
+  shopApi.getShippingQuote = (country, items, shop, signal, currency) => new Promise((resolve, reject) => {
+    requests.push({ country, items, shop, signal, currency, resolve, reject });
   });
 
   function Probe({ country, variantId, quantity, currency }) {
@@ -125,7 +125,8 @@ try {
       country,
       shop: "merchant-a",
       lines: [{ productId: "sku-product", variantId, quantity }],
-      revision: `${currency}:${quantity * 1000}`,
+      currency,
+      revision: quantity * 1000,
     });
     const ready = isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency, quote.data?.shipping_fee_cents, quote.data?.tax);
     snapshots.push({ country, variantId, quantity, currency, fee: quote.isCurrent ? quote.data?.shipping_fee_cents : undefined, ready });
@@ -188,6 +189,10 @@ try {
   assert.equal(snapshots.at(-1).ready, false, "a failed refresh cannot keep the previous quote ready");
   assert.equal(disabled(container.firstChild), true, "a failed refresh keeps the DOM submit gate disabled");
 
+  await render({ country: "CA", variantId: "green", quantity: 3, currency: "EUR" });
+  assert.equal(requests.length, 5, "a currency change alone requires a fresh quote");
+  assert.equal(requests[4].currency, "EUR");
+  assert.equal(disabled(container.firstChild), true);
   await act(async () => { root.unmount(); });
   client.clear();
   shopApi.getShippingQuote = originalQuote;

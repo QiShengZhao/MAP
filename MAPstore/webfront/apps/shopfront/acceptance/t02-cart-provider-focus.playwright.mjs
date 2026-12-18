@@ -24,6 +24,13 @@ try {
       evidence.routes.push({ viewport: viewport.width, name, route, ready });
       check(`${viewport.width}px ${name} page ready with main`, ready.main === 1 && ready.loading === 0 && ready.content > 0);
       check(`${viewport.width}px ${name} has no provider crash`, !evidence.runtimeErrors.some(error => /useCart must be used within CartProvider/.test(error.message)));
+      if (name === "checkout") {
+        const review = page.getByRole("link", { name: "Review cart", exact: true });
+        await review.focus();
+        await page.keyboard.press("Enter");
+        await page.waitForURL(url => url.pathname === "/store/cart");
+        check(`${viewport.width}px checkout keyboard navigation returns to cart`, await page.locator(".cart-page").isVisible());
+      }
       const trigger = page.getByRole("button", { name: /cart/i }).first(); await trigger.focus(); await trigger.click();
       const drawer = page.locator("[data-cart-drawer]"); await drawer.waitFor({ state: "visible" }); check(`${viewport.width}px ${name} drawer opens from real cart trigger`, await drawer.isVisible()); await waitForFocus(page, "[data-cart-drawer-close]"); check(`${viewport.width}px ${name} drawer focuses close control`, await page.locator("[data-cart-drawer-close]").evaluate(node => document.activeElement === node));
       await page.locator("[data-cart-drawer-close]").click(); await waitForFocus(page, "[aria-controls='cart-drawer']"); check(`${viewport.width}px ${name} close button restores focus`, await trigger.evaluate(node => document.activeElement === node));

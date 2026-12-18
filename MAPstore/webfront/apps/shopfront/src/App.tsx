@@ -177,14 +177,14 @@ function ShopfrontStateProviders({ children }: { children: ReactNode }) {
 function Layout() {
   const { pathname } = useLocation();
   const { cartOpen } = useUI();
-  const isCheckout = pathname === "/checkout";
+  const isCheckout = /^\/checkout\/?$/.test(pathname);
   const safeUtilitySurface = cartOpen || pathname === "/cart" || isCheckout;
   const mainRef = useRef<HTMLElement>(null);
   return (
     <div className="flex min-h-screen flex-col">
       <ScrollProgress />
       <MockBadge />
-      <AnnouncementBar />
+      {!isCheckout && <AnnouncementBar />}
       <StorefrontTheme />
       <Header />
       <CartDrawer fallbackFocusRef={mainRef} />

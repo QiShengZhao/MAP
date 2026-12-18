@@ -6,7 +6,9 @@ import { useI18n } from "@/i18n";
 import { money } from "@/lib/format";
 import { reviewCart } from "@/lib/cart-review";
 import { useCart } from "@/state/cart";
+import { useCartSeller } from "@/state/cart-seller";
 import { checkoutPath } from "@/lib/cart-groups";
+import { CircleCheck, RefreshCw } from "lucide-react";
 
 export function useCartReview(items: CartItem[]) {
   const { lang } = useI18n();
@@ -18,6 +20,11 @@ export function useCartReview(items: CartItem[]) {
     retry: false,
   });
 }
+function ReviewItemTitle({ item }: { item: CartItem }) {
+  const seller = useCartSeller({ shop: item.shop || "", items: [item] });
+  return <p className="font-medium"><bdi>{item.name}</bdi> · <bdi>{seller}</bdi> · {item.currency}</p>;
+}
+
 export function CartReviewPanel({ review }: { review: ReturnType<typeof useCartReview> }) {
   const { t } = useI18n();
   const { acceptReview } = useCart();
@@ -30,16 +37,21 @@ export function CartReviewPanel({ review }: { review: ReturnType<typeof useCartR
       navigate(checkoutPath(row.item.shop, row.nextCurrency), { replace: true });
     }
   };
-  return <section className="my-4 rounded-xl border border-line p-4" aria-label={t("cart.reviewTitle")}>
-    <div className="flex flex-wrap items-center justify-between gap-3">
+  const ready = review.isSuccess && !review.isFetching && issues.length === 0;
+  const failed = review.isError || issues.some(row => row.issue === "error");
+  return <section className="cart-review" aria-label={t("cart.reviewTitle")} data-cart-review={ready ? "ready" : failed ? "error" : "pending"}>
+    <div className="cart-review-top">
+      {ready && <CircleCheck size={18} aria-hidden="true" />}
       <h2 className="font-semibold">{t("cart.reviewTitle")}</h2>
-      <button type="button" className="link-action text-sm disabled:opacity-50" disabled={review.isFetching} onClick={() => review.refetch()}>{t("common.retry")}</button>
+      <button type="button" className="link-action text-sm disabled:opacity-50" disabled={review.isFetching} onClick={() => review.refetch()}>
+        <RefreshCw size={14} aria-hidden="true" />{t(failed ? "common.retry" : "cart.recheck")}
+      </button>
     </div>
     {review.isFetching ? <p role="status" className="mt-2 text-sm">{t("cart.reviewLoading")}</p>
       : review.isError ? <p role="alert" className="mt-2 text-sm text-err">{t("cart.review.error")}</p>
-      : issues.length === 0 ? <p className="mt-2 text-sm text-ink-dim">{t("cart.reviewReady")}</p> : null}
+      : ready ? <p role="status" className="text-sm text-ink-dim">{t("cart.reviewReady")}</p> : null}
     {issues.length > 0 && <ul className="mt-3 space-y-3">{issues.map(row => <li key={row.item.id} className="text-sm">
-      <p className="font-medium">{row.item.name} · {row.item.shop || t("cart.platformStore")} · {row.item.currency}</p>
+      <ReviewItemTitle item={row.item} />
       <p className="text-err">{t(`cart.review.${row.issue}`, { stock: String(row.stock ?? 0) })}</p>
       {row.issue === "price" && <div className="mt-1 flex flex-wrap items-center gap-3">
         <span data-review-change="price">{money(row.item.price_cents, row.item.currency)} → {money(row.price!, row.item.currency)}</span>

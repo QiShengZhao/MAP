@@ -1,5 +1,4 @@
 import { supportLink } from "@/api/support";
-import { useSupportCopy } from "@/components/support-copy";
 import { SaleDelivery } from "@/components/sale-delivery";
 import { variantText } from "@/lib/variant-text";
 import { useState, useEffect, useRef, type ReactNode } from "react";
@@ -8,13 +7,15 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { useI18n } from "@/i18n";
 import { STOREFRONT_MARKETS } from "@/i18n/markets";
 import { useCart } from "@/state/cart";
+import { useCartSeller } from "@/state/cart-seller";
+import { CartGroupHeading, CartLines } from "@/components/cart-lines";
 import { shouldTrackCurrentProductView, trackFunnel } from "@/api/track";
 import { useUI } from "@/state/ui";
 import { useSeo } from "@/seo/useSeo";
 import { pageUrl } from "@/seo/site";
 import { buildProductLd, buildBreadcrumbLd } from "@/seo/schema";
 import {
-  useMarketplaceProducts, useAskProductQuestion, useCategories, useCreateReview, useProduct, useProducts,
+  useMarketplaceProducts, useAskProductQuestion, useCategories, useCreateReview, useProduct, useProducts, useSellerShop,
   useProductQa, useReviewableItems, useReviews, useSession, useWishlist, useSavedSearches, useSavedSearchMutations,
 } from "@/api/hooks";
 import { shopApi, ShopApiError } from "@/api/client";
@@ -59,6 +60,7 @@ import { useAnalyticsConsent } from "@/state/analytics-consent";
 import { StickyBar } from "@/components/experience";
 import {
   ArrowRight, Bookmark, Eye, EyeOff, LockKeyhole, Mail, Package, ShieldCheck, UserRound, X,
+  Store, ShoppingCart, ChevronDown, ImageOff,
   CheckCircle2,
   CircleCheckBig,
   Heart,
@@ -244,20 +246,50 @@ export function CategoryPage() {
   );
 }
 
+function ProductGallery({ images, name }: { images: string[]; name: string }) {
+  const { t } = useI18n();
+  const [selected, setSelected] = useState("");
+  const [failed, setFailed] = useState<string[]>([]);
+  const available = images.filter(url => !failed.includes(url));
+  const current = available.includes(selected) ? selected : available[0];
+  const discard = (url: string) => setFailed(previous => previous.includes(url) ? previous : [...previous, url]);
+
+  return (
+    <div className="marketplace-product-gallery">
+      <div className="marketplace-product-image" data-pdp-image-stage>
+        {current ? (
+          <img key={current} src={current} alt={name} width={960} height={960} decoding="async"
+            {...{ fetchpriority: "high" }} onError={() => discard(current)} />
+        ) : (
+          <div className="pdp-placeholder" role="img" aria-label={name} aria-describedby="pdp-image-message"
+            data-image-placeholder="true" data-image-state={failed.length ? "error" : "missing"}>
+            <ImageOff size={32} strokeWidth={1.5} aria-hidden="true" />
+            <span id="pdp-image-message">{t(failed.length ? "product.imageError" : "product.imageUnavailable")}</span>
+          </div>
+        )}
+      </div>
+      {available.length > 1 && (
+        <div className="marketplace-product-thumbnails">
+          {available.map((url, i) => (
+            <button type="button" key={url} aria-label={t("product.imageNumber", { name, n: i + 1 })}
+              aria-current={url === current ? "true" : undefined} onClick={() => setSelected(url)}>
+              <img src={url} alt="" width={56} height={56} onError={() => discard(url)} />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ProductPage() {
   const { slug } = useParams();
   const [params, setParams] = useSearchParams();
   const shop = params.get("shop") || "";
   const contentSourceToken = params.get("content_source") || "";
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { data: p, isLoading, isError, error, refetch } = useProduct(slug, shop || undefined);
-  const sellerShopQuery = useQuery({
-    queryKey: ["product-seller-shop", shop],
-    queryFn: () => shopApi.getShop(shop),
-    enabled: Boolean(shop),
-    retry: false,
-    staleTime: 60_000,
-  });
+  const sellerShopQuery = useSellerShop(shop, lang);
   const reviewsQuery = useReviews(slug, shop || undefined);
   const reviewFeed = reviewsQuery.isSuccess ? reviewsQuery.data : undefined;
   const reviews = reviewFeed?.reviews;
@@ -285,16 +317,13 @@ export function ProductPage() {
   const availableStock = ["digital","subscription"].includes(p?.sale_policy?.kind || "") ? p?.purchase_limit || 99 : hasVariants ? selectedVariant?.stock : p?.stock;
   const selectedInStock = (hasVariants ? Boolean(selectedVariant?.in_stock) : Boolean(p?.in_stock))
     && !requestedVariantUnavailable && (availableStock == null || availableStock > 0);
-  const maxQty = availableStock != null && availableStock > 0 ? availableStock : undefined;
+  const maxQty = availableStock != null && availableStock > 0 ? Math.min(99, availableStock) : 99;
   const selectedPrice = selectedVariant?.price_cents ?? p?.price_cents ?? 0;
-  const lowStock = selectedInStock && (selectedVariant?.stock ?? p?.stock) != null
-    && (selectedVariant?.stock ?? p?.stock ?? 0) <= 10;
-  const [activeImg, setActiveImg] = useState(0);
-
-  // 规格图切换后重置到首图，避免上一规格的图册索引越界。
+  const lowStock = selectedInStock && !["digital", "subscription"].includes(p?.sale_policy?.kind || "")
+    && availableStock != null && availableStock <= 10;
+  const purchaseActions = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setActiveImg(0);
-    setQty((current) => Math.max(1, maxQty == null ? current : Math.min(current, maxQty)));
+    setQty((current) => Math.min(current, maxQty));
   }, [selectedVariant?.id, maxQty]);
 
   useEffect(() => { setQty(1); }, [p?.id]);
@@ -372,69 +401,60 @@ export function ProductPage() {
     );
   }
 
+  const unavailable = requestedVariantUnavailable || combinationUnavailable ? t("offers.unavailable") : t("common.outOfStock");
+  const purchase = (checkout = false) => {
+    if (!selectedInStock) return;
+    if (!add(p, qty, selectedVariant, shop, customization, contentSourceToken, seller?.store_name)) {
+      purchaseActions.current?.scrollIntoView({ block: "center" });
+      return;
+    }
+    if (checkout) navigate(checkoutPath(productShop(p, shop), p.currency));
+    else openCart();
+  };
+
   return (
-    <Container className="marketplace-product-page py-6 sm:py-8">
+    <Container className="marketplace-product-page">
       <Breadcrumbs items={[{ label: t("nav.shop"), to: "/shop" }, { label: p.name }]} />
       <div className="marketplace-product-layout">
-        <div className="marketplace-product-gallery">
-          <div className="marketplace-product-image" data-pdp-image-stage>
-            <Img src={imgs[activeImg]} alt={p.name} fallback="product" priority className="h-full w-full" />
-          </div>
-          {imgs.length > 1 && (
-            <div className="marketplace-product-thumbnails">
-              {imgs.map((u, i) => (
-                <button type="button" key={i} aria-label={t("product.imageNumber", { name: p.name, n: i + 1 })} aria-current={i === activeImg ? "true" : undefined} onClick={() => setActiveImg(i)} className={cn("h-16 w-16 overflow-hidden rounded-xl border-2", i === activeImg ? "border-action-600" : "border-line")}>
-                  <Img src={u} alt={p.name} fallback="product" className="h-full w-full" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <ProductGallery key={JSON.stringify([p.id, shop, selectedVariant?.id])} images={imgs} name={p.name} />
         <div className="marketplace-product-panel">
-          <h1 data-pdp-title className="marketplace-product-title font-sans text-3xl font-semibold text-ink">{p.name}</h1>
+          <h1 data-pdp-title className="marketplace-product-title" dir="auto">{p.name}</h1>
           {seller?.store_slug && seller.store_name && (
             <Link
               to={`/shop/${encodeURIComponent(seller.store_slug)}`}
               data-seller-link={seller.store_slug}
               data-pdp-seller
-              dir="auto"
-              className="mt-3 inline-flex max-w-full items-center rounded-full border border-line bg-surface-50 px-3 py-1.5 text-sm font-medium text-ink transition hover:border-primary hover:text-primary"
+              className="pdp-seller"
             >
-              {seller.store_name}
+              <Store size={17} aria-hidden="true" />
+              <bdi>{seller.store_name}</bdi>
             </Link>
           )}
           {rating > 0 && ratingCount > 0 && (
-            <div className="mt-2 flex items-center gap-2 text-sm text-action-600" data-review-summary="published" data-review-count={ratingCount}>
+            <a href="#pdp-reviews" className="pdp-rating" data-review-summary="published" data-review-count={ratingCount}>
               <RatingStars value={rating} />
               <span className="text-ink-faint">({ratingCount} {t("product.reviews")})</span>
-            </div>
+            </a>
           )}
-          <div className="marketplace-product-price-summary mt-4" data-pdp-price-summary>
+          <div className="marketplace-product-price-summary" data-pdp-price-summary>
             {combinationUnavailable ? <p className="text-sm text-err" role="alert">{t("product.combinationUnavailable")}</p> : <PriceTag cents={selectedPrice} compare={p.compare_at_price_cents} currency={p.currency} from={!selectedVariant && p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} size="lg" />}
-            <p className="mt-1 text-xs text-ink-faint" data-currency-role="catalog">{t("market.currency")}: {p.currency}</p>
+            <span className="text-xs text-ink-dim" data-currency-role="catalog">{t("market.currency")}: {p.currency}</span>
+            <span className="pdp-stock" data-in-stock={selectedInStock} role="status">
+              {selectedInStock
+                ? <CheckCircle2 size={16} aria-hidden="true" />
+                : <XCircle size={16} aria-hidden="true" />}
+              {selectedInStock ? (lowStock ? t("product.lowStock", { n: availableStock }) : t("product.cardAvailable")) : unavailable}
+            </span>
           </div>
           {requestedVariantUnavailable && <p className="text-sm text-err" role="alert">{t("offers.variantUnavailable")} <button type="button" className="underline" onClick={() => { const next = new URLSearchParams(params); next.delete("variant"); setSelectedVariantId(""); setSelectedOptions(null); setParams(next, {replace:true}); }}>{t("offers.resetVariant")}</button></p>}
-          {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && <div className="marketplace-product-offer-summary" data-pdp-offer-summary><ProductOffers key={`${p.id}:${selectedVariant?.id || ""}`} productId={p.id} shop={shop} variantId={selectedVariant?.id} /></div>}
-          {(!p.sale_policy || p.sale_policy.kind === "physical") && <div className="marketplace-product-delivery-summary" data-pdp-delivery-summary><DeliveryEstimate productId={p.id} variantId={selectedVariant?.id} quantity={qty} shop={shop || undefined} inStock={selectedInStock} currency={p.currency} /></div>}
-          {p.description && <div className="mt-4"><p className="text-xs font-medium uppercase tracking-[0.16em] text-ink-faint">{t("product.merchantInfo")}</p><p className="mt-1 leading-relaxed text-ink-dim">{p.description}</p></div>}
-
-          <SupportLink productId={p.id} />
-
-          {/* 库存 / 配送 / 退换 信任条 — 降低购买决策门槛 */}
-          <p className="mt-5 text-xs font-medium uppercase tracking-[0.16em] text-ink-faint">{t("product.storePolicy")}</p>
-          <ul className="mt-2 flex flex-col gap-2 text-sm text-ink-dim">
-            <li className="flex items-center gap-2">
-              {selectedInStock
-                ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
-                : <XCircle className="h-4 w-4 shrink-0 text-err" aria-hidden="true" />}
-              {selectedInStock ? (lowStock ? t("product.lowStock", { n: selectedVariant?.stock ?? p.stock }) : t("product.inStock")) : (requestedVariantUnavailable ? t("offers.unavailable") : t("common.outOfStock"))}
-            </li>
-            {!["digital", "subscription"].includes(p.sale_policy?.kind || "") && <li><Link to="/policy/shipping" className="link-action">{t("policy.shipping")}</Link></li>}
-            <li><Link to="/policy/returns" className="link-action">{t("policy.returns")}</Link></li>
-          </ul>
+          {(!p.sale_policy?.kind || p.sale_policy.kind === "physical") && !requestedVariantUnavailable && !combinationUnavailable && (
+            <div className="marketplace-product-delivery-summary" data-pdp-delivery-summary>
+              <DeliveryEstimate productId={p.id} variantId={selectedVariant?.id} quantity={qty} shop={shop || undefined} inStock={selectedInStock} currency={p.currency} />
+            </div>
+          )}
 
           {hasVariants && (
-            <div className="mt-6 space-y-3" aria-label={t("product.options")}>
+            <div className="mt-4 space-y-3" aria-label={t("product.options")}>
               <p className="text-sm font-medium text-ink">{t("product.specs")}</p>
               {(p.option_names?.length ? p.option_names : Array.from(new Set(variants.flatMap((variant) => Object.keys(variant.options ?? {}))))).map((name, dimensionIndex) => {
                 const values = Array.from(new Set(variants.map((variant) => variant.options?.[name]).filter(Boolean))) as string[];
@@ -451,7 +471,7 @@ export function ProductPage() {
                         aria-pressed={selected}
                         title={!match ? t("product.combinationUnavailable") : !match.in_stock ? t("common.outOfStock") : variantText(value, t)}
                         className={cn("pdp-option-button inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors", unavailable && "border-dashed", selected ? "border-action-600 bg-action-600 text-white" : "border-line text-ink hover:border-action-300")}>
-                        {thumbnail && <img src={thumbnail} alt="" className="h-9 w-9 rounded object-contain bg-white" />}
+                        {thumbnail && <img key={thumbnail} src={thumbnail} alt="" className="h-9 w-9 rounded object-contain bg-white" onError={event => event.currentTarget.hidden = true} />}
                         <span className={unavailable ? "line-through decoration-current/40" : ""}>{variantText(value, t)}</span>
                         {unavailable && <span className="sr-only">{!match ? t("product.combinationUnavailable") : t("common.outOfStock")}</span>}
                       </button>;
@@ -475,23 +495,17 @@ export function ProductPage() {
           </div>}
 
           {notice && <p role="alert" className="mt-3 text-sm text-err">{notice}</p>}
-          <div className="mt-6 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:gap-3">
+          <div className="pdp-adjustments">
             <div className="flex items-center rounded-full border border-line" role="group" aria-label={t("cart.qty")}>
               <button type="button" aria-label={t("product.qtyDec")} disabled={qty <= 1} onClick={() => setQty((q) => Math.max(1, q - 1))} className="pdp-quantity-stepper flex items-center justify-center text-ink-dim transition-colors hover:text-action-700 disabled:cursor-not-allowed disabled:opacity-40">
                 <Minus className="h-4 w-4" aria-hidden="true" />
               </button>
               <span className="w-8 text-center text-sm font-medium" aria-live="polite">{qty}</span>
-              <button type="button" aria-label={t("product.qtyInc")} disabled={maxQty != null && qty >= maxQty} onClick={() => setQty((q) => maxQty == null ? q + 1 : Math.min(maxQty, q + 1))} className="pdp-quantity-stepper flex items-center justify-center text-ink-dim transition-colors hover:text-action-700 disabled:cursor-not-allowed disabled:opacity-40">
+              <button type="button" aria-label={t("product.qtyInc")} disabled={qty >= maxQty} onClick={() => setQty((q) => Math.min(maxQty, q + 1))} className="pdp-quantity-stepper flex items-center justify-center text-ink-dim transition-colors hover:text-action-700 disabled:cursor-not-allowed disabled:opacity-40">
                 <Plus className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <button
-              className="btn-primary flex-1"
-              onClick={() => { if (add(p, qty, selectedVariant, shop, customization, contentSourceToken)) openCart(); }}
-              disabled={!selectedInStock}
-            >
-              {selectedInStock ? t("product.addToCart") : (requestedVariantUnavailable ? t("offers.unavailable") : t("common.outOfStock"))}
-            </button>
+            <CompareButton product={p} shop={shop} />
             <button
               type="button"
               aria-label={has(p.id) ? t("product.wishRemove") : t("product.wishSave")}
@@ -502,22 +516,28 @@ export function ProductPage() {
               <Heart className={cn("h-5 w-5", has(p.id) && "fill-current")} aria-hidden="true" />
             </button>
           </div>
-          <CompareButton product={p} shop={shop} />
+          <div ref={purchaseActions} className="pdp-actions mt-6" data-pdp-actions>
+            <button type="button" className="btn-primary" disabled={!selectedInStock} onClick={() => purchase()} data-action="add-to-cart">
+              <ShoppingCart size={18} aria-hidden="true" />
+              {selectedInStock ? t("product.addToCart") : unavailable}
+            </button>
+            <button type="button" className="btn-outline" disabled={!selectedInStock} onClick={() => purchase(true)} data-action="buy-now">
+              {t("product.buyNow")}
+            </button>
+          </div>
+          <div className="pdp-help">
+            <SupportLink productId={p.id} />
+            <Link to="/policy/returns" className="link-action">{t("policy.returns")}</Link>
+          </div>
+          {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && <div className="marketplace-product-offer-summary" data-pdp-offer-summary><ProductOffers key={`${p.id}:${selectedVariant?.id || ""}`} productId={p.id} shop={shop} variantId={selectedVariant?.id} /></div>}
 
-          <button
-            className="btn-outline mt-3 w-full"
-            disabled={!selectedInStock}
-            onClick={() => { if (add(p, qty, selectedVariant, shop, customization, contentSourceToken)) navigate(checkoutPath(productShop(p, shop), p.currency)); else openCart(); }}
-          >
-            {t("product.buyNow")}
-          </button>
-          {!selectedInStock && <p className="mt-3 text-sm text-err">{(requestedVariantUnavailable ? t("offers.unavailable") : t("common.outOfStock"))}</p>}
-
-           <div className="mt-6">
-            <Accordion title={t("product.details")} defaultOpen>
-              <p>{p.description || t("common.empty")}</p>
-            </Accordion>
+          <div className="pdp-details">
+            {p.description && <Accordion title={t("product.details")} defaultOpen>
+              <p className="mb-1 text-xs text-ink-faint">{t("product.merchantInfo")}</p>
+              <p className="whitespace-pre-line">{p.description}</p>
+            </Accordion>}
             <Accordion title={t("product.shipping")}>
+              <p className="mb-2 text-xs text-ink-faint">{t("product.storePolicy")}</p>
               <ul className="flex flex-col gap-2">
                 {!["digital", "subscription"].includes(p.sale_policy?.kind || "") && <li><Link to="/policy/shipping" className="link-action">{t("policy.shipping")}</Link></li>}
                 <li><Link to="/policy/returns" className="link-action">{t("policy.returns")}</Link></li>
@@ -566,7 +586,7 @@ export function ProductPage() {
 
       <div className="mt-14 grid gap-12 lg:grid-cols-[1fr_1.4fr]">
         <section>
-          <h2 className="font-sans text-2xl text-ink">{t("product.reviews")}</h2>
+          <h2 id="pdp-reviews" className="font-sans text-2xl text-ink">{t("product.reviews")}</h2>
           {reviewsQuery.isLoading ? (
             <div className="mt-4 space-y-3" aria-busy="true">
               <span className="sr-only" role="status">{t("common.loading")}</span>
@@ -627,7 +647,9 @@ export function ProductPage() {
           </div>
         </section>
       ) : null}
-      {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && <StickyBar p={p} variant={selectedVariant} onAdd={() => { if (add(p, qty, selectedVariant, shop, customization, contentSourceToken)) openCart(); }} />}
+      {!requestedVariantUnavailable && (!hasVariants || selectedVariant) && (
+        <StickyBar p={p} variant={selectedVariant} anchor={purchaseActions} quantity={qty} inStock={selectedInStock} onAdd={() => purchase()} />
+      )}
     </Container>
   );
 }
@@ -863,57 +885,42 @@ export function ComparePage() {
 export function CartPage() {
   const { t } = useI18n();
   useSeo({ title: t("cart.title"), noindex: true });
-  const { items, groups, setQty, remove } = useCart();
+  const { items, groups } = useCart();
   const cartReview = useCartReview(items);
   const navigate = useNavigate();
   return (
-    <Container className="py-8">
-      <h1 className="font-sans text-3xl text-ink">{t("cart.title")}</h1>
+    <Container className="cart-page">
+      <div className="cart-page-header">
+        <h1>{t("cart.title")}</h1>
+        {items.length > 0 && <DestinationPicker />}
+      </div>
       {items.length === 0 ? (
         <EmptyState title={t("cart.empty")} hint="">
           <Link to="/shop" className="btn-primary mt-4">{t("nav.shop")}</Link>
         </EmptyState>
       ) : (
-        <div className="mt-6 space-y-6">
-          <p className="text-sm text-ink-dim">{t("cart.groupHint")}</p>
-          <DestinationPicker />
+        <>
+          {groups.length > 1 && <p className="text-sm text-ink-dim">{t("cart.groupHint")}</p>}
           <CartReviewPanel review={cartReview} />
-          {groups.map(group => <section key={group.key} className="card-surface p-4">
-          <h2 className="mb-4 text-lg font-semibold" data-currency-role="checkout-group">{t("cart.groupLabel", { seller: group.shop || t("cart.platformStore"), currency: group.currency })}</h2>
-          <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
-          <ul className="flex flex-col gap-4">
-            {group.items.map((i) => (
-              <li key={i.id} className="card-surface flex gap-4 p-4">
-                <div className="h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-action-50">
-                  {i.image_url && <Img src={i.image_url} alt={i.name} className="h-full w-full" />}
-                </div>
-                <div className="flex flex-1 flex-col">
-                  <Link to={`/product/${i.slug || i.productId}?${new URLSearchParams({ ...(i.shop ? { shop: i.shop } : {}), ...(i.variant_id ? { variant: i.variant_id } : {}) })}`} className="font-medium text-ink hover:text-action-700">{i.name}</Link>
-                  {i.variant_label && <span className="text-xs text-ink-faint">{variantText(i.variant_label, t)}{i.variant_sku ? ` · ${i.variant_sku}` : ""}</span>}
-                  <span className="text-sm text-action-700">{money(i.price_cents, i.currency)}</span>
-                  <div className="mt-auto flex items-center gap-2">
-                    <button type="button" aria-label={t("product.qtyDec")} disabled={i.qty <= 1} className="flex h-11 min-w-11 w-11 items-center justify-center rounded-full border border-line disabled:cursor-not-allowed disabled:opacity-40" onClick={() => setQty(i.id, i.qty - 1)}><Minus className="h-4 w-4" aria-hidden="true" /></button>
-                    <span className="w-6 text-center text-sm" aria-live="polite">{i.qty}</span>
-                    <button type="button" aria-label={t("product.qtyInc")} disabled={i.qty >= 99} className="flex h-11 min-w-11 w-11 items-center justify-center rounded-full border border-line" onClick={() => setQty(i.id, i.qty + 1)}><Plus className="h-4 w-4" aria-hidden="true" /></button>
-                    <button type="button" aria-label={t("cart.removeItem", { name: i.name })} className="ml-auto text-xs text-ink-faint hover:text-err" onClick={() => remove(i.id)}>{t("cart.remove")}</button>
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
-          <div className="card-surface h-fit p-5">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-ink-dim">{t("cart.subtotal")}</span>
-              <span className="text-xl font-semibold text-action-700">{money(group.subtotalCents, group.currency)}</span>
+          {groups.map(group => <section key={group.key} className="cart-group">
+            <div className="min-w-0">
+              <CartGroupHeading group={group} />
+              <CartLines group={group} />
             </div>
-
-            <CartDeliveryEstimate items={group.items} shop={group.shop || undefined} currency={group.currency} />
-
-            <button className="btn-primary mt-4 w-full" data-action="checkout-group" onClick={() => navigate(checkoutPath(group.shop, group.currency))}>{t("cart.checkoutGroup")}</button>
-            <Link to="/shop" className="mt-3 block text-center text-sm link-action">{t("common.viewAll")}</Link>
-          </div>
-          </div></section>)}
-        </div>
+            <div className="cart-group-summary">
+              <div className="cart-subtotal">
+                <span>{t("cart.subtotal")}</span>
+                <strong>{money(group.subtotalCents, group.currency)} {group.currency}</strong>
+              </div>
+              <CartDeliveryEstimate items={group.items} shop={group.shop || undefined} currency={group.currency} />
+              <button type="button" className="btn-primary mt-4 w-full" data-action="checkout-group"
+                onClick={() => navigate(checkoutPath(group.shop, group.currency))}>
+                {t(groups.length === 1 ? "cart.checkout" : "cart.checkoutGroup")}<ArrowRight size={18} aria-hidden="true" className="rtl:rotate-180" />
+              </button>
+            </div>
+          </section>)}
+          <Link to="/shop" className="cart-review-link">{t("nav.shop")}</Link>
+        </>
       )}
     </Container>
   );
@@ -926,7 +933,9 @@ export function CheckoutPage() {
   const { items: allItems, groups, consume } = useCart();
   const [checkoutParams] = useSearchParams();
   const selectedGroup = checkoutGroup(groups, checkoutParams.get("group"));
+  const sellerName = useCartSeller(selectedGroup);
   const items = selectedGroup?.items ?? [];
+  const itemCount = items.reduce((count, item) => count + item.qty, 0);
   const subtotalCents = selectedGroup?.subtotalCents ?? 0;
   const currency = selectedGroup?.currency ?? "";
   const shop = selectedGroup?.shop ?? "";
@@ -983,6 +992,15 @@ export function CheckoutPage() {
   });
   const quoteReady = hasServerQuoteId(quote.data?.quote_id)
     && hasServerQuoteSnapshot(quote.data?.quote_snapshot, quote.data?.quote_id)
+    && quote.data?.subtotal_cents === subtotalCents
+    && hasKnownShippingFee(quote.data.total_cents)
+    && quote.data.fee_quote_complete !== false
+    && quote.data.tax?.status === "confirmed"
+    && hasKnownShippingFee(quote.data.tax.tax_cents)
+    && hasKnownShippingFee(quote.data.tax.duty_cents)
+    && quote.data.brokerage?.status === "confirmed"
+    && quote.data.brokerage.currency === currency
+    && hasKnownShippingFee(quote.data.brokerage.amount_cents)
     && isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency, quote.data?.shipping_fee_cents, quote.data?.tax, quote.data?.charges);
   const quoteDisplay = quote.isCurrent && quote.data?.currency === currency && hasKnownShippingFee(quote.data.shipping_fee_cents) ? quote.data : undefined;
   const paymentMethods = useQuery({
@@ -1159,8 +1177,10 @@ export function CheckoutPage() {
     setIdempotencyConflict(false);
   };
 
-  const submit = async (e: React.FormEvent) => {
+  const validForm = Boolean(form.email.trim() && form.name.trim() && country.length === 2 && (allDigital || (form.city.trim() && form.address.trim())));
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!validForm || !e.currentTarget.checkValidity() || !zones.isSuccess) return;
     if (submitting || !quoteReady || !hasServerQuoteId(quote.data?.quote_id) || !selectedGroup || items.length > 50) return;
     if (!cartReviewReady) { setSubmitError(t("cart.reviewBlocked")); return; }
     // Keep this guard in the submit path as well as on the disabled button:
@@ -1258,8 +1278,7 @@ export function CheckoutPage() {
     }
   };
 
-  const validForm = Boolean(form.email.trim() && form.name.trim() && country.length === 2 && (allDigital || (form.city.trim() && form.address.trim())));
-  const canSubmit = validForm && quoteReady
+  const canSubmit = validForm && zones.isSuccess && quoteReady
     && hasAvailablePaymentMethod && cartReviewReady && !submitting && items.length <= 50 && !pendingOrderNo
     && (!pending.idempotency_key || pendingMatches);
   const pendingBanner = pendingOrderNo && !paymentConfirmed ? (
@@ -1295,18 +1314,22 @@ export function CheckoutPage() {
     </div>
   ) : null;
 
+  const totalReady = quoteReady && cartReviewReady;
+  const quoteIncomplete = quote.isCurrent && quoteDisplay && !quoteReady;
+  const submitHint = pendingOrderNo || submitError || submitting ? ""
+    : !cartReviewReady && !cartReview.isFetching ? t("cart.reviewBlocked")
+    : !validForm && zones.isSuccess && (!country || (quoteReady && hasAvailablePaymentMethod)) ? t("checkout.completeFields")
+    : "";
+
   return (
-    <Container className="py-8">
-      <h1 className="font-sans text-3xl text-ink">{t("checkout.title")}</h1>
-      <p className="my-3 text-sm text-ink-dim">{t("cart.groupHint")}</p>
-      <Link to="/cart" className="link-action text-sm">{t("cart.reviewGroups")}</Link>
+    <Container className="checkout-page">
+      <h1>{t("checkout.title")}</h1>
       {pendingOrderNo && <p className="my-3 text-sm" role="status">{t("cart.pendingChanged")}</p>}
       {pending.idempotency_key && !pendingOrderNo && !pendingMatches && <div className="my-4" role="alert">
         <p>{t("cart.pendingUnknown")}</p>
         <button type="button" className="btn-outline mt-2" onClick={startFreshCheckout}>{t("checkout.startNew")}</button>
       </div>}
       {items.length > 50 && <p className="my-4 text-err" role="alert">{t("cart.tooManyLines")}</p>}
-      {items.length > 0 && !pendingOrderNo && <CartReviewPanel review={cartReview} />}
       {pendingBanner}
       {conflictBanner}
       {items.length === 0 ? (
@@ -1314,49 +1337,133 @@ export function CheckoutPage() {
           <Link to={allItems.length ? "/cart" : "/shop"} className="btn-primary mt-4">{t(allItems.length ? "cart.reviewGroups" : "nav.shop")}</Link>
         </EmptyState>
       ) : (
-        <form className="mt-6 grid gap-8 lg:grid-cols-[1.6fr_1fr]" onSubmit={submit}>
-          <div className="flex flex-col gap-4">
-            <input className="input" required type="email" autoComplete="email" aria-label={t("account.email")} placeholder={t("account.email")} value={form.email} onChange={set("email")} />
-            <input className="input" required autoComplete="name" aria-label={t("checkout.name")} placeholder={t("checkout.name")} value={form.name} onChange={set("name")} />
+        <form className="checkout-layout" onSubmit={submit}>
+          <div className="checkout-basket">
+            <details className="checkout-card" data-checkout-summary key={selectedGroup?.key}>
+              <summary>
+                <Store size={21} aria-hidden="true" />
+                <span data-currency-role="payment">
+                  <strong><bdi>{sellerName}</bdi></strong>
+                  <span>{t("cart.itemCount", { count: itemCount })} · <bdi>{currency}</bdi></span>
+                </span>
+                <span className="checkout-subtotal">
+                  <span>{t("cart.subtotal")}</span>
+                  <strong><bdi>{money(subtotalCents, currency)}</bdi></strong>
+                </span>
+                <ChevronDown size={18} aria-hidden="true" />
+              </summary>
+              <ul>
+                {items.map(item => (
+                  <li key={item.id}>
+                    <span className="checkout-image" aria-hidden="true">
+                      {item.image_url
+                        ? <Img src={item.image_url} alt="" fallback="card" className="h-full w-full" />
+                        : <Package size={22} />}
+                    </span>
+                    <span>
+                      <bdi>{item.name}</bdi>
+                      {item.variant_label && <span className="block text-ink-dim">{variantText(item.variant_label, t)}</span>}
+                      <span className="block text-ink-dim"><bdi>{money(item.price_cents, item.currency)}</bdi> × {item.qty}</span>
+                    </span>
+                    <strong><bdi>{money(item.price_cents * item.qty, item.currency)}</bdi></strong>
+                  </li>
+                ))}
+              </ul>
+            </details>
+            {!pendingOrderNo && <CartReviewPanel review={cartReview} />}
+          </div>
+
+          <fieldset className="checkout-card checkout-fields" disabled={submitting} aria-labelledby="checkout-details">
+            <h2 id="checkout-details"><UserRound size={20} aria-hidden="true" />{t("checkout.contactAndDelivery")}</h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <select className="input" required autoComplete="country" aria-label={t("market.destination")} value={form.country} onChange={setCountry} disabled={zones.isLoading || zones.isError}>
-                <option value="">{zones.isLoading ? `${t("common.loading")}…` : t("market.destination")}</option>
-                {checkoutMarkets.map((market) => <option key={market.code} value={market.code}>{market.name} ({market.code})</option>)}
-              </select>
-              {!allDigital && <input className="input" required autoComplete="address-level2" aria-label={t("checkout.city")} placeholder={t("checkout.city")} value={form.city} onChange={set("city")} />}
+              <label className="checkout-field">
+                <span>{t("account.email")} <span aria-hidden="true">*</span></span>
+                <input className="input" required type="email" name="email" autoComplete="email" dir="auto" value={form.email} onChange={set("email")} />
+              </label>
+              <label className="checkout-field">
+                <span>{t("checkout.name")} <span aria-hidden="true">*</span></span>
+                <input className="input" required name="name" autoComplete="name" dir="auto" value={form.name} onChange={set("name")} />
+              </label>
             </div>
-            {!allDigital && <input className="input" required autoComplete="address-line1" aria-label={t("checkout.address")} placeholder={t("checkout.address")} value={form.address} onChange={set("address")} />}
-            {!allDigital && <div className="grid grid-cols-1 gap-4 sm:grid-cols-2" data-address-country={country}>
-              <input className="input" autoComplete="address-level1" aria-label={addressCopy.region} placeholder={addressCopy.region} data-address-field="region" value={form.state} onChange={set("state")} />
-              <input className="input" autoComplete="postal-code" aria-label={addressCopy.postal} placeholder={addressCopy.postal} inputMode={addressCopy.postalMode} data-address-field="postal" value={form.zip} onChange={set("zip")} />
-            </div>}
+            <div className={allDigital ? undefined : "grid grid-cols-1 gap-4 sm:grid-cols-2"}>
+              <label className="checkout-field">
+                <span>{t("checkout.country")} <span aria-hidden="true">*</span></span>
+                <select className="input" required name="country" autoComplete="country" value={form.country} onChange={setCountry} disabled={zones.isLoading || zones.isError}>
+                  <option value="">{zones.isLoading ? `${t("common.loading")}…` : t("market.destination")}</option>
+                  {checkoutMarkets.map((market) => <option key={market.code} value={market.code}>{market.name} ({market.code})</option>)}
+                </select>
+              </label>
+              {!allDigital && (
+                <label className="checkout-field">
+                  <span>{t("checkout.city")} <span aria-hidden="true">*</span></span>
+                  <input className="input" required name="city" autoComplete="address-level2" dir="auto" value={form.city} onChange={set("city")} />
+                </label>
+              )}
+            </div>
             {zones.isError && (
               <div className="rounded-xl border border-err/30 bg-err/10 p-4 text-sm text-err" role="alert">
                 <p>{t("checkout.zonesError")}</p>
-                <button type="button" className="btn-outline mt-3 border-err/40 px-3 py-1.5 text-xs text-err hover:border-err hover:text-err" onClick={() => zones.refetch()}>{t("common.retry")}</button>
+                <button type="button" className="btn-outline mt-3 border-err/40 text-sm text-err" onClick={() => zones.refetch()}>{t("common.retry")}</button>
               </div>
             )}
-          </div>
-          <div className="card-surface h-fit p-5">
-            <h2 className="mb-3 font-semibold" data-currency-role="payment">{t("cart.groupLabel", { seller: shop || t("cart.platformStore"), currency })}</h2>
-            <ul className="mb-3 space-y-2 text-sm">{items.map(item => <li key={item.id} className="flex justify-between gap-3"><span>{item.name}{item.variant_label ? ` · ${variantText(item.variant_label, t)}` : ""} × {item.qty}</span><span>{money(item.price_cents * item.qty, item.currency)}</span></li>)}</ul>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-ink-dim">{t("cart.subtotal")}</span>
-              <span className="text-xl font-semibold text-action-700">{money(subtotalCents, currency)}</span>
-            </div>
-            {quoteDisplay && (
-              <div className="mt-3 space-y-1 border-t border-line pt-3 text-sm text-ink-dim" data-status="quote-current" data-quote-state={quoteReady ? "ready" : "not_quoted"}>
-                <div className="flex justify-between"><span>{t("policy.shipping")} · {quoteDisplay.zone}</span><span>{money(quoteDisplay.shipping_fee_cents, quoteDisplay.currency)}</span></div>
-                <div className="flex justify-between"><span>{t("product.shipping")}</span><span>{quoteDisplay.service_level || "Tracked standard"}</span></div>
-                <div className="flex justify-between"><span>{t("policy.shipping")}</span><span>{quoteDisplay.eta_min_business_days}-{quoteDisplay.eta_max_business_days} business days</span></div>
-                {quoteDisplay.tax?.status === "confirmed" ? <>
-                  <div className="flex justify-between"><span>Tax</span><span>{quoteDisplay.tax.tax_cents == null ? "—" : money(quoteDisplay.tax.tax_cents, quoteDisplay.currency)}</span></div>
-                  <div className="flex justify-between"><span>Duty</span><span>{quoteDisplay.tax.duty_cents == null ? "—" : money(quoteDisplay.tax.duty_cents, quoteDisplay.currency)}</span></div>
-                </> : <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">Import tax and duty are not quoted.</div>}
-                {quoteDisplay.brokerage?.status === "confirmed" && quoteDisplay.brokerage.amount_cents != null
-                  ? <div className="flex justify-between" data-charge-kind="brokerage" data-charge-status={quoteDisplay.brokerage.status} data-charge-source={quoteDisplay.brokerage.source} data-charge-currency={quoteDisplay.brokerage.currency}><span>Brokerage</span><span>{money(quoteDisplay.brokerage.amount_cents, quoteDisplay.brokerage.currency)}</span></div>
-                  : <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900" data-status="fee-quote-incomplete" data-charge-kind="brokerage" data-charge-status={quoteDisplay.brokerage?.status || "unknown"} data-charge-source={quoteDisplay.brokerage?.source || "none"} data-charge-currency={quoteDisplay.brokerage?.currency || quoteDisplay.currency}>Tax, duty, and brokerage must be quoted before checkout. Refresh the quote to continue.</div>}
-                {quoteReady && <div className="flex justify-between font-medium text-ink"><span>{t("checkout.title")}</span><span>{money(quoteDisplay.total_cents, quoteDisplay.currency)}</span></div>}
+            {!allDigital && (
+              <>
+                <label className="checkout-field">
+                  <span>{t("checkout.address")} <span aria-hidden="true">*</span></span>
+                  <input className="input" required name="address" autoComplete="address-line1" dir="auto" value={form.address} onChange={set("address")} />
+                </label>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2" data-address-country={country}>
+                  <label className="checkout-field">
+                    <span>{addressCopy.region}</span>
+                    <input className="input" name="region" autoComplete="address-level1" dir="auto" data-address-field="region" value={form.state} onChange={set("state")} />
+                  </label>
+                  <label className="checkout-field">
+                    <span>{addressCopy.postal}</span>
+                    <input className="input" name="postal" autoComplete="postal-code" dir="auto" inputMode={addressCopy.postalMode} data-address-field="postal" value={form.zip} onChange={set("zip")} />
+                  </label>
+                </div>
+              </>
+            )}
+          </fieldset>
+
+          <section className="checkout-card checkout-cost" aria-labelledby="checkout-fees">
+            <h2 id="checkout-fees">{t("fees.details")}<bdi>{currency}</bdi></h2>
+            <div className="checkout-charge"><span>{t("cart.subtotal")}</span><bdi>{money(subtotalCents, currency)}</bdi></div>
+            {quoteDisplay ? (
+              <div data-status="quote-current" data-quote-state={quoteReady ? "ready" : "not_quoted"}>
+                <div className="checkout-charge">
+                  <span>{t("order.shipping")}{!allDigital && quoteDisplay.zone && <> · <bdi>{quoteDisplay.zone}</bdi></>}</span>
+                  <bdi>{money(quoteDisplay.shipping_fee_cents, quoteDisplay.currency)}</bdi>
+                </div>
+                {!allDigital && quoteDisplay.service_level && (
+                  <p className="checkout-note"><bdi>{quoteDisplay.service_level === "tracked_standard" ? t("checkout.trackedStandard") : quoteDisplay.service_level}</bdi></p>
+                )}
+                {!allDigital && quoteReady && quoteDisplay.eta_min_business_days > 0 && quoteDisplay.eta_max_business_days >= quoteDisplay.eta_min_business_days && (
+                  <p className="checkout-note">{t("market.eta", { min: quoteDisplay.eta_min_business_days, max: quoteDisplay.eta_max_business_days })}</p>
+                )}
+                <div className="checkout-charge">
+                  <span>{t(quoteDisplay.tax?.tax_included_in_price ? "checkout.taxIncluded" : "order.tax")}</span>
+                  <bdi>{quoteDisplay.tax?.status === "confirmed" && hasKnownShippingFee(quoteDisplay.tax.tax_cents) ? money(quoteDisplay.tax.tax_cents, currency) : t("offers.notQuoted")}</bdi>
+                </div>
+                <div className="checkout-charge">
+                  <span>{t("fees.duty")}</span>
+                  <bdi>{quoteDisplay.tax?.status === "confirmed" && hasKnownShippingFee(quoteDisplay.tax.duty_cents) ? money(quoteDisplay.tax.duty_cents, currency) : t("offers.notQuoted")}</bdi>
+                </div>
+                {quoteDisplay.tax?.status === "confirmed" && quoteDisplay.tax.collected === false && hasKnownShippingFee(quoteDisplay.tax.due_on_delivery_cents) && (
+                  <p className="checkout-note">{t("checkout.estimatedDueOnDelivery", { amount: money(quoteDisplay.tax.due_on_delivery_cents, currency) })}</p>
+                )}
+                {quoteDisplay.brokerage?.status === "confirmed" && hasKnownShippingFee(quoteDisplay.brokerage.amount_cents)
+                  ? <div className="checkout-charge" data-charge-kind="brokerage" data-charge-status={quoteDisplay.brokerage.status} data-charge-source={quoteDisplay.brokerage.source} data-charge-currency={quoteDisplay.brokerage.currency}>
+                      <span>{t("fees.brokerage")}</span><bdi>{money(quoteDisplay.brokerage.amount_cents, quoteDisplay.brokerage.currency)}</bdi>
+                    </div>
+                  : <div className="checkout-charge" data-status="fee-quote-incomplete" data-charge-kind="brokerage" data-charge-status={quoteDisplay.brokerage?.status || "unknown"} data-charge-source={quoteDisplay.brokerage?.source || "none"} data-charge-currency={quoteDisplay.brokerage?.currency || quoteDisplay.currency}>
+                      <span>{t("fees.brokerage")}</span><span>{t("offers.notQuoted")}</span>
+                    </div>}
+              </div>
+            ) : (
+              <div className="checkout-charge">
+                <span>{t("order.shipping")} · {t("order.tax")} · {t("fees.duty")} · {t("fees.brokerage")}</span>
+                <span>{t("offers.notQuoted")}</span>
               </div>
             )}
             {!quote.isCurrent && !quote.isError && country.length === 2 && (
@@ -1364,14 +1471,18 @@ export function CheckoutPage() {
             )}
             {(quote.isError || (quote.isCurrent && !quoteReady)) && country.length === 2 && (
               <div className="mt-3 rounded-xl border border-err/30 bg-err/10 p-3 text-sm text-err" role="alert" data-status={isShippingUnavailableError(quote.error) ? "destination-unavailable" : "quote-unavailable"} data-quote-reason={isShippingUnavailableError(quote.error) ? "shipping-unavailable" : undefined}>
-                <p>{quote.isCurrent && quote.data && !quoteReady
-                  ? "Tax, duty, and brokerage must be quoted before checkout. Refresh the quote to continue."
-                  : isShippingUnavailableError(quote.error) && quote.error instanceof Error ? quote.error.message : t("checkout.quoteError")}</p>
-                <button type="button" className="btn-outline mt-2 border-err/40 px-3 py-1.5 text-xs text-err hover:border-err hover:text-err" onClick={() => quote.refetch()}>{t("common.retry")}</button>
+                <p>{isShippingUnavailableError(quote.error) ? t("market.destinationUnavailable") : quoteIncomplete ? t("checkout.refreshFees") : t("checkout.quoteError")}</p>
+                <button type="button" className="btn-outline mt-2 border-err/40 text-sm text-err" onClick={() => quote.refetch()}>{t("common.retry")}</button>
               </div>
             )}
+            <div className="checkout-charge" data-checkout-total data-total-state={totalReady ? "ready" : "pending"} aria-live="polite">
+              <span>{t("checkout.amountDue")}</span>
+              {totalReady && quoteDisplay
+                ? <strong><bdi>{money(quoteDisplay.total_cents, quoteDisplay.currency)}</bdi></strong>
+                : <span>{t("offers.priceUnavailable")}</span>}
+            </div>
             {country.length !== 2 ? (
-              <p className="mt-3 text-xs text-ink-faint" role="status" aria-live="polite">
+              <p className="checkout-note" role="status" aria-live="polite">
                 {t("checkout.paymentMethodsSelectCountry")}
               </p>
             ) : paymentMethods.isFetching || paymentMethods.isPending ? (
@@ -1379,15 +1490,14 @@ export function CheckoutPage() {
                 {t("checkout.paymentMethodsChecking")}
               </p>
             ) : hasAvailablePaymentMethod ? (
-              <div className="mt-4 border-t border-line pt-3">
-                <p className="text-xs font-medium text-ink">{t("checkout.paymentMethodsTitle")}</p>
+              <div className="mt-4 border-t border-line pt-4">
+                <h3 className="text-sm font-semibold text-ink">{t("checkout.paymentMethodsTitle")}</h3>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {availablePaymentMethods.map((method) => (
                     <span key={method.code} className="chip text-xs">{method.display_name || method.code}</span>
                   ))}
                 </div>
-                <p className="mt-2 text-[11px] text-ink-faint">{t("checkout.paymentMethodsHint")}</p>
-                <p className="mt-1 text-[11px] text-ink-faint">{t("checkout.paymentMethodsVerifiedBy")}</p>
+                <p className="checkout-note">{t("checkout.paymentMethodsHint")} {t("checkout.paymentMethodsVerifiedBy")}</p>
               </div>
             ) : paymentMethods.isError ? (
               <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900" role="alert">
@@ -1402,10 +1512,11 @@ export function CheckoutPage() {
               </div>
             )}
             {submitError && <p className="mt-3 text-sm text-err" role="alert">{submitError}</p>}
-            <button className="btn-primary mt-4 w-full" type="submit" disabled={!canSubmit}>
+            <button className="btn-primary mt-4 w-full" type="submit" disabled={!canSubmit} aria-describedby={submitHint ? "checkout-next-step" : undefined}>
               {submitting ? t("checkout.submitting") : t("checkout.placeOrder")}
             </button>
-          </div>
+            {submitHint && <p id="checkout-next-step" className="checkout-note text-center">{submitHint}</p>}
+          </section>
         </form>
       )}
     </Container>
@@ -1989,4 +2100,15 @@ export function OrdersPage() {
   );
 }
 
-function SupportLink({productId,orderId}:{productId?:string;orderId?:string}){const c=useSupportCopy();const location=useLocation();const q=new URLSearchParams(location.search);const destination=new URLSearchParams(supportLink({channel:"merchant",product_id:productId,order_id:orderId}).split("?")[1]);destination.forEach((v,k)=>q.set(k,v));return <Link className="link-action inline-flex items-center gap-2 py-2 text-sm" to={location.pathname+"?"+q.toString()}>{c.merchant}</Link>;}
+function SupportLink({ productId, orderId }: { productId?: string; orderId?: string }) {
+  const { t } = useI18n();
+  const location = useLocation();
+  const query = new URLSearchParams(location.search);
+  const destination = supportLink({ channel: "merchant", product_id: productId, order_id: orderId });
+  new URLSearchParams(destination.split("?")[1]).forEach((value, key) => query.set(key, value));
+  return (
+    <Link className="link-action inline-flex items-center gap-2 py-2 text-sm" to={`${location.pathname}?${query}`}>
+      {t("merchant.contactSeller")}
+    </Link>
+  );
+}

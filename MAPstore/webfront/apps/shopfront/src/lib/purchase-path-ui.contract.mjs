@@ -30,7 +30,9 @@ requireText(product, "reviewsQuery.isError", "review failures must be distinct f
 requireText(product, "checkout.zonesError", "checkout must expose shipping-zone failures");
 requireText(product, "grid-cols-1 gap-4 sm:grid-cols-2", "checkout address fields must reflow on narrow screens");
 requireText(product, "aria-pressed={selected}", "variant selection must expose its selected state");
-requireText(product, "cart.removeItem", "cart removal controls need item-specific accessible names");
+requireText(read("src/components/cart-lines.tsx"), "cart.removeItem", "cart removal controls need item-specific accessible names");
+requireText(product, "<CartLines group={group}", "cart page must render shared quantity and remove controls");
+requireText(layout, "<CartLines group={group}", "cart drawer must render shared quantity and remove controls");
 
 requireText(layout, "aria-labelledby=\"cart-drawer-title\"", "cart dialog needs an accessible name");
 requireText(layout, "event.key !== \"Tab\"", "cart dialog must keep keyboard focus inside the modal");

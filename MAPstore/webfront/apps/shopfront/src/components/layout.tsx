@@ -1,4 +1,4 @@
-import { variantText } from "@/lib/variant-text";
+import { CartGroupHeading, CartLines } from "./cart-lines";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { NavLink, useHref, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -11,10 +11,10 @@ import { useCategories, useSubscribeNewsletter } from "@/api/hooks";
 import { mockState } from "@/api/client";
 import { cn } from "@/lib/cn";
 import { money } from "@/lib/format";
-import { Container, Img } from "./ui";
+import { Container } from "./ui";
 import { DepartmentIcon } from "./DepartmentIcon";
 import { DestinationPicker } from "./shopping";
-import { ChevronDown, Globe2, Heart, Home, LayoutGrid, Menu, Minus, Plus, Search, ShoppingCart, UserRound, X } from "lucide-react";
+import { ChevronDown, Globe2, Heart, Home, LayoutGrid, Menu, ArrowRight, Search, ShoppingCart, UserRound, X } from "lucide-react";
 import "@/styles/navigation.css";
 
 function BrandMark({ className }: { className?: string }) {
@@ -162,7 +162,7 @@ function LanguageSwitcher() {
   );
 }
 
-function HeaderActions() {
+function HeaderActions({ checkout }: { checkout: boolean }) {
   const { t } = useI18n();
   const { count } = useCart();
   const { openCart } = useUI();
@@ -181,16 +181,18 @@ function HeaderActions() {
     <div className="shop-header-actions">
       <LanguageSwitcher />
       <div id="shop-header-tools" />
-      <SmartLink to="/wishlist" className="shop-icon hidden lg:flex" aria-label={t("wishlist.title")} title={t("wishlist.title")}><Heart size={20} aria-hidden="true" /></SmartLink>
-      <SmartLink to="/account" className="shop-icon hidden lg:flex" aria-label={t("nav.account")} title={t("nav.account")}><UserRound size={20} aria-hidden="true" /></SmartLink>
-      <button type="button" onClick={openCart} className="shop-icon relative flex" aria-label={t("nav.cart")} title={t("nav.cart")} aria-controls="cart-drawer">
-        <ShoppingCart size={20} aria-hidden="true" />
-        {count > 0 && (
-          <span className={cn("absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-action-600 px-1 text-[11px] font-semibold text-white", bump && "cart-bump")}>
-            {count}
-          </span>
-        )}
-      </button>
+      {!checkout && <>
+        <SmartLink to="/wishlist" className="shop-icon hidden lg:flex" aria-label={t("wishlist.title")} title={t("wishlist.title")}><Heart size={20} aria-hidden="true" /></SmartLink>
+        <SmartLink to="/account" className="shop-icon hidden lg:flex" aria-label={t("nav.account")} title={t("nav.account")}><UserRound size={20} aria-hidden="true" /></SmartLink>
+        <button type="button" onClick={openCart} className="shop-icon relative flex" aria-label={t("nav.cart")} title={t("nav.cart")} aria-controls="cart-drawer">
+          <ShoppingCart size={20} aria-hidden="true" />
+          {count > 0 && (
+            <span className={cn("absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-action-600 px-1 text-[11px] font-semibold text-white", bump && "cart-bump")}>
+              {count}
+            </span>
+          )}
+        </button>
+      </>}
     </div>
   );
 }
@@ -284,6 +286,7 @@ export function Header() {
   const [mobile, setMobile] = useState<"menu" | "categories" | null>(null);
   const closeMenu = useCallback(() => setMobile(null), []);
   useEffect(closeMenu, [closeMenu, location.key]);
+  const checkout = /^\/checkout\/?$/.test(location.pathname);
   const browsing = /^\/(?:shop(?:\/[^/]+)?|shops|search|c\/[^/]+|sale|kits|wishlist|compare)?\/?$/.test(location.pathname);
   const [elevated, setElevated] = useState(false);
   useEffect(() => {
@@ -302,21 +305,25 @@ export function Header() {
   ];
   return (
     <>
-      <header className={cn("shop-header sticky top-0 z-40 border-b border-line bg-white", elevated && "header-elevated")}>
+      <header className={cn("shop-header border-b border-line bg-white", checkout ? "checkout-header" : "sticky top-0 z-40", !checkout && elevated && "header-elevated")}>
         <Container className="shop-nav">
           <div className="shop-brand">
-            <button type="button" className="shop-icon flex lg:hidden" onClick={() => setMobile("menu")} aria-haspopup="dialog" aria-label={t("nav.menu")}><Menu size={21} aria-hidden="true" /></button>
+            {!checkout && <button type="button" className="shop-icon flex lg:hidden" onClick={() => setMobile("menu")} aria-haspopup="dialog" aria-label={t("nav.menu")}><Menu size={21} aria-hidden="true" /></button>}
             <Logo />
           </div>
-          <SearchBox />
-          <HeaderActions />
-          <div className="shop-main-links">
-            <MegaMenu />
-            <nav aria-label={t("nav.primary")}>
-              {navLinks.map(l => <SmartLink key={l.to} to={l.to} className="nav-link" aria-current={location.pathname + location.search === l.to ? "page" : undefined}>{l.label}</SmartLink>)}
-            </nav>
-          </div>
-          <DestinationPicker compact />
+          {checkout ? <SmartLink to="/cart" className="checkout-cart-link" aria-label={t("cart.back")}>
+            <ShoppingCart size={18} aria-hidden="true" /><span>{t("cart.back")}</span>
+          </SmartLink> : <SearchBox />}
+          <HeaderActions checkout={checkout} />
+          {!checkout && <>
+            <div className="shop-main-links">
+              <MegaMenu />
+              <nav aria-label={t("nav.primary")}>
+                {navLinks.map(l => <SmartLink key={l.to} to={l.to} className="nav-link" aria-current={location.pathname + location.search === l.to ? "page" : undefined}>{l.label}</SmartLink>)}
+              </nav>
+            </div>
+            {!/^\/cart\/?$/.test(location.pathname) && <DestinationPicker compact />}
+          </>}
         </Container>
       </header>
       {browsing && <MobileBar onCategories={() => setMobile("categories")} />}
@@ -327,9 +334,10 @@ export function Header() {
 
 export function CartDrawer({ fallbackFocusRef }: { fallbackFocusRef?: RefObject<HTMLElement | null> }) {
   const { t } = useI18n();
-  const { items, groups, notice, clearNotice, setQty, remove } = useCart();
+  const { items, groups, notice, clearNotice } = useCart();
   const { cartOpen, setCartOpen } = useUI();
   const navigate = useNavigate();
+  const single = groups.length === 1 ? groups[0] : undefined;
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
@@ -397,52 +405,32 @@ export function CartDrawer({ fallbackFocusRef }: { fallbackFocusRef?: RefObject<
             <p className="py-12 text-center text-ink-dim">{t("cart.empty")}</p>
           ) : (
             <div className="cart-drawer-groups space-y-6">
-              <p className="text-sm text-ink-dim">{t("cart.groupHint")}</p>
-              {groups.map(group => <section key={group.key} className="cart-drawer-group border-b border-line pb-5">
-              <h4 className="cart-drawer-group-title mb-3 font-semibold">{t("cart.groupLabel", { seller: group.shop || t("cart.platformStore"), currency: group.currency })}</h4>
-              <ul className="flex flex-col gap-4">
-              {group.items.map((i) => (
-                <li key={i.id} className="cart-drawer-item flex gap-3">
-                  <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-action-50">
-                    {i.image_url ? <Img src={i.image_url} alt={i.name} className="h-full w-full" /> : null}
-                  </div>
-                  <div className="flex flex-1 flex-col">
-                    <p className="line-clamp-2 text-sm font-medium text-ink">{i.name}</p>
-                    <p className="text-xs text-ink-faint">{variantText(i.variant_label, t)}</p>
-                    <p className="text-sm text-action-700">{money(i.price_cents, i.currency)}</p>
-                    <div className="mt-auto flex items-center gap-2">
-                      <button type="button" aria-label={t("product.qtyDec")} disabled={i.qty <= 1} className="flex h-11 min-w-11 w-11 items-center justify-center rounded-full border border-line disabled:cursor-not-allowed disabled:opacity-40" onClick={() => setQty(i.id, i.qty - 1)}>
-                        <Minus className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                      <span className="w-6 text-center text-sm" aria-live="polite">{i.qty}</span>
-                      <button type="button" aria-label={t("product.qtyInc")} disabled={i.qty >= 99} className="flex h-11 min-w-11 w-11 items-center justify-center rounded-full border border-line" onClick={() => setQty(i.id, i.qty + 1)}>
-                        <Plus className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                      <button type="button" aria-label={t("cart.removeItem", { name: i.name })} className="ml-auto min-h-11 min-w-11 px-2 text-xs text-ink-faint hover:text-err" onClick={() => remove(i.id)}>
-                        {t("cart.remove")}
-                      </button>
-                    </div>
-                  </div>
-                </li>
-              ))}
-            </ul>
-              <div className="my-3 flex justify-between gap-3 text-sm"><span>{t("cart.subtotal")}</span><strong>{money(group.subtotalCents, group.currency)}</strong></div>
-              <button type="button" className="cart-drawer-group-cta btn-outline w-full" onClick={() => { setCartOpen(false); navigate(checkoutPath(group.shop, group.currency)); }}>{t("cart.checkoutGroup")}</button>
+              {!single && <p className="text-sm text-ink-dim">{t("cart.groupHint")}</p>}
+              {groups.map(group => <section key={group.key} className="cart-drawer-group">
+                <CartGroupHeading group={group} drawer />
+                <CartLines group={group} onFollow={() => setCartOpen(false)} />
+                {!single && <>
+                  <div className="cart-subtotal"><span>{t("cart.subtotal")}</span><strong>{money(group.subtotalCents, group.currency)}</strong></div>
+                  <button type="button" className="cart-drawer-group-cta btn-outline w-full" onClick={() => { setCartOpen(false); navigate(checkoutPath(group.shop, group.currency)); }}>{t("cart.checkoutGroup")}</button>
+                </>}
               </section>)}
             </div>
           )}
         </div>
         {items.length > 0 && (
           <div className="cart-drawer-footer border-t border-line p-5">
-            <button
-              className="cart-drawer-primary btn-primary w-full"
+            {single && <>
+              <div className="cart-subtotal"><span>{t("cart.subtotal")}</span><strong>{money(single.subtotalCents, single.currency)} {single.currency}</strong></div>
+              <p className="text-xs text-ink-dim">{t("cart.charges")}</p>
+            </>}
+            <button type="button" className="cart-drawer-primary btn-primary w-full" data-action={single ? "checkout-group" : "review-groups"}
               onClick={() => {
                 setCartOpen(false);
-                navigate("/cart");
-              }}
-            >
-              {t("cart.reviewGroups")}
+                navigate(single ? checkoutPath(single.shop, single.currency) : "/cart");
+              }}>
+              {t(single ? "cart.checkout" : "cart.reviewGroups")}<ArrowRight size={18} className="rtl:rotate-180" aria-hidden="true" />
             </button>
+            {single && <SmartLink className="cart-review-link" to="/cart" onClick={() => setCartOpen(false)}>{t("cart.back")}</SmartLink>}
           </div>
         )}
       </div>

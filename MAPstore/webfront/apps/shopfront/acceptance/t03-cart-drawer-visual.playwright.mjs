@@ -44,8 +44,8 @@ try {
     check(`${viewport.width}px real catalog response is present`, evidence.responses.some(response => response.viewport === viewport.width && response.status === 200));
     check(`${viewport.width}px drawer contains real cart product`, (await drawer.innerText()).includes(title));
     check(`${viewport.width}px drawer has a merchant/currency group`, await page.locator(".cart-drawer-group").count() >= 1 && await page.locator(".cart-drawer-group-title").first().isVisible());
-    check(`${viewport.width}px drawer has amount and one primary CTA`, await page.locator(".cart-drawer-group strong").count() >= 1 && await page.locator(".cart-drawer-primary").count() === 1 && await page.locator(".cart-drawer-primary").isVisible());
-    check(`${viewport.width}px group checkout is secondary`, await page.locator(".cart-drawer-group-cta").count() >= 1 && await page.locator(".cart-drawer-group-cta").first().evaluate(node => getComputedStyle(node).backgroundColor) === "rgb(255, 255, 255)");
+    check(`${viewport.width}px drawer has amount and one primary CTA`, await drawer.locator(".cart-subtotal strong").isVisible() && await drawer.locator(".btn-primary").count() === 1 && await drawer.locator(".cart-drawer-primary").isVisible());
+    check(`${viewport.width}px single group checkout is primary`, await drawer.locator('.cart-drawer-primary[data-action="checkout-group"]').isVisible() && await drawer.locator(".cart-drawer-group-cta").count() === 0 && await drawer.locator('.cart-review-link').isVisible());
     evidence.layerSnapshots ??= [];
     evidence.layerSnapshots.push({ viewport: viewport.width, layers });
     check(`${viewport.width}px drawer surface is opaque and above scrim`, layers.panel.background === "rgb(255, 255, 255)" && layers.panel.opacity === "1" && Number(layers.panel.zIndex) > Number(layers.scrim.zIndex) && layers.panelOwnsPoint);

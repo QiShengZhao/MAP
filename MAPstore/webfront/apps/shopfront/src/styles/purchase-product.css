@@ -1,0 +1,158 @@
+/* Product identity, selected SKU and purchase controls share a reading order. */
+.marketplace-product-page { padding-block: 0 3rem; }
+.marketplace-product-page > nav { flex-wrap: nowrap; }
+.marketplace-product-page > nav > span:last-child { min-width: 0; }
+.marketplace-product-page > nav > span:last-child > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.marketplace-product-panel {
+  position: static;
+  overflow-wrap: anywhere;
+  padding: 0;
+}
+.marketplace-product-panel > h1 {
+  color: var(--shop-night);
+  font-size: clamp(24px, 2.35vw, 34px);
+  font-weight: 700;
+  letter-spacing: -.025em;
+  line-height: 1.22;
+}
+.marketplace-product-panel :is(button, summary) { min-height: 44px; min-width: 44px; }
+.marketplace-product-page :is(button, a, summary, select):focus-visible {
+  outline: 3px solid #588bec;
+  outline-offset: 2px;
+}
+.marketplace-product-image { background: white; }
+.marketplace-product-gallery img { width: 100%; height: 100%; object-fit: contain; }
+.marketplace-product-thumbnails button {
+  width: 60px;
+  height: 60px;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 2px solid var(--shop-line);
+  background: white;
+}
+.marketplace-product-thumbnails button[aria-current] { border-color: var(--shop-action); }
+.pdp-placeholder {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  padding: 1rem;
+  font-size: 14px;
+  text-align: center;
+  color: #53647e;
+  background: #f1f5fa;
+}
+.pdp-seller, .pdp-rating, .pdp-stock {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  font-size: 14px;
+  vertical-align: middle;
+}
+.pdp-seller, .pdp-rating { min-height: 44px; color: var(--shop-action); font-weight: 550; }
+.pdp-seller:hover, .pdp-rating:hover { text-decoration: underline; }
+.pdp-seller + .pdp-rating { margin-inline-start: 1rem; }
+.marketplace-product-price-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding-block: 4px 12px;
+}
+.marketplace-product-price-summary .text-2xl { font-size: 28px; font-weight: 700; }
+.pdp-stock { color: #146442; font-size: 13px; font-weight: 550; }
+.pdp-stock[data-in-stock="false"], .pdp-delivery [role="alert"] { color: #a33128; }
+.pdp-stock svg, .pdp-seller svg, .pdp-actions svg { flex: none; }
+
+.pdp-delivery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  border: 1px solid #dae4f5;
+  border-radius: var(--shop-radius);
+  background: #f4f8ff;
+  font-size: 14px;
+  color: #374761;
+  line-height: 1.5;
+}
+.pdp-destination { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pdp-destination > svg { flex: none; color: var(--shop-action); }
+.pdp-destination label { font-size: 14px; }
+.pdp-destination label > span { flex-shrink: 1; }
+.pdp-destination select { border-color: #b9cbe7; font-weight: 500; }
+.pdp-delivery > [role="status"] { flex: 1 1 10rem; font-size: 13px; }
+.pdp-delivery > [role="alert"] { display: flex; align-items: center; gap: .75rem; font-size: 13px; }
+.pdp-delivery > [data-status="quote-current"] { flex: 1 1 100%; }
+.pdp-delivery summary { cursor: pointer; color: var(--shop-action); font-size: 13px; padding-block: 12px; }
+.pdp-delivery summary span { color: #45536a; }
+.pdp-delivery details[open] { margin-bottom: 8px; }
+.pdp-fee-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.pdp-fee-row > strong { color: #146442; }
+.pdp-adjustments, .pdp-help {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.pdp-adjustments { margin-top: 16px; }
+.pdp-adjustments > div + div { margin: 0; margin-inline-start: auto; }
+.pdp-adjustments .btn-ghost { background: white; font-size: 13px; }
+.pdp-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.pdp-actions button, .pdp-sticky button {
+  border-radius: 10px;
+  padding-inline: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.marketplace-product-panel .pdp-actions > button { min-height: 50px; }
+.pdp-actions .btn-primary::after, .pdp-sticky .btn-primary::after { display: none; }
+.pdp-actions .btn-outline { background: #e9f0ff; color: #1647af; border-color: #adc5f2; }
+.pdp-actions .btn-outline:hover { background: #dce8ff; }
+.pdp-help { padding-block: 4px; font-size: 13px; }
+.pdp-help > a { display: inline-flex; align-items: center; min-height: 44px; font-size: inherit; }
+.pdp-details { border-top: 1px solid var(--shop-line); }
+.pdp-details button { text-align: start; padding-inline: 3px; }
+#pdp-reviews { scroll-margin-top: 8rem; }
+.pdp-sticky button { flex: none; max-width: 52%; }
+.pdp-sticky .product-card-placeholder { display: none; }
+html:has(.pdp-sticky) { scroll-padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
+main:has(.pdp-sticky) ~ footer { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
+@media (min-width: 1024px) and (min-height: 860px) {
+  .marketplace-product-gallery { position: sticky; top: 8rem; }
+}
+@media (min-width: 640px) and (max-width: 1023px) {
+  .marketplace-product-gallery { justify-self: center; width: min(100%, 480px); }
+  .marketplace-product-layout { gap: 20px; }
+}
+@media (max-width: 639px) {
+  .marketplace-product-page > nav { padding-block: 10px; }
+  .marketplace-product-layout { gap: 14px; }
+  .marketplace-product-thumbnails { margin-top: 6px; }
+  .marketplace-product-thumbnails button { width: 48px; height: 48px; }
+  .marketplace-product-price-summary { gap: 4px 10px; }
+  .marketplace-product-price-summary .text-2xl { font-size: 24px; }
+  .pdp-delivery { padding: 10px 12px; }
+  .pdp-destination select { font-size: 16px; }
+  .pdp-actions button, .pdp-sticky button { font-size: 14px; padding-inline: 8px; }
+  .pdp-sticky .text-lg { font-size: 16px; }
+}
+@media (max-width: 359px) {
+  .pdp-adjustments { gap: 4px; }
+  .pdp-adjustments .btn-ghost { padding-inline: 6px; }
+  .pdp-actions svg { display: none; }
+}

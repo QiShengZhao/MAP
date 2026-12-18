@@ -45,7 +45,7 @@ flowchart TB
 | 发起对话、跟踪任务 | `/desktop/` | [Thor Client](thor/webfront/apps/client/) · [Run API](thor/api/routes_run.py) |
 | 管理平台用户、计费、日志、健康与审计 | `/admin/` | [Thor Console](thor/webfront/apps/console/src/navigation.tsx) · [平台路由](thor/platform/api/) |
 | 查询指标、血缘、数据质量与报表 | `/v1/metrics`、`/v1/data-catalog/assets` | [数据服务](thor/data/analytics/) · [分析仓库](thor/analytics/) |
-| 选购商品、比较报价、结算和查单 | `/store/`，支持桌面和移动浏览器 | [Shopfront](MAPstore/webfront/apps/shopfront/) · [买家端浏览与筛选](#买家端浏览与筛选) · [商品与交易](#追踪一笔订单) |
+| 选购商品、比较报价、结算和查单 | `/store/`，支持桌面和移动浏览器 | [浏览与筛选](#买家端浏览与筛选) · [从店铺到结账](#从店铺到结账) · [商品与交易](#追踪一笔订单) |
 | 管理商品、库存、采购与履约 | `/erp/`，仅支持桌面浏览器 | [ERP 桌面工作台](#erp-桌面工作台) · [ERP 前端](MAPstore/webfront/apps/erp/) · [经营服务](MAPstore/services/shop_erp/) |
 | 审核店铺、管理账号、支付与提现 | `/erp/store?tab=shops`，使用 Commerce 管理账号 | [店铺与权限](#店铺与权限) · [管理路由](MAPstore/gateway/app.py) |
 
@@ -357,6 +357,21 @@ flowchart TB
 | 返回结果 | 关键词、筛选和排序随列表网址保留。从详情使用浏览器后退时，在当前页面会话中恢复列表滚动位置。未命中时将推荐与实际搜索结果分开展示。 |
 
 导航、筛选、商品卡与分析偏好使用[多语言词典](MAPstore/webfront/apps/shopfront/src/i18n/)。商品、分类和店名的翻译取决于商家与目录数据。页面展示的报价仍需在结账前复核。
+
+### 从店铺到结账
+
+买家可以从[商家目录](MAPstore/webfront/apps/shopfront/src/pages/MerchantsPage.tsx)进入店铺，也可以从商品详情的卖家链接返回店铺。以下操作在桌面和手机浏览器共用同一份购物车逻辑。
+
+| 页面 | 可以查看或操作的内容 |
+| --- | --- |
+| [商家店铺](MAPstore/webfront/apps/shopfront/src/pages/ShopPage.tsx) `/store/shop/:slug` | 优先展示已发布的店铺装修。基础布局提供“搜本店”和“搜全站”切换，常用分类排成一行，“全部分类”可展开完整列表。搜索本店时保留当前分类和筛选条件，切到全站时只带关键词。 |
+| [商品详情](MAPstore/webfront/apps/shopfront/src/pages/shop.tsx) `/store/product/:slug` | 店名、商品价、库存和配送条件集中展示。可就地更改目的地，查看运费、税费和清关费。缺图时显示占位提示。滚过购买区后，底部加购栏沿用所选规格和数量，客服入口留在页头。 |
+| [购物车](MAPstore/webfront/apps/shopfront/src/components/cart-lines.tsx) `/store/cart` | 按店铺标识和销售币种分组，分别列出件数和小计。只有一组时可从抽屉直接结账。有多组时可选择其中一组，运费和税费逐组确认。店铺展示名变更不会影响分组。 |
+| [结账](MAPstore/webfront/apps/shopfront/src/pages/shop.tsx) `/store/checkout?group=…` | 在地址表单前展开商品明细，核对店名、数量、币种和小计。表单保留字段名和自动填充提示。可重新核对价格与库存，遇到价格变更需确认，库存不足需调整数量。 |
+
+**目录预览**　[Catalog](MAPstore/services/shop_catalog/api.py) 的 `GET /v1/shop/shops?include_preview=true` 在原有分页结果中为有在售商品的店铺增加 `preview`，包含商品名、图片地址和可用的分类名。按店铺统计有效分类中的在售商品数，优先从数量最多的分类选取带图商品。无有效分类时分类名为空，未传参数时保持原响应。
+
+**费用与提交**　商品小计只计算当前组的商品。更换目的地、规格、数量或币种后重新请求[配送报价](MAPstore/webfront/apps/shopfront/src/api/shipping-quote.ts)。未选择目的地、不可配送、报价失败分别提示，未知费用不会显示为免运费。只有服务端报价与商品小计一致、费用完整且价格和库存复核通过，才显示当前应付金额。地址不完整、无可用支付方式或存在未解决的结账冲突时仍会阻止提交。订单创建与重试规则见[从报价到下单](#从报价到下单)。
 
 ### 网关分发
 
@@ -721,15 +736,15 @@ SCREEN_UI_BASE=http://127.0.0.1:4181/erp \
   node MAPstore/webfront/scripts/verify-operations-screen.mjs
 ```
 
-**Shopfront 浏览器回归**　使用本机 Chrome 和独立测试网关。下面的例子假设网关位于 `127.0.0.1:8001`，Order 允许预览来源 `http://127.0.0.1:5180`。请按实际测试环境调整地址。测试会在独立浏览器上下文中保存分析偏好、加入购物车，不会提交订单或付款。
+**Shopfront 浏览器回归**　使用本机 Chrome 和独立测试网关。下面的例子假设网关位于 `127.0.0.1:8001`，使用 [Commerce 默认允许的来源](MAPstore/core/config.py) `http://127.0.0.1:5173`。请按实际测试环境调整地址。测试会在独立浏览器上下文中保存分析偏好、加入购物车，不会提交订单或付款。
 
 ```bash
 # 终端一，在仓库根目录构建并预览
 npm --prefix MAPstore/webfront run build:shopfront
-VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront/apps/shopfront run preview -- --host 127.0.0.1 --strictPort
+VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront/apps/shopfront run preview -- --host 127.0.0.1 --port 5173 --strictPort
 
 # 终端二，在仓库根目录运行
-export SHOP_UI_BASE=http://127.0.0.1:5180/store/
+export SHOP_UI_BASE=http://127.0.0.1:5173/store/
 HOME_PLAYWRIGHT_BASE="$SHOP_UI_BASE" HOME_PLAYWRIGHT_EVIDENCE="$(mktemp -d)" \
   node MAPstore/webfront/scripts/verify-homepage-real-playwright.mjs
 SHOP_UI_EVIDENCE="$(mktemp -d)" node MAPstore/webfront/scripts/verify-shopfront-browse.mjs
@@ -737,7 +752,24 @@ SHOP_UI_EVIDENCE="$(mktemp -d)" node MAPstore/webfront/scripts/verify-shopfront-
 
 [首页检查](MAPstore/webfront/scripts/verify-homepage-real-playwright.mjs)覆盖授权、搜索跳转与商品接口中断。[选购流程](MAPstore/webfront/scripts/verify-shopfront-browse.mjs)需要有商品的测试目录，至少有一个可进入的分类、12 件可按库存筛选的在售商品和一个可直接加购的商品。脚本按首页首件商品的名称搜索，检查首屏价格、筛选撤销、排序、详情返回和加购，输出截图与 `results.json`。
 
-本轮在隔离的 PostgreSQL 15、Redis 和 Commerce 六服务上验证了正式构建。使用 16 件测试商品，Chrome 桌面视口为 1440 × 920，移动视口为 390 × 844，覆盖简体中文、英文和阿拉伯语从右向左排版。手机处理分析偏好后，首张首页商品卡距页面顶部约 405 像素，搜索结果首卡约 239–250 像素。数值随文案、目录和屏幕变化。
+[购买流程](MAPstore/webfront/scripts/verify-shopfront-purchase.mjs)使用下列隔离测试数据。把示例标识换成本机目录中的实际值。店铺需使用基础布局、有可浏览的分类，三件商品均可直接加购。主商品有图且库存至少两件，另两件无图。测试目录需对美国返回完整的美元报价，对德国返回不可配送。这些条件仅用于复现测试。
+
+```bash
+SHOP_UI_SELLER=fixture-store \
+SHOP_UI_PRODUCT=qa-electronics \
+SHOP_UI_ALT_PRODUCT=qa-eur \
+SHOP_UI_PLATFORM_PRODUCT=qa-second \
+SHOP_UI_EVIDENCE="$(mktemp -d)" node MAPstore/webfront/scripts/verify-shopfront-purchase.mjs
+```
+
+| 本地回归项目 | 测试条件和已验证结果 |
+| --- | --- |
+| 页面和服务 | PostgreSQL 15、Redis、Commerce 六服务和 Shopfront 正式构建。前端开发回归 75 组、边界测试 20 项、目录与商品服务相关测试 14 项通过。 |
+| 浏览与返回 | 1440 × 920 简中，390 × 844 简中、英文和阿拉伯语。筛选、排序、返回定位及加购通过。处理分析偏好后，手机首页首件商品距顶部约 405 像素，搜索结果约 239–250 像素。 |
+| 购买与结账 | 1440 × 920 简中和英文，390 × 844 简中、英文和阿拉伯语，320 × 720 德语。六组 Chrome 测试均通过。手机基础店铺首件商品距顶部约 359 像素，结账摘要下沿约 193 像素。数值随文案、目录和屏幕变化。 |
+| 异常与隔离 | 主店美元、同店欧元、平台店美元三组分别结账。主动中断一次报价请求，验证旧费用消失、重试恢复、不可配送时阻止下单。另检查客服与购买按钮无遮挡、返回购物车后缓存图片可见。 |
+
+浏览器检查使用桌面和移动视口，移动视口启用触控模拟。上述结果不包含实体手机、生产部署、真实订单或支付验证。
 
 <details>
 <summary>本地与 GitHub Actions 验证记录 · 2026-12-17</summary>

@@ -35,7 +35,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
   }, [items]);
 
-  const add = (p: Product, qty = 1, variant?: ProductVariant, shop?: string, customization: Record<string, string> = {}, contentSourceToken = "") => {
+  const add = (p: Product, qty = 1, variant?: ProductVariant, shop?: string, customization: Record<string, string> = {}, contentSourceToken = "", shopName?: string) => {
     shop = productShop(p, shop);
     qty = cartQuantity(qty);
     const variantId = variant?.id || "";
@@ -74,6 +74,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       image_url: variant?.image_url || p.image_url,
       price_cents: variant?.price_cents ?? p.price_cents, currency: p.currency, qty,
       variant_id: variantId || undefined, variant_sku: variant?.sku, variant_label: variant?.label, shop,
+      shopName: (productShop(p) === shop && p.seller?.store_name?.trim()) || shopName?.trim() || undefined,
       content_source_token: contentSourceToken || undefined,
     }));
     return true;

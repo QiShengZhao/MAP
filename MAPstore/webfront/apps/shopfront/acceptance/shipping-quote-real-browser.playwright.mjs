@@ -82,7 +82,7 @@ try {
   const cartQuote = quoteResponse(page, "cart-quantity-3", { country: "US", items: nextCartItems });
   await page.getByRole("button", { name: "Increase quantity" }).click();
   await cartQuote;
-  await page.getByRole("button", { name: "Check out this group" }).click();
+  await page.getByRole("button", { name: "Proceed to checkout" }).click();
   await page.getByRole("heading", { name: "Checkout", exact: true }).waitFor();
   assert.match(await page.locator('[data-currency-role="payment"]').textContent() || "", /USD/, "checkout must identify the actual payment currency");
   assert.equal(await page.locator('main select[autocomplete="country"]').inputValue(), "US", "checkout must preserve the quoted US destination");
@@ -121,7 +121,7 @@ try {
   await page.getByRole("button", { name: "Increase quantity" }).click();
   const failedCartItem = await page.evaluate(() => JSON.parse(localStorage.getItem("mapshop_cart") || "[]")[0]);
   const failedCartItems = `${failedCartItem.productId}~${failedCartItem.variant_id}:${failedCartItem.qty}`;
-  await page.getByRole("button", { name: "Check out this group" }).click();
+  await page.getByRole("button", { name: "Proceed to checkout" }).click();
   await page.getByRole("heading", { name: "Checkout", exact: true }).waitFor();
   await page.locator('[data-status="quote-refreshing"]').waitFor();
   assert.equal(await page.locator('[data-status="quote-current"]').count(), 0, "failed refresh must hide the previous quote");

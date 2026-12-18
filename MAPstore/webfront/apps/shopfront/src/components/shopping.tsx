@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useState } from "react";
-import { ChevronDown, MapPin, RotateCw } from "lucide-react";
+import { ChevronDown, MapPin, RotateCw, Truck } from "lucide-react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useI18n } from "@/i18n";
 import { shopApi } from "@/api/client";
@@ -11,7 +11,7 @@ import type { CartItem } from "@/api/types";
 import { ProductCard, Skeleton } from "./ui";
 import { money } from "@/lib/format";
 import { STOREFRONT_MARKETS } from "@/i18n/markets";
-import { hasKnownShippingFee, hasKnownTaxQuote, hasServerQuoteId, isShippingQuoteReady, isShippingUnavailableError } from "@/lib/shipping-quote";
+import { hasConfirmedCharge, hasKnownShippingFee, hasKnownTaxQuote, hasServerQuoteId, isShippingQuoteReady, isShippingUnavailableError } from "@/lib/shipping-quote";
 
 export function DestinationPicker({ compact = false }: { compact?: boolean }) {
   const { t } = useI18n();
@@ -37,26 +37,64 @@ export function DestinationPicker({ compact = false }: { compact?: boolean }) {
   </div>;
 }
 
-export function DeliveryEstimate({ productId, variantId, quantity, shop, inStock, currency }: { productId: string; variantId?: string; quantity: number; shop?: string; inStock: boolean; currency?: string }) {
+export function DeliveryEstimate({ productId, variantId, quantity, shop, inStock, currency }: { productId: string; variantId?: string; quantity: number; shop?: string; inStock: boolean; currency: string }) {
   const { t } = useI18n();
   const { country } = useShopping();
   const quote = useShippingQuote({ country, shop, lines: [{ productId, variantId, quantity }], currency, enabled: inStock });
-  const quoteReady = hasServerQuoteId(quote.data?.quote_id) && isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency || quote.data?.currency || "", quote.data?.shipping_fee_cents, quote.data?.tax, quote.data?.charges);
-  const shippingReady = quote.isCurrent && quote.data?.currency === (currency || quote.data?.currency) && hasKnownShippingFee(quote.data?.shipping_fee_cents);
-  const brokerage = quote.data?.brokerage;
-  const brokerageConfirmed = brokerage?.status === "confirmed" && typeof brokerage.amount_cents === "number" && Number.isInteger(brokerage.amount_cents) && brokerage.amount_cents >= 0;
-  return <section className="my-4 rounded-lg border border-line bg-surface-50 p-4" aria-label={t("policy.shipping")}>
-    <DestinationPicker />
-      {!country ? <p className="mt-2 text-sm text-ink-dim">{t("market.deliveryHint")}</p> : !inStock ? <p className="mt-2 text-sm">{t("common.outOfStock")}</p> : !quote.isCurrent && !quote.isError ? <p className="mt-2 text-sm" role="status">{t("common.loading")}</p> : quote.isError || !shippingReady ? <div className="mt-2 text-sm" role="alert" data-status={isShippingUnavailableError(quote.error) ? "destination-unavailable" : "quote-unavailable"} data-quote-reason={isShippingUnavailableError(quote.error) ? "shipping-unavailable" : undefined}><p>{isShippingUnavailableError(quote.error) && quote.error instanceof Error ? quote.error.message : t("market.quoteError")}</p><button className="mt-2 underline" onClick={() => quote.refetch()}>{t("common.retry")}</button></div> : quote.data ? <div className="mt-3 space-y-2 text-sm" aria-live="polite">
-      <div className="flex justify-between gap-3"><span>{t("policy.shipping")}</span><strong>{money(quote.data.shipping_fee_cents, quote.data.currency)}</strong></div>
-      {quote.data.eta_min_business_days > 0 && quote.data.eta_max_business_days >= quote.data.eta_min_business_days && <p>{t("market.eta", { min: quote.data.eta_min_business_days, max: quote.data.eta_max_business_days })}</p>}
-      {quote.data.tax.status === "confirmed" ? <p className="text-xs text-ink-dim">Tax: {quote.data.tax.tax_cents == null ? "—" : money(quote.data.tax.tax_cents, quote.data.currency)} · Duty: {quote.data.tax.duty_cents == null ? "—" : money(quote.data.tax.duty_cents, quote.data.currency)}</p> : <p className="text-xs text-ink-dim">Import tax and duty are not quoted.</p>}
-      <p className="text-xs text-ink-dim" data-charge-kind="brokerage" data-charge-status={brokerage?.status || "unknown"} data-charge-source={brokerage?.source || "none"} data-charge-currency={brokerage?.currency || quote.data.currency}>
-        {brokerageConfirmed && brokerage.amount_cents != null ? <>Brokerage: {money(brokerage.amount_cents, brokerage.currency || quote.data.currency)}.</> : <>Brokerage is not quoted.</>} {t("market.estimateOnly")}
-      </p>
-      {quote.data.tax?.collected === false && quote.data.tax.status === "confirmed" && <p className="text-xs text-ink-dim">{t("price.taxOnDelivery")}</p>}
-    </div> : null}
-  </section>;
+  const delivery = quote.isCurrent && hasServerQuoteId(quote.data?.quote_id)
+    && quote.data?.currency === currency && hasKnownShippingFee(quote.data?.shipping_fee_cents)
+    ? quote.data : undefined;
+  const unavailable = isShippingUnavailableError(quote.error);
+  const tax = delivery?.tax;
+  const taxConfirmed = tax?.status === "confirmed" && hasKnownTaxQuote(tax);
+  const brokerage = delivery?.brokerage;
+  const brokerageConfirmed = hasConfirmedCharge(brokerage) && brokerage?.currency === delivery?.currency;
+  const feesComplete = delivery && brokerageConfirmed && taxConfirmed && isShippingQuoteReady(
+    quote.isCurrent, delivery.currency, currency, delivery.shipping_fee_cents, tax, delivery.charges,
+  );
+  const fee = (confirmed: boolean, cents?: number | null) => confirmed && delivery && hasKnownShippingFee(cents)
+    ? money(cents, delivery.currency) : t("offers.notQuoted");
+  return (
+    <section className="pdp-delivery" aria-label={t("policy.shipping")}>
+      <div className="pdp-destination">
+        <Truck size={19} aria-hidden="true" />
+        <DestinationPicker />
+      </div>
+      {!country ? <p role="status" data-status="destination-required">{t("market.deliveryHint")}</p>
+        : !inStock ? <p role="status">{t("common.outOfStock")}</p>
+        : !quote.isCurrent && !quote.isError ? <p role="status" data-status="quote-refreshing">{t("common.loading")}</p>
+        : !delivery ? (
+          <div role="alert" data-status={unavailable ? "destination-unavailable" : "quote-unavailable"}
+            data-quote-reason={unavailable ? "shipping-unavailable" : undefined}>
+            <p>{t(unavailable ? "market.destinationUnavailable" : "market.quoteError")}</p>
+            {!unavailable && <button type="button" className="link-action underline" onClick={() => quote.refetch()}>{t("common.retry")}</button>}
+          </div>
+        ) : (
+          <div data-status="quote-current" aria-live="polite">
+            <div className="pdp-fee-row">
+              <strong>{t("pdp.available")}</strong>
+              <span>{t("offers.shipping")} <strong data-shipping-fee>{money(delivery.shipping_fee_cents, delivery.currency)}</strong></span>
+            </div>
+            {Number.isInteger(delivery.eta_min_business_days) && delivery.eta_min_business_days > 0
+              && Number.isInteger(delivery.eta_max_business_days) && delivery.eta_max_business_days >= delivery.eta_min_business_days
+              && <p data-delivery-estimate>{t("market.eta", { min: delivery.eta_min_business_days, max: delivery.eta_max_business_days })}</p>}
+            <details>
+              <summary>{t("fees.details")}{!feesComplete && <span> · {t("offers.notQuoted")}</span>}</summary>
+              <dl>
+                <div className="pdp-fee-row"><dt>{t("offers.tax")}</dt><dd>{fee(taxConfirmed, tax?.tax_cents)}</dd></div>
+                <div className="pdp-fee-row"><dt>{t("fees.duty")}</dt><dd>{fee(taxConfirmed, tax?.duty_cents)}</dd></div>
+                <div className="pdp-fee-row" data-charge-kind="brokerage" data-charge-status={brokerage?.status || "unknown"}
+                  data-charge-source={brokerage?.source || "none"} data-charge-currency={brokerage?.currency || delivery.currency}>
+                  <dt>{t("fees.brokerage")}</dt><dd>{fee(brokerageConfirmed, brokerage?.amount_cents)}</dd>
+                </div>
+              </dl>
+              {taxConfirmed && tax.collected === false && <p>{t("price.taxOnDelivery")}</p>}
+            </details>
+            <p className="text-xs text-ink-dim">{t("market.estimateOnly")}</p>
+          </div>
+        )}
+    </section>
+  );
 }
 
 export function CartDeliveryEstimate({ items, shop, currency }: { items: CartItem[]; shop?: string; currency: string }) {
@@ -64,15 +102,22 @@ export function CartDeliveryEstimate({ items, shop, currency }: { items: CartIte
   const { country } = useShopping();
   const lines: ShippingQuoteLine[] = items.map((item) => ({ productId: item.productId, variantId: item.variant_id, quantity: item.qty }));
   const subtotal = items.reduce((total, item) => total + item.price_cents * item.qty, 0);
-  const quote = useShippingQuote({ country, shop, lines, revision: `${currency}:${subtotal}` });
-  const quoteData = quote.isCurrent && quote.data?.currency === currency && hasKnownShippingFee(quote.data.shipping_fee_cents) && hasKnownTaxQuote(quote.data.tax) ? quote.data : undefined;
+  const quote = useShippingQuote({ country, shop, lines, currency, revision: `${currency}:${subtotal}` });
+  const quoteData = quote.isCurrent && hasServerQuoteId(quote.data?.quote_id)
+    && quote.data?.currency === currency && quote.data.subtotal_cents === subtotal
+    && hasKnownShippingFee(quote.data.shipping_fee_cents) ? quote.data : undefined;
   return <div className="mt-4 border-t border-line pt-4 text-sm">
     {!country ? <p className="text-ink-dim" role="status">{t("market.deliveryHint")}</p>
       : !quote.isCurrent && !quote.isError ? <p className="text-ink-dim" role="status">{t("common.loading")}</p>
-      : quote.isError || !quoteData ? <div role="alert" data-status={isShippingUnavailableError(quote.error) ? "destination-unavailable" : "quote-unavailable"} data-quote-reason={isShippingUnavailableError(quote.error) ? "shipping-unavailable" : undefined}><p className="text-err">{isShippingUnavailableError(quote.error) && quote.error instanceof Error ? quote.error.message : t("market.quoteError")}</p><button type="button" className="mt-2 underline" onClick={() => quote.refetch()}>{t("common.retry")}</button></div>
+      : quote.isError || !quoteData ? <div role="alert" data-status={isShippingUnavailableError(quote.error) ? "destination-unavailable" : "quote-unavailable"} data-quote-reason={isShippingUnavailableError(quote.error) ? "shipping-unavailable" : undefined}>
+            <p className="text-err">{t(isShippingUnavailableError(quote.error) ? "market.destinationUnavailable" : "market.quoteError")}</p>
+            {!isShippingUnavailableError(quote.error) && <button type="button" className="min-h-11 underline" onClick={() => quote.refetch()}>{t("common.retry")}</button>}
+          </div>
           : <div className="space-y-1 text-ink-dim" aria-live="polite">
             <div className="flex justify-between gap-3"><span>{t("policy.shipping")}</span><strong className="text-ink">{money(quoteData.shipping_fee_cents, quoteData.currency)}</strong></div>
-            {quoteData.tax?.collected === false && <p className="text-xs">{t("price.taxOnDelivery")}</p>}
+            {!hasKnownTaxQuote(quoteData.tax)
+              ? <p className="text-xs">{t("offers.tax")} · {t("offers.notQuoted")}</p>
+              : quoteData.tax?.collected === false && <p className="text-xs">{t("price.taxOnDelivery")}</p>}
             <p className="text-xs">{t("market.estimateOnly")}</p>
           </div>}
   </div>;

@@ -5,6 +5,16 @@ import type { MarketplaceProductsParams } from "./types";
 import { session } from "./session";
 
 // ---------- 商品 / 分类 ----------
+export function useSellerShop(shop: string | undefined, lang: string) {
+  // The cart represents the platform as an empty slug. Its public shop uses "platform".
+  const slug = shop === "" || shop === "self" ? "platform" : shop;
+  return useQuery({
+    queryKey: ["product-seller-shop", slug, lang],
+    queryFn: () => shopApi.getShop(slug!),
+    enabled: Boolean(slug), staleTime: 60_000, retry: false,
+  });
+}
+
 export const useMarketplaceProducts = (params?: MarketplaceProductsParams, enabled = true) =>
   useQuery({ queryKey: ["marketplace-products", currentLang(), params ?? {}],
     queryFn: () => shopApi.getMarketplaceProducts(params), enabled, staleTime: 0, retry: false });

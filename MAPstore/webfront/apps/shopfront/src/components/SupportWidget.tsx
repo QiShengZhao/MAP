@@ -31,10 +31,10 @@ export function SupportWidget(){
  useEffect(()=>{if(!open)return;const d=dialog.current;if(!d)return;const previous=document.activeElement as HTMLElement;d.showModal();const old=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{d.close();document.body.style.overflow=old;if(previous?.isConnected)previous.focus();else trigger.current?.focus();};},[open]);
  useEffect(()=>{const viewport=window.visualViewport;if(!open||!viewport)return;const resize=()=>{dialog.current?.style.setProperty('--support-vh',`${viewport.height}px`);dialog.current?.style.setProperty('--support-vtop',`${viewport.offsetTop}px`);};resize();viewport.addEventListener('resize',resize);viewport.addEventListener('scroll',resize);return()=>{viewport.removeEventListener('resize',resize);viewport.removeEventListener('scroll',resize);};},[open]);
  const login=()=>{try{sessionStorage.setItem('map.support.pending-target',params.toString()||'support=platform');}catch{}navigate('/account');};
- const inFlow = cartOpen || location.pathname === '/cart' || location.pathname === '/checkout';
+ const inFlow = cartOpen || /^\/(cart|checkout|product\/[^/]+)\/?$/.test(location.pathname);
  const history=()=>change({support:'history'});const choose=(id:string)=>change({support:'history',supportTicket:id});
  return <>
-  <HeaderTool inFlow={inFlow}>
+  <HeaderTool inFlow={cartOpen}>
   <button ref={trigger} className="support-launch" title={copy.platform} data-support-placement={inFlow?'flow':'floating'} onClick={()=>change({support:'platform'})} aria-label={copy.platform} aria-haspopup="dialog"><MessageCircle size={22}/><span>{copy.platform}</span>{Boolean(list.data?.unread_count)&&<b aria-label={copy.unread}>{Math.min(list.data!.unread_count,99)}</b>}</button>
   </HeaderTool>
   {open&&<dialog ref={dialog} className="support-dialog" aria-labelledby="support-heading" onCancel={e=>{e.preventDefault();close();}} onClick={e=>{if(e.target===e.currentTarget){const r=e.currentTarget.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();}}}>
