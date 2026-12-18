@@ -163,12 +163,9 @@ function ProductGridWithCompare({ items }: { items: Product[] }) {
 
 export function ShopPage() {
   const { t } = useI18n();
-  useSeo({
-    title: t("nav.shop"),
-    description: t("seo.desc"),
-  });
   const [params] = useSearchParams();
   const { data, isLoading, isError, refetch } = useMarketplaceProducts(catalogParams(params));
+  useSeo({ title: t("nav.shop"), noindex: isLoading || isError || !data?.items.length });
   return (
     <Container className="marketplace-catalog-page catalog-listing">
       <Breadcrumbs items={[{ label: t("nav.shop") }]} />
@@ -198,17 +195,20 @@ export function CategoryPage() {
   const { data: cats, isLoading: categoriesLoading, isError: categoriesError, refetch: retryCategories } = useCategories();
   const cat = cats?.find((c) => c.slug === slug || c.id === slug);
   const childCategories = (cats ?? []).filter((category) => category.parent_id === cat?.id);
+  const { data, isLoading, isError, refetch } = useMarketplaceProducts(cat ? { ...catalogParams(categoryParams), category: cat.id } : undefined,
+    !categoriesLoading && Boolean(cat));
   useSeo({
     title: cat?.name ?? t("nav.shop"),
     description: cat?.description ?? t("seo.desc"),
+    noindex: !cat || categoriesLoading || categoriesError || isLoading || isError || !data
+      || (!data.items.length && !childCategories.length),
+    canonical: cat && pageUrl(`/c/${encodeURIComponent(cat.slug || cat.id)}`),
     jsonLd: buildBreadcrumbLd([
       { label: t("nav.home"), to: "/" },
       { label: t("nav.shop"), to: "/shop" },
       { label: cat?.name ?? slug ?? "" },
     ]),
   });
-  const { data, isLoading, isError, refetch } = useMarketplaceProducts(cat ? { ...catalogParams(categoryParams), category: cat.id } : undefined,
-    !categoriesLoading && Boolean(cat));
   if (categoriesError) {
     return <Container className="py-16"><RetryableErrorState title={t("common.loadError")} hint={t("search.manualRecovery")} onRetry={() => retryCategories()} /></Container>;
   }
@@ -328,21 +328,29 @@ export function ProductPage() {
   useEffect(() => { setQty(1); }, [p?.id]);
   useEffect(() => { if (p?.id) shoppingStore.view({ id: p.id }); }, [p?.id]);
 
-  useSeo({
-    title: p?.name,
-    description: p?.description,
-    image: p?.image_url,
+  const productUrl = p?.id && p.name?.trim() && !isLoading && !isError
+    && !requestedVariantUnavailable && !combinationUnavailable && (!hasVariants || selectedVariant)
+    ? pageUrl(`/product/${encodeURIComponent(p.slug || p.id)}`) : undefined;
+  const productLd = p && productUrl && buildProductLd({ ...p, rating: reviewFeed?.summary }, productUrl, selectedVariant, lang);
+  useSeo(p && productUrl && productLd ? {
+    title: p.name,
+    description: p.description,
+    canonical: productUrl,
+    noindex: !productLd.offers,
+    image: variantGallery(p, selectedVariant)[0],
     type: "product",
-    jsonLd: p
-      ? [
-          buildProductLd(p, pageUrl(`/product/${encodeURIComponent(p.slug || p.id)}`)),
-          buildBreadcrumbLd([
-            { label: t("nav.home"), to: "/" },
-            { label: t("nav.shop"), to: "/shop" },
-            { label: p.name },
-          ]),
-        ]
-      : undefined,
+    jsonLd: [
+      productLd,
+      buildBreadcrumbLd([
+        { label: t("nav.home"), to: "/" },
+        { label: t("nav.shop"), to: "/shop" },
+        { label: p.name },
+      ]),
+    ],
+  } : {
+    title: isLoading ? t("common.loading") : isError && !(error instanceof ShopApiError && error.status === 404)
+      ? t("common.loadError") : t("common.notFound"),
+    noindex: true,
   });
 
   const imgs = combinationUnavailable || requestedVariantUnavailable ? [] : variantGallery(p, selectedVariant);
@@ -1593,17 +1601,14 @@ export function SearchPage() {
     { page: 1, sort: "rating", limit: 8, currency: params.get("currency") || "USD" },
     noExactMatch && !(data?.suggestions?.length),
   );
+  const { consent } = useAnalyticsConsent();
+  const { key } = useLocation();
+  const trackedSearch = useRef("");
   useEffect(() => {
-    // 等列表回来再报，才能带上 results_count。未知用后端默认 -1；
-    // 0 是「零命中」，必须等 total 到了才能写。
-    if (!q || isLoading || !data) return;
-    trackShopEvent("search", {
-      query: q,
-      results_count: data.total,
-      intent_conditions: intent.conditions.map((condition) => ({ kind: condition.kind, value: condition.value })),
-      catalog_fallback: data.fallback === true,
-    });
-  }, [q, isLoading, data]);
+    if (consent !== "granted" || !q || isLoading || isError || !data || trackedSearch.current === key) return;
+    trackedSearch.current = key;
+    trackShopEvent("search", { results_count: data.total });
+  }, [consent, key, q, isLoading, isError, data]);
   const editQuery = (query: string, conditions: DiscoveryCondition[] = []) => {
     setHistory({ query, conditions });
     const updated = new URLSearchParams(params);
@@ -1850,7 +1855,7 @@ export function OrderDetailPage() {
     retry: false,
   });
 
-  useSeo({ title: order.data ? `#${order.data.order_no}` : t("order.details"), noindex: true });
+  useSeo({ title: t("order.details"), noindex: true });
 
   const refresh = async () => {
     await Promise.all([

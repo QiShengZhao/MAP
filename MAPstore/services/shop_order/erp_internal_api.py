@@ -38,6 +38,7 @@ from MAPstore.runtime.internal_service_auth import (
 from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
 from MAPstore.runtime.catalog_client import CommerceCatalogClient as CatalogClient, catalog_client
 from MAPstore.services.shop_order import order_statemachine as osm
+from MAPstore.services.shop_order.commerce_signal import analytics_environment
 from MAPstore.backend.platform_services.shop_settlement import (
     apply_payout_webhook, income_report, request_payout, seller_balance,
     settle_payout,
@@ -1620,7 +1621,7 @@ async def merchant_funnel(
             AnalyticsEvent.source == "shopfront",
             AnalyticsEvent.source_version == "shopfront:merchant-consent-v2",
             AnalyticsEvent.consent == "granted",
-            AnalyticsEvent.env == getattr(settings, "ENV", "prod"),
+            AnalyticsEvent.env == analytics_environment(),
             AnalyticsEvent.event.in_(
                 ("product_view", "add_to_cart", "begin_checkout", "payment_redirect")),
             AnalyticsEvent.occurred_at >= start,

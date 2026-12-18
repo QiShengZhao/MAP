@@ -1,118 +1,113 @@
 import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import { SITE } from "./site";
-import { setMeta, setLink, setJsonLd, clearManagedJsonLd } from "./meta";
 import { useI18n } from "@/i18n";
+import { canonicalUrl, imageUrl, pageUrl, SITE } from "./site";
+import { setMeta, removeMeta, setLink, removeLink, setJsonLd, clearManagedJsonLd } from "./meta";
 
 export interface SeoProps {
-  /** 页面标题（将追加「 · MAP Shop」后缀）；省略则用站点默认标题 */
   title?: string;
-  /** 页面描述；省略则用站点默认描述 */
   description?: string;
-  /** 社交分享图 URL；省略则用站点默认图 */
   image?: string;
-  /** OG 类型：website / article / product */
   type?: "website" | "article" | "product";
-  /** 是否禁止索引（购物车/结账/账户等） */
   noindex?: boolean;
-  /** 自定义 canonical；省略则由 pathname 推导 */
   canonical?: string;
-  /** 页面级 JSON-LD（会与全局 org/website 共存） */
   jsonLd?: Record<string, unknown> | Record<string, unknown>[];
 }
 
-/**
- * 在 SPA 路由切换时动态设置 <title>、meta、OG/Twitter、canonical 与页面级 JSON-LD。
- * 全局 Organization / WebSite 结构化数据由 <GlobalSeo /> 单独、持久注入。
- */
+const privateRoute = /^\/(account|cart|checkout|orders|search|compare|refer|messages|catalog-admin|email-preferences|wishlist)(\/|$)/i;
+
+function head(title: string, description: string, lang: string, canonical?: string, props?: SeoProps) {
+  const locale = new Intl.Locale(lang).maximize();
+  const image = imageUrl(props?.image) ?? SITE.image;
+  document.title = title;
+  setMeta({ name: "description", content: description });
+  setMeta({ name: "robots", content: canonical ? "index,follow" : "noindex,nofollow" });
+  if (canonical) {
+    setLink("canonical", canonical);
+    setMeta({ property: "og:url", content: canonical });
+  } else {
+    removeLink("canonical");
+    removeMeta({ property: "og:url" });
+  }
+  setMeta({ property: "og:site_name", content: SITE.name });
+  setMeta({ property: "og:title", content: title });
+  setMeta({ property: "og:description", content: description });
+  setMeta({ property: "og:type", content: props?.type ?? "website" });
+  setMeta({ property: "og:locale", content: locale.language + "_" + locale.region });
+  setMeta({ property: "og:image", content: image });
+  setMeta({ name: "twitter:card", content: "summary_large_image" });
+  setMeta({ name: "twitter:title", content: title });
+  setMeta({ name: "twitter:description", content: description });
+  setMeta({ name: "twitter:image", content: image });
+  clearManagedJsonLd();
+  if (props?.jsonLd) {
+    const blocks = Array.isArray(props.jsonLd) ? props.jsonLd : [props.jsonLd];
+    blocks.forEach((data, i) => setJsonLd(`seo-ld-${i}`, { "@context": "https://schema.org", ...data }, true));
+  }
+}
+
 export function useSeo(props: SeoProps = {}): void {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const { lang, t } = useI18n();
+  const preview = typeof window !== "undefined" && !!window.__MAP_STOREFRONT_PREVIEW__;
+  const noindex = props.noindex || privateRoute.test(pathname) || preview;
+  const canonical = noindex ? undefined : canonicalUrl(pathname, search, props.canonical);
+  const title = props.title?.trim() ? `${props.title.trim()} · ${SITE.name}` : t("seo.title");
+  const description = props.description?.trim().replace(/\s+/g, " ") || t("seo.desc");
   const jsonLdKey = JSON.stringify(props.jsonLd ?? null);
 
   useEffect(() => {
-    const title = props.title ? `${props.title} · ${SITE.name}` : t("seo.title");
-    const pageUrl = `${SITE.url}${SITE.basePath}${pathname}`;
-    const canonical = props.canonical ?? pageUrl;
-    const desc = props.description ?? t("seo.desc");
-    const img = props.image ?? SITE.image;
-    const ogType =
-      props.type === "article" ? "article" : props.type === "product" ? "product" : "website";
-
-    document.title = title;
-
-    setMeta({ name: "description", content: desc });
-    setMeta({ name: "robots", content: props.noindex ? "noindex,nofollow" : "index,follow" });
-    setLink("canonical", canonical);
-
-    setMeta({ property: "og:site_name", content: SITE.name });
-    setMeta({ property: "og:title", content: title });
-    setMeta({ property: "og:description", content: desc });
-    setMeta({ property: "og:type", content: ogType });
-    setMeta({ property: "og:url", content: canonical });
-    setMeta({ property: "og:locale", content: lang.replace("-", "_") });
-    if (img) setMeta({ property: "og:image", content: img });
-
-    setMeta({ name: "twitter:card", content: "summary_large_image" });
-    setMeta({ name: "twitter:title", content: title });
-    setMeta({ name: "twitter:description", content: desc });
-    if (img) setMeta({ name: "twitter:image", content: img });
-    if (SITE.twitter) setMeta({ name: "twitter:site", content: SITE.twitter });
-
-    // 仅替换「本页」托管的 JSON-LD，保留全局 org/website
-    clearManagedJsonLd();
-    const ld = props.jsonLd;
-    if (ld) {
-      const arr = Array.isArray(ld) ? ld : [ld];
-      arr.forEach((d, i) =>
-        setJsonLd(`seo-ld-${i}`, { "@context": "https://schema.org", ...d }, true),
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    pathname,
-    props.title,
-    props.description,
-    props.image,
-    props.type,
-    props.noindex,
-    props.canonical,
-    jsonLdKey,
-    lang,
-  ]);
+    head(title, description, lang, canonical, canonical ? props : undefined);
+    // Lazy routes, redirects and the messages drawer can mount without a page hook.
+    // Never leave a previous product's image, URL or structured data behind.
+    return () => head(t("seo.title"), t("seo.desc"), lang);
+  }, [title, description, lang, t, canonical, props.image, props.type, jsonLdKey]);
 }
 
-/**
- * 全局结构化数据：Organization + 带站点搜索动作的 WebSite。
- * 渲染一次、跨路由常驻（不使用 data-seo 标记，故不会被 useSeo 清除）。
- */
+// The catalog server may inject anonymous Organization and home breadcrumb
+// blocks into /store/. Reuse its configured organization, not the old breadcrumb.
+function adoptOrganization() {
+  let organization: Record<string, unknown> = {};
+  for (const node of document.head.querySelectorAll<HTMLScriptElement>('script[type="application/ld+json"]')) {
+    if (node.id && node.id !== "seo-org") continue;
+    try {
+      const data = JSON.parse(node.textContent || "");
+      if (data?.["@type"] === "Organization") {
+        organization = data;
+        if (!node.id) node.remove();
+      } else if (data?.["@type"] === "BreadcrumbList" && data.itemListElement?.length === 1) {
+        node.remove();
+      }
+    } catch { /* Ignore unrelated scripts. */ }
+  }
+  return organization;
+}
+
 export function GlobalSeo(): null {
+  const { lang, t } = useI18n();
   useEffect(() => {
-    const home = `${SITE.url}${SITE.basePath}/`;
+    const home = pageUrl("/");
     setJsonLd("seo-org", {
+      ...adoptOrganization(),
       "@context": "https://schema.org",
       "@type": "Organization",
       name: SITE.name,
       url: home,
-      logo: `${SITE.url}${SITE.basePath}/favicon.svg`,
-      sameAs: [
-        "https://www.instagram.com/mapshop",
-        "https://www.tiktok.com/@mapshop",
-        "https://www.pinterest.com/mapshop",
-      ],
+      logo: pageUrl("/favicon.svg"),
     });
     setJsonLd("seo-website", {
       "@context": "https://schema.org",
       "@type": "WebSite",
       name: SITE.name,
       url: home,
+      inLanguage: lang,
       potentialAction: {
         "@type": "SearchAction",
-        target: `${SITE.url}${SITE.basePath}/search?q={search_term_string}`,
+        target: `${pageUrl("/search")}?q={search_term_string}`,
         "query-input": "required name=search_term_string",
       },
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    head(t("seo.title"), t("seo.desc"), lang);
+  }, [lang, t]);
   return null;
 }

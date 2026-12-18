@@ -197,7 +197,7 @@ export function ProductCard({ p, searchQuery, shop, preview = false }: {
   const lowStock = p.in_stock && p.stock != null && p.stock > 0 && p.stock <= 10;
   const needsOptions = p.has_variants || p.variants?.length || p.sale_policy?.custom_fields?.length;
   const trackProductClick = () => {
-    if (searchQuery) trackShopEvent("search_click", { query: searchQuery, product_id: p.id });
+    if (searchQuery) trackShopEvent("search_click", { product_id: p.id });
   };
   return (
     <article dir="auto" className="marketplace-product-card card-surface">

@@ -62,8 +62,10 @@ try {
   const searchContent = await page.locator("main").innerText();
   check("search route renders result content containing the submitted query", searchContent.includes("isolated home search"), { fatal: false });
   await open(page);
+  // DOMContentLoaded can precede the theme response and React's HomeSections mount.
+  await page.locator(".marketplace-discovery-links").waitFor({ state: "visible" });
   const links = await page.locator(".marketplace-discovery-links a").evaluateAll(nodes => nodes.map(node => node.getAttribute("href")));
-  check("discovery links are real internal destinations", links.length === 3 && links.every(href => href && href.startsWith("/")));
+  check("discovery links are real internal destinations", links.length === 3 && links.every(href => href && href.startsWith("/store/") && !href.includes("shop=")));
 
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page);

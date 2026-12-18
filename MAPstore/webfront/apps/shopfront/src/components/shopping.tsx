@@ -1,14 +1,16 @@
 import { STORE_SLUG } from "@/lib/single-store";
 import { Link } from "react-router-dom";
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { ChevronDown, MapPin, RotateCw, Truck } from "lucide-react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useI18n } from "@/i18n";
 import { shopApi } from "@/api/client";
 import { useSavedSearchMutations, useSavedSearches, useSession } from "@/api/hooks";
 import { useShippingQuote, type ShippingQuoteLine } from "@/api/shipping-quote";
 import { shoppingStore, useShopping, normalizeSavedSearch } from "@/state/shopping";
-import type { CartItem } from "@/api/types";
+import { recommendProducts } from "@/lib/recommendations";
+import { useCart } from "@/state/cart";
+import type { CartItem, Category, Product } from "@/api/types";
 import { ProductCard, Skeleton } from "./ui";
 import { money } from "@/lib/format";
 import { localizedMarkets } from "@/i18n/markets";
@@ -125,15 +127,47 @@ export function CartDeliveryEstimate({ items, currency }: { items: CartItem[]; c
   </div>;
 }
 
-export function RecentlyViewed() {
+export function RecentlyViewed({ candidates, categories }: { candidates: Product[]; categories: Category[] }) {
   const { t, lang } = useI18n();
   const { recent } = useShopping();
-  const results = useQueries({ queries: recent.map(ref => ({ queryKey: ["product", ref.id, STORE_SLUG, lang], queryFn: () => shopApi.getProduct(ref.id, STORE_SLUG), staleTime: 60_000, retry: false })) });
-  if (!recent.length) return null;
-  return <section className="marketplace-shelf" aria-label={t("market.recent")}>
-    <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-xl font-semibold">{t("market.recent")}</h2><button className="text-sm link-action" onClick={() => shoppingStore.clearRecent()}>{t("market.clear")}</button></div>
-    <p className="mb-4 text-xs text-ink-dim">{t("market.localOnly")}</p>
-    <div className="marketplace-products">{results.map((result, i) => result.data ? <ProductCard key={recent[i].id} p={result.data} /> : result.isLoading ? <Skeleton key={i} className="h-72" /> : <div key={i} className="rounded-lg border border-line p-4 text-sm"><p>{t("common.loadError")}</p><button className="mt-2 underline" onClick={() => result.refetch()}>{t("common.retry")}</button></div>)}</div>
+  const { items } = useCart();
+  const ids = recent.map(ref => ref.id);
+  const history = useQuery({
+    queryKey: ["recent-cards", STORE_SLUG, lang, ids],
+    queryFn: ({ signal }) => shopApi.getProductCards(ids, signal),
+    enabled: ids.length > 0, gcTime: 0, retry: false,
+  });
+  if (!ids.length) return null;
+  const cards = history.data ?? [];
+  const picks = history.isError ? [] : recommendProducts(cards, candidates, categories, items.map(item => item.productId));
+  const clearHistory = () => {
+    shoppingStore.clearRecent();
+    document.getElementById("shop-main")?.focus({ preventScroll: true });
+  };
+  const paired = picks.length > 0 && picks.length + cards.length <= 6;
+  const columns = paired ? { "--picks": picks.length, "--recent": cards.length,
+    "--picks-width": picks.length + "fr", "--recent-width": cards.length + "fr" } as CSSProperties : undefined;
+  return <section className="marketplace-shelf home-history" data-recent data-paired={paired || undefined}
+    style={columns} aria-label={t("market.recent")} aria-busy={history.isLoading}>
+    {picks.length > 0 && <>
+      <h2 className="home-recommend-title">{t("home.recommended")}</h2>
+      <div className="marketplace-products" data-recommendations>{picks.map(p => <ProductCard key={p.id} p={p} />)}</div>
+    </>}
+    <div className="home-history-heading">
+      <div>
+        <h2>{t("market.recent")}</h2>
+        <p className="text-ink-dim">{t("market.localOnly")}</p>
+      </div>
+      <button type="button" className="link-action" onClick={clearHistory}>{t("market.clear")}</button>
+    </div>
+    {history.isLoading ? <div className="marketplace-products" role="status" aria-label={t("common.loading")}>
+      {ids.map(id => <Skeleton key={id} className="h-72" />)}
+    </div> : history.isError ? <div role="alert" className="marketplace-state">
+      <p>{t("common.loadError")}</p>
+      <button className="btn-outline mt-3" onClick={() => history.refetch()}>{t("common.retry")}</button>
+    </div> : cards.length ? <div className="marketplace-products" data-recent-products>
+      {cards.map(p => <ProductCard key={p.id} p={p} />)}
+    </div> : <p role="status">{t("common.empty")}</p>}
   </section>;
 }
 

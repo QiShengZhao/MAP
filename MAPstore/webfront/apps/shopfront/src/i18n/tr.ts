@@ -1,5 +1,7 @@
 // tr 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const tr: Record<string, string> = {
+  "a11y.skipToContent": "Ana içeriğe geç",
+  "home.recommended": "Son görüntülediğin ürünlere göre öneriler",
   "wishlist.syncFailed": "Bazı ürünler yalnızca bu cihazda kayıtlı. Hesabınızla eşitlemeyi yeniden deneyin.",
   "brand.01.eyebrow": "Yaşayan evler için parçalar",
   "brand.01.title": "Günün küçük anlarına özen katın.",

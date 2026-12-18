@@ -1,5 +1,5 @@
 import { CartGroupHeading, CartLines } from "./cart-lines";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { NavLink, useHref, useLocation, useNavigate } from "react-router-dom";
 import { SmartLink } from "@/router/SmartLink";
 import { useI18n, type Lang } from "@/i18n";
@@ -14,7 +14,9 @@ import { Container } from "./ui";
 import { DepartmentIcon } from "./DepartmentIcon";
 import { DestinationPicker } from "./shopping";
 import { ChevronDown, Globe2, Heart, Home, LayoutGrid, Menu, ArrowRight, Search, ShoppingCart, UserRound, X } from "lucide-react";
+import { isolateDialog, tabStops, useStickyOffsets } from "./accessibility";
 import "@/styles/navigation.css";
+import "@/styles/accessibility.css";
 
 function BrandMark({ className }: { className?: string }) {
   return (
@@ -91,21 +93,49 @@ function MegaMenu() {
   const [open, setOpen] = useState(false);
   const [activeId, setActiveId] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
+  const enterList = useRef(false);
+  const focusFirstDepartment = () => menuRef.current?.querySelector<HTMLElement>("#market-departments :is(a, button)")?.focus();
   const { key } = useLocation();
   useEffect(() => { setOpen(false); }, [key]);
+  useLayoutEffect(() => {
+    if (!open) enterList.current = false;
+    if (!open || isLoading || !enterList.current) return;
+    focusFirstDepartment();
+    enterList.current = false;
+  }, [open, isLoading]);
   const parents = (cats ?? []).filter((category) => !category.parent_id);
   const active = parents.find((category) => category.id === activeId) ?? parents[0];
   const children = (cats ?? []).filter((category) => category.parent_id === active?.id);
   return (
-    <div ref={menuRef} className="relative" onPointerEnter={e => { if (e.pointerType === "mouse") setOpen(true); }} onPointerLeave={e => { if (e.pointerType === "mouse") setOpen(false); }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOpen(false); }} onKeyDown={e => { if (e.key === "Escape") { setOpen(false); menuRef.current?.querySelector("button")?.focus(); } }}>
-      <button type="button" className="nav-link font-semibold" aria-expanded={open} aria-controls="market-departments" onClick={event => setOpen(v => event.detail > 0 || !v)}>
+    <div ref={menuRef} className="relative"
+      onPointerEnter={e => { if (e.pointerType === "mouse") setOpen(true); }}
+      onPointerLeave={e => {
+        if (e.pointerType === "mouse" && !e.currentTarget.querySelector("#market-departments :focus-visible")) setOpen(false);
+      }}
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOpen(false); }}
+      onKeyDown={e => {
+        if (open && e.key === "Escape") {
+          e.preventDefault();
+          setOpen(false);
+          menuRef.current?.querySelector("button")?.focus();
+        }
+      }}>
+      <button type="button" className="nav-link font-semibold" aria-expanded={open}
+        aria-controls="market-departments"
+        onKeyDown={event => {
+          if (event.key !== "ArrowDown") return;
+          event.preventDefault();
+          if (open && !isLoading) focusFirstDepartment();
+          else { enterList.current = true; setOpen(true); }
+        }}
+        onClick={event => setOpen(v => event.detail > 0 || !v)}>
         <LayoutGrid size={17} className="me-2" aria-hidden="true" />
         {t("nav.categories")}
         <svg viewBox="0 0 20 20" className="ml-1 h-3.5 w-3.5 fill-current">
           <path d="M5 7l5 5 5-5z" />
         </svg>
       </button>
-      {open && (
+      {open ? (
         <div id="market-departments" className="absolute start-0 top-full z-50 grid h-[min(520px,calc(100dvh-140px))] w-[760px] max-w-[90vw] grid-cols-[280px_1fr] overflow-hidden rounded-2xl border border-line bg-white shadow-lift animate-fadeIn">
           <div className="overflow-y-auto border-r border-line bg-action-50/40 p-2">
             <div className="px-3 pb-2 pt-2 text-xs font-semibold uppercase tracking-widest text-ink-faint">{t("nav.categories")}</div>
@@ -137,7 +167,7 @@ function MegaMenu() {
             </>}
           </div>
         </div>
-      )}
+      ) : <div id="market-departments" hidden />}
     </div>
   );
 }
@@ -163,7 +193,7 @@ function LanguageSwitcher() {
 function HeaderActions({ checkout }: { checkout: boolean }) {
   const { t } = useI18n();
   const { count } = useCart();
-  const { openCart } = useUI();
+  const { openCart, cartOpen } = useUI();
   const [bump, setBump] = useState(false);
   const prevCount = useRef(count);
   useEffect(() => {
@@ -182,7 +212,9 @@ function HeaderActions({ checkout }: { checkout: boolean }) {
       {!checkout && <>
         <SmartLink to="/wishlist" className="shop-icon hidden lg:flex" aria-label={t("wishlist.title")} title={t("wishlist.title")}><Heart size={20} aria-hidden="true" /></SmartLink>
         <SmartLink to="/account" className="shop-icon hidden lg:flex" aria-label={t("nav.account")} title={t("nav.account")}><UserRound size={20} aria-hidden="true" /></SmartLink>
-        <button type="button" onClick={openCart} className="shop-icon relative flex" aria-label={t("nav.cart")} title={t("nav.cart")} aria-controls="cart-drawer">
+        <button type="button" onClick={event => { event.currentTarget.focus(); openCart(); }} aria-haspopup="dialog"
+          aria-expanded={cartOpen} aria-controls={cartOpen ? "cart-drawer" : undefined}
+          className="shop-icon relative flex" aria-label={t("nav.cart")} title={t("nav.cart")}>
           <ShoppingCart size={20} aria-hidden="true" />
           {count > 0 && (
             <span className={cn("absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-action-600 px-1 text-[11px] font-semibold text-white", bump && "cart-bump")}>
@@ -195,24 +227,62 @@ function HeaderActions({ checkout }: { checkout: boolean }) {
   );
 }
 
-function MobileNav({ categoriesFirst, onClose }: { categoriesFirst: boolean; onClose: () => void }) {
+function useDialogFocus(open: boolean, close: () => void, fallbackFocusRef?: RefObject<HTMLElement | null>) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    dialogRef.current?.querySelector("button")?.focus();
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { onClose(); return; }
-      if (event.key !== "Tab") return;
-      const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>("a[href],button:not([disabled]),input,select:not([disabled])") ?? []).filter(el => el.getClientRects().length);
-      const first = controls[0], last = controls[controls.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    const release = isolateDialog(dialog);
+    const focusClose = () => closeRef.current?.focus({ preventScroll: true });
+    const containFocus = (event: FocusEvent) => {
+      if (!dialog.contains(event.target as Node)) focusClose();
     };
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const controls = tabStops(dialog);
+      const first = controls[0], last = controls[controls.length - 1];
+      if (!dialog.contains(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    };
+    const restoreFocus = () => {
+      const trigger = previousFocus.current;
+      if (trigger?.isConnected && !trigger.closest('[inert],[hidden],[aria-hidden="true"]') && !trigger.matches(":disabled")) {
+        trigger.focus();
+        if (trigger !== document.body && document.activeElement === trigger) return;
+      }
+      const fallback = fallbackFocusRef?.current ?? document.getElementById("shop-main");
+      if (fallback?.isConnected) fallback.focus();
+    };
+    document.addEventListener("focusin", containFocus);
     document.addEventListener("keydown", keydown);
-    return () => { document.body.style.overflow = overflow; document.removeEventListener("keydown", keydown); previous?.focus(); };
-  }, [onClose]);
+    focusClose();
+    return () => {
+      document.removeEventListener("focusin", containFocus);
+      document.removeEventListener("keydown", keydown);
+      release();
+      document.body.style.overflow = overflow;
+      restoreFocus();
+      previousFocus.current = null;
+    };
+  }, [open, close, fallbackFocusRef]);
+  return { dialogRef, closeRef };
+}
+
+function MobileNav({ categoriesFirst, onClose }: { categoriesFirst: boolean; onClose: () => void }) {
+  const { dialogRef, closeRef } = useDialogFocus(true, onClose);
   const { t } = useI18n();
   const { data: cats, isLoading, isError, refetch } = useCategories();
   const links = [
@@ -252,12 +322,12 @@ function MobileNav({ categoriesFirst, onClose }: { categoriesFirst: boolean; onC
     </nav>
   );
   return (
-    <div id="shop-menu" className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label={t(categoriesFirst ? "nav.categories" : "nav.menu")}>
+    <div ref={dialogRef} id="shop-menu" className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label={t(categoriesFirst ? "nav.categories" : "nav.menu")}>
       <div className="absolute inset-0 bg-ink/40" onClick={onClose} />
-      <div ref={dialogRef} className="relative h-full w-[85%] max-w-sm overflow-y-auto overscroll-contain bg-white p-5 shadow-lift">
+      <div className="relative h-full w-[85%] max-w-sm overflow-y-auto overscroll-contain bg-white p-5 shadow-lift">
         <div className="flex items-center justify-between">
           <Logo />
-          <button type="button" onClick={onClose} className="shop-icon flex" aria-label={t("common.close")}><X size={21} aria-hidden="true" /></button>
+          <button ref={closeRef} type="button" onClick={onClose} className="shop-icon flex" aria-label={t("common.close")}><X size={21} aria-hidden="true" /></button>
         </div>
         <div className="divide-y divide-line">{categoriesFirst ? categories : primary}{categoriesFirst ? primary : categories}</div>
       </div>
@@ -265,12 +335,12 @@ function MobileNav({ categoriesFirst, onClose }: { categoriesFirst: boolean; onC
   );
 }
 
-function MobileBar({ onCategories }: { onCategories: () => void }) {
+function MobileBar({ expanded, onCategories }: { expanded: boolean; onCategories: () => void }) {
   const { t } = useI18n();
   return (
     <nav className="shop-bottom-nav" aria-label={t("nav.primary")}>
       <NavLink to="/" end><Home aria-hidden="true" />{t("nav.home")}</NavLink>
-      <button type="button" aria-haspopup="dialog" onClick={onCategories}><LayoutGrid aria-hidden="true" />{t("nav.categories")}</button>
+      <button type="button" aria-haspopup="dialog" aria-expanded={expanded} aria-controls={expanded ? "shop-menu" : undefined} onClick={event => { event.currentTarget.focus(); onCategories(); }}><LayoutGrid aria-hidden="true" />{t("nav.categories")}</button>
       <SmartLink to="/cart"><ShoppingCart aria-hidden="true" />{t("nav.cart")}</SmartLink>
       <SmartLink to="/account"><UserRound aria-hidden="true" />{t("nav.account")}</SmartLink>
     </nav>
@@ -282,8 +352,10 @@ export function Header() {
   const location = useLocation();
   const [mobile, setMobile] = useState<"menu" | "categories" | null>(null);
   const closeMenu = useCallback(() => setMobile(null), []);
-  useEffect(closeMenu, [closeMenu, location.key]);
+  useLayoutEffect(closeMenu, [closeMenu, location.key]);
   const checkout = /^\/checkout\/?$/.test(location.pathname);
+  const header = useRef<HTMLElement>(null);
+  useStickyOffsets(header, !checkout);
   const browsing = /^\/(?:shop|search|c\/[^/]+|sale|kits|wishlist|compare)?\/?$/.test(location.pathname);
   const [elevated, setElevated] = useState(false);
   useEffect(() => {
@@ -302,10 +374,10 @@ export function Header() {
   ];
   return (
     <>
-      <header className={cn("shop-header border-b border-line bg-white", checkout ? "checkout-header" : "sticky top-0 z-40", !checkout && elevated && "header-elevated")}>
+      <header ref={header} className={cn("shop-header border-b border-line bg-white", checkout ? "checkout-header" : "sticky top-0 z-40", !checkout && elevated && "header-elevated")}>
         <Container className="shop-nav">
           <div className="shop-brand">
-            {!checkout && <button type="button" className="shop-icon flex lg:hidden" onClick={() => setMobile("menu")} aria-haspopup="dialog" aria-label={t("nav.menu")}><Menu size={21} aria-hidden="true" /></button>}
+            {!checkout && <button type="button" className="shop-icon flex lg:hidden" onClick={event => { event.currentTarget.focus(); setMobile("menu"); }} aria-haspopup="dialog" aria-expanded={mobile === "menu"} aria-controls={mobile === "menu" ? "shop-menu" : undefined} aria-label={t("nav.menu")}><Menu size={21} aria-hidden="true" /></button>}
             <Logo />
           </div>
           {checkout ? <SmartLink to="/cart" className="checkout-cart-link" aria-label={t("cart.back")}>
@@ -323,7 +395,7 @@ export function Header() {
           </>}
         </Container>
       </header>
-      {browsing && <MobileBar onCategories={() => setMobile("categories")} />}
+      {browsing && <MobileBar expanded={mobile === "categories"} onCategories={() => setMobile("categories")} />}
       {mobile && <MobileNav categoriesFirst={mobile === "categories"} onClose={closeMenu} />}
     </>
   );
@@ -335,56 +407,13 @@ export function CartDrawer({ fallbackFocusRef }: { fallbackFocusRef?: RefObject<
   const { cartOpen, setCartOpen } = useUI();
   const navigate = useNavigate();
   const single = groups.length === 1 ? groups[0] : undefined;
-  const panelRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const previousFocus = useRef<HTMLElement | null>(null);
-  const restoreFocus = () => {
-    const trigger = previousFocus.current;
-    if (trigger?.isConnected && !trigger.hasAttribute("disabled") && trigger.getAttribute("aria-hidden") !== "true") {
-      trigger.focus();
-      if (document.activeElement === trigger) return;
-    }
-    const fallback = fallbackFocusRef?.current;
-    if (fallback?.isConnected) fallback.focus();
-  };
-  useEffect(() => {
-    if (!cartOpen) return;
-    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    window.requestAnimationFrame(() => closeRef.current?.focus());
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setCartOpen(false);
-        return;
-      }
-      if (event.key !== "Tab" || !panelRef.current) return;
-      const focusable = Array.from(panelRef.current.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"))
-        .filter((element) => !element.hasAttribute("hidden") && element.getAttribute("aria-hidden") !== "true");
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      restoreFocus();
-      previousFocus.current = null;
-    };
-  }, [cartOpen, fallbackFocusRef, setCartOpen]);
+  const close = useCallback(() => setCartOpen(false), [setCartOpen]);
+  const { dialogRef, closeRef } = useDialogFocus(cartOpen, close, fallbackFocusRef);
   if (!cartOpen) return null;
   return (
-    <div id="cart-drawer" className="cart-drawer-shell fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-labelledby="cart-drawer-title" data-cart-drawer>
+    <div ref={dialogRef} id="cart-drawer" className="cart-drawer-shell fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-labelledby="cart-drawer-title" data-cart-drawer>
       <div className="cart-drawer-scrim absolute inset-0" data-cart-drawer-backdrop onClick={() => setCartOpen(false)} />
-      <div ref={panelRef} className="cart-drawer-panel cart-drawer-enter relative flex h-full w-[92%] max-w-md flex-col bg-white">
+      <div className="cart-drawer-panel cart-drawer-enter relative flex h-full w-[92%] max-w-md flex-col bg-white">
         <div className="cart-drawer-header flex items-center justify-between border-b border-line p-5">
           <h3 id="cart-drawer-title" className="font-sans text-xl text-ink">{t("cart.title")}</h3>
           <button ref={closeRef} type="button" onClick={() => setCartOpen(false)} className="flex h-11 w-11 items-center justify-center rounded-full text-ink-dim hover:bg-action-50" aria-label={t("common.close")} data-cart-drawer-close="true">

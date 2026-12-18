@@ -25,7 +25,6 @@ export function AnalyticsConsentPreferences() {
   const panelRef = useRef<HTMLElement>(null);
   const entryRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
   const [restoreFocus, setRestoreFocus] = useState(false);
   const initialChoice = consent.consent === "unknown";
   const visible = open || (initialChoice && !dismissed);
@@ -36,25 +35,21 @@ export function AnalyticsConsentPreferences() {
       panelRef.current?.scrollIntoView({ block: "nearest" });
     }
   }, [open]);
-  const isFocusableTarget = (element: HTMLElement | null) => {
-    if (!element || !element.isConnected || element.hasAttribute("disabled")) return false;
-    const style = window.getComputedStyle(element);
-    const rect = element.getBoundingClientRect();
-    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
-  };
   useEffect(() => {
     if (visible || !restoreFocus) return;
-    const target = isFocusableTarget(triggerRef.current) ? triggerRef.current : entryRef.current;
-    if (isFocusableTarget(target)) target?.focus();
+    // This is non-modal. Do not pull the buyer out of a field they reached
+    // while the consent write was still pending.
+    if (document.activeElement === document.body && !entryRef.current?.closest("[inert]")) {
+      entryRef.current?.focus();
+    }
     setRestoreFocus(false);
   }, [visible, restoreFocus]);
   const choose = (next: "granted" | "denied") => {
+    titleRef.current?.focus({ preventScroll: true });
+    setRestoreFocus(true);
     writeDismissed(false);
     setDismissed(false);
-    void analyticsConsentStore.setConsent(next).then(result => {
-      if (result !== "unknown" && open) setRestoreFocus(true);
-      setOpen(false);
-    });
+    void analyticsConsentStore.setConsent(next).then(() => setOpen(false));
   };
   const continueWithoutAnalytics = () => {
     // This is deliberately not a consent receipt. It only suppresses the
@@ -70,8 +65,7 @@ export function AnalyticsConsentPreferences() {
   };
   return <>
     <HeaderTool>
-      <button ref={entryRef} type="button" className="analytics-consent-entry shop-icon flex" title={t("analytics.entry")} aria-label={t("analytics.entry")} aria-expanded={visible} aria-controls={visible ? "analytics-consent" : undefined} onClick={event => {
-        triggerRef.current = event.currentTarget;
+      <button ref={entryRef} type="button" className="analytics-consent-entry shop-icon flex" title={t("analytics.entry")} aria-label={t("analytics.entry")} aria-expanded={visible} aria-haspopup="dialog" aria-controls={visible ? "analytics-consent" : undefined} onClick={() => {
         if (open) titleRef.current?.focus();
         setOpen(true);
       }}>
@@ -79,7 +73,9 @@ export function AnalyticsConsentPreferences() {
       </button>
     </HeaderTool>
     {visible && <aside ref={panelRef} id="analytics-consent" className={`analytics-consent-panel${initialChoice ? " analytics-consent-panel--initial" : ""}`} aria-label={t("analytics.entry")} aria-labelledby="analytics-consent-title" aria-describedby="analytics-consent-purpose" role="dialog" aria-modal="false" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); if (initialChoice) continueWithoutAnalytics(); else closePanel(); } }}>
-      <div className="analytics-consent-panel-header"><div><h2 ref={titleRef} id="analytics-consent-title" className="font-sans text-lg font-semibold text-ink" tabIndex={-1}>{t("analytics.title")}</h2><p id="analytics-consent-purpose" className="mt-2 text-sm leading-relaxed text-ink-dim">{t("analytics.purpose")}</p></div>{!initialChoice && <button type="button" className="analytics-consent-close text-sm text-ink-dim hover:text-ink" onClick={closePanel}>{t("common.close")}</button>}</div>
+      <div className="analytics-consent-panel-header"><div><h2 ref={titleRef} id="analytics-consent-title" className="font-sans text-lg font-semibold text-ink" tabIndex={-1}>{t("analytics.title")}</h2><p id="analytics-consent-purpose" className="mt-2 text-sm leading-relaxed text-ink-dim">{t("analytics.purpose")}</p></div>
+        <button type="button" className="analytics-consent-close text-sm text-ink-dim hover:text-ink" onClick={initialChoice ? continueWithoutAnalytics : closePanel}>{t("common.close")}</button>
+      </div>
       {!consent.loaded || consent.pending ? <p className="mt-4 text-sm text-ink-dim" role="status" aria-live="polite">{consent.pending ? t("analytics.saving") : t("analytics.checking")}</p> : <>
         {consent.error ? <p className="mt-4 text-sm text-err" role="alert" aria-live="assertive">{t("analytics.error")}</p> : consent.consent === "granted" ? <p className="mt-4 text-sm text-ink-dim" role="status">{t("analytics.granted")}</p> : consent.consent === "denied" ? <p className="mt-4 text-sm text-ink-dim" role="status">{t("analytics.denied")}</p> : null}
         <div className="analytics-consent-actions mt-4 grid gap-3 sm:grid-cols-2"><button type="button" className="btn-outline w-full" onClick={() => choose("granted")}>{t("analytics.grant")}</button><button type="button" className="btn-outline w-full" onClick={() => choose("denied")}>{t("analytics.deny")}</button></div>

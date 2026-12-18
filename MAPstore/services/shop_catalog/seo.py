@@ -18,15 +18,15 @@ import mimetypes
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 
 from MAPstore.core.config import settings
-from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopCategory
-from MAPstore.core.database import get_db_for
+from MAPstore.backend.domain.catalog_models import Product, ProductReview, ShopCategory
+from MAPstore.core.database import get_db_for, set_tenant_context
 from MAPstore.core.db_bindings import CATALOG
 from MAPstore.core.cache import cached
 from MAPstore.runtime.commerce_authority_client import commerce_authority_client as platform_client
@@ -34,8 +34,11 @@ router = APIRouter(tags=["seo"])
 get_db = get_db_for(CATALOG)
 
 # 站点可索引的核心静态页（React 商城前台的动态路由由 SPA 内 SEO 注入）
+_STORE_OG_TITLE = "MAP Shop · 跨境购物"
+_STORE_OG_DESC = "MAP Shop 跨境商城 — 支持 22 种语言；可配送目的地、真实运费与时效以结账报价为准。"
+_STORE_EN_DESC = "Shop across borders in 22 languages. Check delivery availability, shipping costs and estimated delivery times at checkout."
 CORE_PAGES = [
-    ("/store/", "MAP Shop · 青花瓷跨境商城"),
+    ("/store/", _STORE_OG_TITLE),
     ("/products", "All Products"),
     ("/site/", "MAP · AI Product Family"),
     ("/pricing/", "Pricing"),
@@ -67,13 +70,6 @@ async def commerce_robots():
 from MAPstore.services.shop_catalog.ai_crawler import detect_ai_crawler
 from MAPstore.services.shop_catalog.social_crawler import detect_social_crawler
 
-_STORE_OG_TITLE = "MAP Shop · 青花瓷跨境商城"
-_STORE_OG_DESC = (
-    "MAP cross-border store: first-party physical goods, "
-    "US shipping, live tracking, and import charges disclosed at checkout."
-)
-
-
 def _is_bot(request: Request) -> bool:
     ua = request.headers.get("user-agent")
     return (detect_ai_crawler(ua) is not None
@@ -84,17 +80,40 @@ def _store_og_image(base: str) -> str:
     return f"{base}/store/og-default.svg"
 
 
-def _store_og_html(base: str) -> str:
-    """首页 og 标签（SSR 与 SPA 注入同源）。"""
-    e = html_mod.escape
-    return (
-        f'<meta property="og:type" content="website">\n'
-        f'<meta property="og:title" content="{e(_STORE_OG_TITLE)}">\n'
-        f'<meta property="og:description" content="{e(_STORE_OG_DESC)}">\n'
-        f'<meta property="og:url" content="{e(base)}/store/">\n'
-        f'<meta property="og:image" content="{e(_store_og_image(base))}">\n'
-        f'<meta name="twitter:card" content="summary_large_image">\n'
-    )
+def _store_meta(base: str, title: str, description: str, locale: str):
+    """Keep the browser shell and no-JS crawler cards in sync."""
+    image = _store_og_image(base)
+    return [
+        ("name", "description", description),
+        ("name", "robots", "index,follow"),
+        ("property", "og:site_name", STORE_NAME),
+        ("property", "og:locale", locale),
+        ("property", "og:type", "website"),
+        ("property", "og:title", title),
+        ("property", "og:description", description),
+        ("property", "og:url", f"{base}/store/"),
+        ("property", "og:image", image),
+        ("name", "twitter:card", "summary_large_image"),
+        ("name", "twitter:title", title),
+        ("name", "twitter:description", description),
+        ("name", "twitter:image", image),
+    ]
+
+
+def _canonical(url: str) -> str:
+    return f'<link rel="canonical" href="{html_mod.escape(url)}">'
+
+
+def _public_image(base: str, image: str) -> str:
+    if not image:
+        return ""
+    try:
+        url = urlsplit(urljoin(f"{base}/store/", image.strip()))
+        if url.scheme in {"http", "https"} and url.hostname and not url.username and not url.password:
+            return url._replace(fragment="").geturl()
+    except ValueError:
+        pass
+    return ""
 
 
 def _upsert_meta(html: str, attr: str, name: str, content: str) -> str:
@@ -105,7 +124,7 @@ def _upsert_meta(html: str, attr: str, name: str, content: str) -> str:
         re.I,
     )
     if pat.search(html):
-        return pat.sub(tag, html, count=1)
+        return pat.sub(lambda _: tag, html, count=1)
     return html.replace("</head>", f"{tag}\n</head>", 1)
 
 
@@ -155,13 +174,19 @@ _HREFLANG_LOCALES = ["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es",
                      "vi", "id", "hi", "ms", "he"]
 
 
-def _hreflang_html(base_url: str, page_url: str, has_query: bool) -> str:
-    """hreflang 交替链接：22 语 URL（?lang= 或 &lang=）+ x-default。"""
-    sep = "&" if has_query else "?"
-    links = [f'<link rel="alternate" hreflang="x-default" href="{page_url}" />']
+def _hreflang_html(page_url: str, names: dict | None) -> str:
+    """Only advertise locales with a real catalog translation."""
+    from MAPstore.services.shop_common import normalize_locale
+
+    available = {normalize_locale(key) for key, value in (names or {}).items()
+                 if isinstance(value, str) and value.strip()}
+    url = html_mod.escape(page_url)
+    links = [f'<link rel="alternate" hreflang="x-default" href="{url}" />']
     for code in _HREFLANG_LOCALES:
+        if normalize_locale(code) not in available:
+            continue
         links.append(f'<link rel="alternate" hreflang="{code}" '
-                     f'href="{page_url}{sep}lang={code}" />')
+                     f'href="{url}?lang={code}" />')
     return "".join(links)
 
 
@@ -170,48 +195,56 @@ def _base_url() -> str:
 
 
 async def _platform_tenant_id(db) -> str:
-    """Resolve the platform storefront through the platform service boundary."""
-    return await platform_client.platform_tenant_id(db)
+    """Identity resolves the store over RPC. Bind it to the local Catalog RLS session as well."""
+    tenant = await platform_client.platform_tenant_id(db)
+    if not tenant:
+        raise HTTPException(503, "Store unavailable")
+    await set_tenant_context(db, tenant)
+    return tenant
 
 
-async def _resolve_shop_id(db, shop: str | None) -> str:
-    """Resolve a public shop handle without querying platform-owned tables."""
-    key = (shop or "").strip()
-    if not key or key.lower() in {"platform", "self"}:
-        return await _platform_tenant_id(db)
-    if len(key) == 36:
-        row = await platform_client.seller_shop_by_tenant(key, db=db)
-    else:
-        row = await platform_client.seller_shop_by_slug(key, db=db)
-    if row.get("status") != "active" or not row.get("tenant_id"):
-        raise HTTPException(404, "shop not found or inactive")
-    return str(row["tenant_id"])
+def _require_single_store(request: Request) -> None:
+    # Reject mixed query parameters before resolving a shared product slug.
+    if any(key.strip().lower() not in {"", "platform", "self"}
+           for key in request.query_params.getlist("shop")):
+        raise HTTPException(404, "Shop not found")
 
 
-def _variant_label(v) -> str:
-    """变体规格标签：options 值拼接（与前台展示一致），如 'Black · M'。"""
-    opts = v.options or {}
-    return " · ".join(str(x) for x in opts.values() if str(x)) or v.sku
+def _product_path(p: Product) -> str:
+    return "/store/product/" + quote(_product_url_slug(p), safe="")
 
 
-async def _load_variants(db, product_ids: list[str]) -> dict[str, list]:
-    """Load Catalog-owned active variants through the Catalog session."""
-    if not product_ids:
-        return {}
-    rows = (await db.scalars(select(ProductVariant).where(
-        ProductVariant.product_id.in_(product_ids),
-        ProductVariant.active.is_(True)).order_by(
-            ProductVariant.sort_order, ProductVariant.sku))).all()
-    grouped: dict[str, list] = {}
-    for row in rows:
-        grouped.setdefault(row.product_id, []).append(row)
-    return grouped
+async def _catalog_views(db, rows, variant_id: str = "") -> dict[str, dict]:
+    """Use the same stock policy and active, tenant-matched SKUs as the buyer API."""
+    from MAPstore.services.shop_catalog.api import _load_variants, _product_public
+    grouped = await _load_variants(db, [p.id for p in rows])
+    result = {}
+    for p in rows:
+        view = _product_public(p, grouped.get(p.id, []), has_variants=p.id in grouped)
+        # Match the default selection on the product page, not a sold-out minimum.
+        variants = view["variants"]
+        if variant_id:
+            selected = next((item for item in variants if item["id"] == variant_id), None)
+            if selected is None:
+                raise HTTPException(404, "Variant not found")
+        else:
+            selected = next((item for item in variants if item["in_stock"]), variants[0] if variants else None)
+        if selected:
+            view["price_cents"] = selected["price_cents"]
+            view["image_url"] = selected["image_url"] or p.image_url
+            view["variant_id"] = selected["id"]
+            view["in_stock"] = view["in_stock"] and selected["in_stock"]
+        result[p.id] = view
+    return result
 
 
 def _ld_scripts(schemas: list[dict]) -> str:
     """多个 JSON-LD 对象渲染为独立 <script> 块（每个均带 @context）。"""
+    def encoded(data):
+        return json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
+
     return "\n".join(
-        f'<script type="application/ld+json">{json.dumps(s, ensure_ascii=False)}</script>'
+        f'<script type="application/ld+json">{encoded(s)}</script>'
         for s in schemas if s
     )
 
@@ -253,24 +286,29 @@ def _breadcrumb(items: list[tuple[str, str]]) -> dict:
 
 def _product_schema(p: Product, base: str, page_url: str, name: str, desc: str,
                     price: float, in_stock: bool, image: str,
-                    rating: dict | None, variants: list) -> dict:
-    """Product：name/description/brand/sku/offers/image + 真实可选字段。"""
+                    rating: dict | None, variants: list, variant_id: str = "") -> dict:
+    """Only publish real SKU identifiers and catalog availability."""
+    preorder = (p.sale_policy or {}).get("kind") == "preorder"
+
+    def availability(available):
+        if not available:
+            return "https://schema.org/OutOfStock"
+        return "https://schema.org/PreOrder" if preorder else "https://schema.org/InStock"
+
+    offer_url = page_url + "?variant=" + quote(variant_id, safe="") if variant_id else page_url
     schema: dict = {
         "@context": "https://schema.org",
         "@type": "Product",
         "name": name,
         "description": desc,
-        "sku": str(p.id),               # 商品唯一标识（页面 URL/API 同用，真实）
-        "brand": {"@type": "Brand", "name": STORE_NAME},
-        "image": [image] if image else [],
+        **({"image": [image]} if image else {}),
         "url": page_url,
         "offers": {
             "@type": "Offer",
-            "priceCurrency": p.currency or "USD",
+            "priceCurrency": p.currency,
             "price": f"{price:.2f}",
-            "availability": ("https://schema.org/InStock" if in_stock
-                             else "https://schema.org/OutOfStock"),
-            "url": page_url,
+            "availability": availability(in_stock),
+            "url": offer_url,
         },
     }
     if rating and rating.get("count"):
@@ -282,20 +320,20 @@ def _product_schema(p: Product, base: str, page_url: str, name: str, desc: str,
     if variants:                        # 变体商品：hasVariant 关联各规格
         schema["hasVariant"] = []
         for v in variants:
-            v_price = (v.price_cents or p.price_cents) / 100
-            v_in_stock = (v.stock or 0) > 0
+            v_price = v["price_cents"] / 100
+            v_in_stock = v["in_stock"] and (not preorder or in_stock)
+            variant_image = _public_image(base, v["image_url"])
             schema["hasVariant"].append({
                 "@type": "Product",
-                "name": f"{name} — {_variant_label(v)}",
-                "sku": v.sku,
-                "image": v.image_url or image,
+                "name": f"{name} — {v['label'] or v['sku']}",
+                "sku": v["sku"],
+                **({"image": variant_image} if variant_image else {}),
                 "offers": {
                     "@type": "Offer",
-                    "priceCurrency": p.currency or "USD",
+                    "priceCurrency": p.currency,
                     "price": f"{v_price:.2f}",
-                    "availability": ("https://schema.org/InStock" if v_in_stock
-                                     else "https://schema.org/OutOfStock"),
-                    "url": page_url,    # 变体无独立页面，指向商品页
+                    "availability": availability(v_in_stock),
+                    "url": page_url + "?variant=" + quote(v["id"], safe=""),
                 },
             })
     return schema
@@ -304,26 +342,24 @@ def _product_schema(p: Product, base: str, page_url: str, name: str, desc: str,
 # --------------------------------------------------------------------------
 # 内容结构：TL;DR / Key Specs / FAQ / 内链（全部数据驱动，不编造）
 # --------------------------------------------------------------------------
-def _tldr(p: Product, name: str, cat_name: str, desc: str) -> str:
+def _tldr(p: Product, name: str, cat_name: str, desc: str, view: dict) -> str:
     """结论先行 TL;DR：真实字段拼装 + 描述前 150 字。"""
-    weight = f"weighting {p.weight_g}g" if p.weight_g else "lightweight"
-    stock = (f"{p.stock} units in stock" if (p.stock or 0) > 0
-             else "currently out of stock")
+    stock = "available" if view["in_stock"] else "unavailable"
     head = (f"{name} is a {cat_name or 'cross-border'} product priced at "
-            f"${(p.price_cents or 0) / 100:.2f}, {weight}, with {stock}.")
+            f"{view['price_cents'] / 100:.2f} {p.currency}, currently {stock}.")
     body = _clip(desc, 150)
     return f"{head} {body}".strip()
 
 
 def _key_specs(p: Product, cat_name: str, variants: list,
-               rating: dict | None) -> list[tuple[str, str]]:
-    """Key Specs：仅输出有真实数据的规��。"""
+               rating: dict | None, view: dict) -> list[tuple[str, str]]:
+    """Key Specs：仅输出有真实数据的规格。"""
     rows: list[tuple[str, str]] = [
-        ("Price", f"${(p.price_cents or 0) / 100:.2f} {p.currency or 'USD'}"),
+        ("Price", f"{view['price_cents'] / 100:.2f} {p.currency}"),
         ("Category", cat_name or "—"),
         ("Weight", f"{p.weight_g}g" if p.weight_g else "—"),
-        ("Availability", f"{p.stock or 0} in stock"),
-        ("SKU", str(p.id)),
+        ("Availability", "In stock" if view["in_stock"] else "Out of stock"),
+        ("Product ID", str(p.id)),
     ]
     if variants:
         rows.append(("Variants", f"{len(variants)} options"))
@@ -339,27 +375,13 @@ def _key_specs(p: Product, cat_name: str, variants: list,
 
 # 店铺级真实政策 FAQ（商品页与指南页共用）
 _FAQ = [
-    ("How long does shipping take?",
-     "We currently ship to United States addresses with live tracking. "
-     "Availability and delivery time are shown by the shipping quote at checkout."),
-    ("Which payment methods do you accept?",
-     "We accept secure online payments with major credit and debit cards "
-     "through our payment provider at checkout."),
-    ("Can I return or exchange a product?",
-     "Yes. You can request a return through the order page; our RMA process "
-     "handles refunds and exchanges once the item is received back."),
-    ("Are import duties and taxes included?",
-     "Our launch default is DDU/DAP: import duties, taxes, and brokerage are not "
-     "collected at checkout and may be collected by the carrier on delivery."),
-    ("How do I track my order?",
-     "Use the order lookup on the store (order number + email) or the live "
-     "tracking link sent to your email after dispatch."),
-    ("Do you ship internationally?",
-     "We currently ship to United States addresses. Shipping availability and "
-     "the quote are confirmed at checkout before payment."),
-    ("How do I contact support?",
-     "Email us at support@metaflowing.com and our team will reply within "
-     "one business day."),
+    ("How long does shipping take?", "Check the estimated delivery time for your order at checkout."),
+    ("Which payment methods do you accept?", "Available methods are shown at checkout for your destination and currency."),
+    ("Can I return a product?", "Check the published returns policy for your destination before ordering."),
+    ("Are import duties and taxes included?", "Check the quoted charges at checkout. The carrier may collect additional import fees on delivery."),
+    ("How do I track my order?", "Open your order details to see available tracking information."),
+    ("Do you ship internationally?", "Check whether your destination is supported at checkout before payment."),
+    ("How do I contact support?", "Use the contact page in the store."),
 ]
 
 
@@ -421,7 +443,7 @@ async def sitemap_xml(db=Depends(get_db)):
     for p in products:
         urls.append(
             f"  <url>\n"
-            f"    <loc>{base}/product/{quote(_product_url_slug(p))}</loc>\n"
+            f"    <loc>{base}{_product_path(p)}</loc>\n"
             f"    <lastmod>{_iso(p.updated_at)}</lastmod>\n"
             f"    <changefreq>weekly</changefreq>\n"
             f"    <priority>0.8</priority>\n"
@@ -491,14 +513,9 @@ async def llms_txt(db=Depends(get_db)):
 
     out = []
     # 第一部分：站名 + 一句话简介
-    out.append(f"{STORE_NAME} — US storefront for first-party audio, computing "
-               f"accessories and home-office gear with tracked delivery.")
+    out.append(f"{STORE_NAME} — International shopping")
     out.append("")
-    # 第二部分：品牌介绍（纯文本，100-150 字）
-    out.append(
-        f"{STORE_NAME} offers first-party audio, computing and home-office "
-        f"goods for US delivery, with tracking and import charges disclosed "
-        f"at checkout.")
+    out.append(_STORE_EN_DESC)
     out.append("")
     # 第三部分：核心产品分类（名称 + 链接 + 一句话说明）
     out.append("Product Categories")
@@ -517,7 +534,7 @@ async def llms_txt(db=Depends(get_db)):
         avg, cnt = rated.get(p.id, (0, 0))
         tag = f" (Rated {avg} from {cnt} verified reviews)" if cnt else ""
         out.append(
-            f"- {_local_name(p)}: {base}/product/{quote(_product_url_slug(p))} — "
+            f"- {_local_name(p)}: {base}{_product_path(p)} — "
             f"{_clip(_local_desc(p) or _local_name(p), 110)}{tag}")
     out.append("")
     # 第五部分：核心内容页面（仅列出真实存在的页面，不编造 About/Help 等不存在的路由）
@@ -547,14 +564,13 @@ async def llms_txt(db=Depends(get_db)):
 # --------------------------------------------------------------------------
 @router.get("/product/{product_id}", response_class=HTMLResponse,
             include_in_schema=False)
-async def product_seo_page(product_id: str, shop: str | None = None,
-                           lang: str | None = Query(None),
-                           db=Depends(get_db)):
-    """商品详情 SSR 页（SEO）。shop 指定店铺（缺省平台默认店铺），
-    商品须属于该店铺——商家店铺商品同样可获得独立收录页。"""
+async def product_seo_page(product_id: str, request: Request,
+                           lang: str | None = Query(None), db=Depends(get_db)):
+    """Legacy SSR entry point. The buyer SPA owns the canonical product URL."""
     from MAPstore.services.shop_catalog.api import _localized
 
-    shop_id = await _resolve_shop_id(db, shop)
+    _require_single_store(request)
+    shop_id = await _platform_tenant_id(db)
 
     async def _load():
         return (await db.scalars(select(Product).where(
@@ -570,37 +586,36 @@ async def product_seo_page(product_id: str, shop: str | None = None,
 
     dest = _product_url_slug(p)
     if product_id == p.id and dest != p.id:
-        loc = f"/product/{quote(dest)}"
-        if shop:
-            loc += f"?shop={quote(shop)}"
-        return RedirectResponse(url=loc, status_code=301)
+        return RedirectResponse(url=_product_path(p), status_code=301)
 
     base = _base_url()
-    page_url = f"{base}/product/{quote(dest)}" + (f"?shop={quote(shop)}" if shop else "")
+    page_url = base + _product_path(p)
     name = _local_name(p, lang)
-    desc = _local_desc(p, lang) or f"{name} — first-party cross-border product with US shipping and import charges disclosed at checkout."
+    desc = _local_desc(p, lang) or f"{name} — {_STORE_EN_DESC}"
     title = _clip(name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
     if len(title) > _TITLE_MAX:
         title = _clip(name, _TITLE_MAX)
     description = _clip(desc, _DESC_MAX)
-    price = p.price_cents / 100
-    in_stock = (p.stock or 0) > 0
-    image = p.image_url or ""
+    view = (await _catalog_views(db, [p], request.query_params.get("variant", "")))[p.id]
+    if view["has_variants"] and not view["variants"]:
+        raise HTTPException(404, "No active variant")
+    if view["price_cents"] < 0 or not re.fullmatch("[A-Z]{3}", p.currency):
+        raise HTTPException(404, "No valid price")
+    price = view["price_cents"] / 100
+    in_stock = view["in_stock"]
+    image = _public_image(base, view["image_url"]) or _public_image(base, p.image_url)
+    variants = view["variants"]
 
-    # 真实评价聚合（仅 published 评价）+ 变体（均缓存 60s）
+    # 仅聚合本店已发布的评价。
     async def _rating():
         row = (await db.execute(
             select(func.avg(ProductReview.rating), func.count()).where(
-                ProductReview.product_id == p.id,
+                ProductReview.tenant_id == shop_id, ProductReview.product_id == p.id,
                 ProductReview.status == "published"))).first()
         return ({"average": round(float(row[0] or 0), 2), "count": int(row[1] or 0)}
                 if row and row[1] else None)
 
-    async def _variants():
-        return (await _load_variants(db, [p.id])).get(p.id, [])
-
-    rating = await cached(f"seo:rating:{p.id}", _CACHE_TTL, _rating)
-    variants = await cached(f"seo:variants:{p.id}", _CACHE_TTL, _variants)
+    rating = await cached(f"seo:rating:{shop_id}:{p.id}", _CACHE_TTL, _rating)
 
     # 分类名 + 同分类相关商品（内链用，均缓存，按商品所属店铺）
     async def _cat_related():
@@ -616,7 +631,7 @@ async def product_seo_page(product_id: str, shop: str | None = None,
                 .order_by(Product.created_at.desc()).limit(3))).all()
         return cat, related
 
-    cat, related = await cached(f"seo:related:{p.id}", _CACHE_TTL, _cat_related)
+    cat, related = await cached(f"seo:related:{shop_id}:{p.id}", _CACHE_TTL, _cat_related)
     cat_name = (_localized(getattr(cat, "names", None), lang, cat.name)
                 if cat else "")
 
@@ -628,7 +643,7 @@ async def product_seo_page(product_id: str, shop: str | None = None,
             (name, page_url),
         ]),
         _product_schema(p, base, page_url, name, desc, price, in_stock,
-                        image, rating, variants),
+                        image, rating, variants, view.get("variant_id", "")),
         _faq_ld(),
     ])
 
@@ -642,16 +657,16 @@ async def product_seo_page(product_id: str, shop: str | None = None,
     variant_html = ""
     if variants:
         chips = "".join(
-            f'<span class="chip">{e(_variant_label(v))} · '
-            f'{((v.price_cents or p.price_cents) / 100):.2f} {e(p.currency or "USD")}</span>'
+            f'<span class="chip">{e(v["label"] or v["sku"])} · '
+            f'{(v["price_cents"] / 100):.2f} {e(p.currency)}</span>'
             for v in variants)
         variant_html = (f'<h2>Variants</h2><div>{chips}</div>')
 
     # TL;DR（结论先行，真实数据）+ Key Specs 表格
-    tldr = _tldr(p, name, cat_name, desc)
+    tldr = _tldr(p, name, cat_name, desc, view)
     specs = "".join(
         f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in _key_specs(
-            p, cat_name, variants, rating))
+            p, cat_name, variants, rating, view))
 
     # 内部链接（描述性锚文本，深度 Home→分类→商品 = 3 次点击内）
     links = []
@@ -662,13 +677,13 @@ async def product_seo_page(product_id: str, shop: str | None = None,
         links.append(f'<a href="/guides/{quote(cat.slug)}" class="ilink">'
                      f'2026 Best {e(cat.name)} Buying Guide</a>')
     for r in related:
-        links.append(f'<a href="/product/{quote(_product_url_slug(r))}" class="ilink">'
+        links.append(f'<a href="{_product_path(r)}" class="ilink">'
                      f'Compare with {e(_local_name(r))}</a>')
     links_html = "".join(links)
     related_ld = [
         {"@type": "ListItem", "position": i + 1,
          "name": _local_name(r),
-         "url": f"{base}/product/{quote(_product_url_slug(r))}"}
+         "url": f"{base}{_product_path(r)}"}
         for i, r in enumerate(related)]
     # 相关商品 JSON-LD（ItemList，内链同源）
     if related_ld:
@@ -676,7 +691,7 @@ async def product_seo_page(product_id: str, shop: str | None = None,
             "@context": "https://schema.org", "@type": "ItemList",
             "itemListElement": related_ld}])
 
-    hreflang_html = _hreflang_html(base, page_url, bool(shop))
+    hreflang_html = _hreflang_html(page_url, p.names)
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -691,8 +706,11 @@ async def product_seo_page(product_id: str, shop: str | None = None,
 <meta property="og:title" content="{e(title)}">
 <meta property="og:description" content="{e(description)}">
 <meta property="og:url" content="{e(page_url)}">
-<meta property="og:image" content="{e(image)}">
+<meta property="og:image" content="{e(image or _store_og_image(base))}">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{e(title)}">
+<meta name="twitter:description" content="{e(description)}">
+<meta name="twitter:image" content="{e(image or _store_og_image(base))}">
 {ld}
 <style>
 body{{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#fafafa;color:#1a1a1a;line-height:1.6}}
@@ -723,7 +741,7 @@ footer{{max-width:720px;margin:40px auto 24px;padding:0 20px;color:#888;font-siz
 <main>
   <article>
     <h1>{e(name)}</h1>
-    <p><span class="price">{price:.2f} {e(p.currency or 'USD')}</span> <span class="badge">{stock_badge}</span></p>
+    <p><span class="price">{price:.2f} {e(p.currency)}</span> <span class="badge">{stock_badge}</span></p>
     {img}
     <div class="tldr"><strong>TL;DR:</strong> {e(tldr)}</div>
     <h2>Key Specs</h2>
@@ -744,111 +762,52 @@ footer{{max-width:720px;margin:40px auto 24px;padding:0 20px;color:#888;font-siz
 
 
 # --------------------------------------------------------------------------
-# /shop/{slug}  商家店铺主页 SSR（SEO，Organization + ItemList）
-# --------------------------------------------------------------------------
-@router.get("/shop/{slug}", response_class=HTMLResponse,
-            include_in_schema=False)
-async def shop_seo_page(slug: str, lang: str | None = Query(None),
-                        db=Depends(get_db)):
-    """商家店铺主页：店招 + 在售商品网格；Organization/ItemList JSON-LD。
-    仅 active 店铺可被访问；平台默认店铺 slug 为 platform。"""
-    from MAPstore.services.shop_catalog.api import _localized
-    shop = await platform_client.seller_shop_by_slug(slug, db=db)
-    if not shop.get("exists") or shop.get("status") != "active":
-        raise HTTPException(status_code=404, detail="Shop not found")
-
-    async def _load():
-        return (await db.scalars(select(Product).where(
-            Product.tenant_id == shop["tenant_id"], Product.active.is_(True))
-            .order_by(Product.created_at.desc()).limit(100))).all()
-
-    rows = await cached(f"seo:shop:{shop['id']}", _CACHE_TTL, _load)
-    base = _base_url()
-    shop_url = f"{base}/shop/{quote(shop['store_slug'])}"
-    store_name = _localized(shop.get("store_names"), lang,
-                            shop["store_name"])
-
-    list_items = []
-    for i, p in enumerate(rows):
-        name = _local_name(p)
-        url = f"{base}/product/{quote(_product_url_slug(p))}?shop={quote(shop['store_slug'])}"
-        price = (p.price_cents or 0) / 100
-        list_items.append({
-            "@type": "ListItem", "position": i + 1, "name": name, "url": url,
-            "item": {"@type": "Product", "name": name, "url": url,
-                     "offers": {"@type": "Offer", "price": f"{price:.2f}",
-                                "priceCurrency": p.currency or "USD"}},
-        })
-    cards = "".join(_card_html(p) for p in rows)
-    logo = shop.get("store_logo") or f"{base}/store/favicon.svg"
-
-    ld = _ld_scripts([
-        {"@context": "https://schema.org", "@type": "Organization",
-         "name": store_name, "url": shop_url, "logo": logo,
-         "description": _clip(shop.get("description") or store_name, 160)},
-        _breadcrumb([("Home", f"{base}/store/"),
-                     (store_name, shop_url)]),
-        {"@context": "https://schema.org", "@type": "ItemList",
-         "itemListElement": list_items},
-    ])
-    title = _clip(store_name, _TITLE_MAX - len(" | MAP Shop") - 1) \
-        + " | MAP Shop"
-    desc = _clip(f"{store_name} — {len(rows)} products in store. "
-                 f"{shop.get('description') or ''}", _DESC_MAX)
-    hero = f"""
-<div style="background:#19142D;color:#fff;padding:44px 24px;text-align:center">
-  <img src="{html_mod.escape(logo)}" alt="{html_mod.escape(store_name)}"
-       style="height:56px;border-radius:10px" loading="lazy">
-  <h1 style="font-size:clamp(24px,3.6vw,38px);margin:14px 0 8px">{html_mod.escape(store_name)}</h1>
-  <p style="color:rgba(255,255,255,.78);max-width:560px;margin:0 auto 18px">{html_mod.escape(shop.get('description') or '')}</p>
-  <p style="margin:0"><a href="{base}/store/" style="color:#fff;background:#E63A27;border-radius:8px;padding:10px 22px;text-decoration:none;font-weight:600">Back to storefront →</a></p>
-</div>"""
-    hreflang_html = _hreflang_html(base, shop_url, False)
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>{html_mod.escape(title)}</title>
-<meta name="description" content="{html_mod.escape(desc)}">
-<link rel="canonical" href="{html_mod.escape(shop_url)}">
-{hreflang_html}
-<meta name="robots" content="index,follow">
-{ld}
-<style>{_LIST_CSS}</style>
-</head>
-<body>
-<header><a href="/store/">← MAP Shop</a> · <a href="/products">All Products</a></header>
-{hero}
-<main>
-  <h2>Products in this store</h2>
-  <div class="grid">{cards}</div>
-</main>
-<footer>MAP Shop · Cross-border store</footer>
-</body>
-</html>"""
-    return HTMLResponse(html)
+# Retain the default-store alias without exposing merchant storefronts.
+@router.get("/shop/{slug}", include_in_schema=False)
+async def shop_seo_page(slug: str, request: Request):
+    _require_single_store(request)
+    if slug.strip().lower() not in {"platform", "self"}:
+        raise HTTPException(404, "Shop not found")
+    return RedirectResponse("/store/", status_code=301)
 
 
 # --------------------------------------------------------------------------
 # 列表卡片渲染（/products /category/{slug} /store SSR 首页共用）
 # --------------------------------------------------------------------------
-def _card_html(p: Product, eager: bool = False) -> str:
+async def _listing(db, rows, base: str, *, eager: bool):
+    views = await _catalog_views(db, rows)
+    cards, items = [], []
+    for index, product in enumerate(rows, 1):
+        name = _local_name(product)
+        url = base + _product_path(product)
+        price = views[product.id]["price_cents"] / 100
+        items.append({
+            "@type": "ListItem", "position": index, "name": name, "url": url,
+            "item": {"@type": "Product", "name": name, "url": url,
+                     "offers": {"@type": "Offer", "price": f"{price:.2f}",
+                                "priceCurrency": product.currency}},
+        })
+        cards.append(_card_html(product, price, eager=eager))
+    return items, "".join(cards)
+
+
+def _card_html(p: Product, price: float, eager: bool = False) -> str:
     """商品卡片 HTML：图片 lazy（首屏网格可 eager），数据与 JSON-LD 同源。"""
     name = _local_name(p)
-    price = (p.price_cents or 0) / 100
     desc = _clip(_local_desc(p), 120)
     img = ""
-    if p.image_url:
+    image = _public_image(_base_url(), p.image_url)
+    if image:
         lazy = "" if eager else 'loading="lazy" decoding="async"'
-        img = (f'<img src="{html_mod.escape(p.image_url)}" '
+        img = (f'<img src="{html_mod.escape(image)}" '
                f'alt="{html_mod.escape(name)}" {lazy} '
                f'style="width:120px;height:120px;object-fit:cover;'
                f'border-radius:8px;flex:none">')
     return (
-        f'<a href="/product/{quote(_product_url_slug(p))}" class="card">'
+        f'<a href="{_product_path(p)}" class="card">'
         f'{img}<div><strong>{html_mod.escape(name)}</strong>'
         f'<p class="dim">{html_mod.escape(desc)}</p>'
-        f'<span class="price">{price:.2f} {html_mod.escape(p.currency or "USD")}</span>'
+        f'<span class="price">{price:.2f} {html_mod.escape(p.currency)}</span>'
         f'</div></a>'
     )
 
@@ -887,29 +846,7 @@ async def products_seo_page(db=Depends(get_db)):
     rows = await cached(f"seo:products:{ptid}", _CACHE_TTL, _load)
     base = _base_url()
 
-    list_items = []
-    for i, p in enumerate(rows):
-        name = _local_name(p)
-        url = f"{base}/product/{quote(_product_url_slug(p))}"
-        price = (p.price_cents or 0) / 100
-        list_items.append({
-            "@type": "ListItem",
-            "position": i + 1,
-            "name": name,
-            "url": url,
-            "item": {
-                "@type": "Product",
-                "name": name,
-                "url": url,
-                "offers": {
-                    "@type": "Offer",
-                    "price": f"{price:.2f}",
-                    "priceCurrency": p.currency or "USD",
-                },
-            },
-        })
-    cards = "".join(_card_html(p) for p in rows)
-
+    list_items, cards = await _listing(db, rows, base, eager=False)
     ld = _ld_scripts([
         _org_schema(base),
         _breadcrumb([("Home", f"{base}/store/"),
@@ -922,7 +859,7 @@ async def products_seo_page(db=Depends(get_db)):
 <head>
 <meta charset="utf-8">
 <title>All Products | MAP Shop</title>
-<meta name="description" content="Browse all products at MAP Shop: first-party cross-border goods with US shipping and import charges disclosed at checkout.">
+<meta name="description" content="Browse all products at MAP Shop. {_STORE_EN_DESC}">
 <link rel="canonical" href="{base}/products">
 <meta name="robots" content="index,follow">
 {ld}
@@ -974,19 +911,7 @@ async def category_seo_page(slug: str, lang: str | None = Query(None),
                           cat.name or slug)
     cat_url = f"{base}/category/{quote(slug)}"
 
-    list_items = []
-    for i, p in enumerate(rows):
-        name = _local_name(p)
-        url = f"{base}/product/{quote(_product_url_slug(p))}"
-        price = (p.price_cents or 0) / 100
-        list_items.append({
-            "@type": "ListItem", "position": i + 1, "name": name, "url": url,
-            "item": {"@type": "Product", "name": name, "url": url,
-                     "offers": {"@type": "Offer", "price": f"{price:.2f}",
-                                "priceCurrency": p.currency or "USD"}},
-        })
-    cards = "".join(_card_html(p) for p in rows)
-
+    list_items, cards = await _listing(db, rows, base, eager=False)
     ld = _ld_scripts([
         _org_schema(base),
         _breadcrumb([("Home", f"{base}/store/"),
@@ -995,9 +920,8 @@ async def category_seo_page(slug: str, lang: str | None = Query(None),
          "itemListElement": list_items},
     ])
     title = _clip(cat_name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
-    desc = _clip(f"{cat_name} products at MAP Shop: first-party cross-border "
-                 f"goods with US shipping and import charges disclosed at checkout.", _DESC_MAX)
-    hreflang_html = _hreflang_html(base, cat_url, False)
+    desc = _clip(f"{cat_name} products at MAP Shop. {_STORE_EN_DESC}", _DESC_MAX)
+    hreflang_html = _hreflang_html(cat_url, cat.names)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1062,43 +986,47 @@ async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
         agg = (await db.execute(
             select(ProductReview.product_id, func.avg(ProductReview.rating),
                    func.count()).where(
-                ProductReview.product_id.in_([p.id for p in rows]),
+                ProductReview.tenant_id == ptid, ProductReview.product_id.in_([p.id for p in rows]),
                 ProductReview.status == "published")
             .group_by(ProductReview.product_id))).all()
         rated = {pid: (round(float(a or 0), 1), int(c))
                  for pid, a, c in agg}
 
+    views = await _catalog_views(db, rows)
+
+    def price_label(p):
+        return f"{views[p.id]['price_cents'] / 100:.2f} {p.currency}"
+
     # Top 3 推荐：有评分的按评分降序，未评分的按价格升序兜底
     scored = [p for p in rows if rated.get(p.id)]
     unscored = [p for p in rows if not rated.get(p.id)]
     scored.sort(key=lambda p: (rated[p.id][0], rated[p.id][1]), reverse=True)
-    unscored.sort(key=lambda p: (p.price_cents or 0))
+    unscored.sort(key=lambda p: views[p.id]["price_cents"])
     ranked = scored + unscored
 
     def _row(p: Product) -> str:
         name = _local_name(p)
         avg, cnt = rated.get(p.id, (0, 0))
         score = f"★ {avg} ({cnt})" if cnt else "—"
-        return (f"<tr><td><a href=\"/product/{quote(_product_url_slug(p))}\" "
+        stock = views[p.id]["stock"]
+        return (f"<tr><td><a href=\"{_product_path(p)}\" "
                 f"class=\"plink\">{html_mod.escape(name)}</a></td>"
-                f"<td>${(p.price_cents or 0) / 100:.2f}</td>"
+                f"<td>{html_mod.escape(price_label(p))}</td>"
                 f"<td>{score}</td>"
                 f"<td>{html_mod.escape(f'{p.weight_g}g') if p.weight_g else '—'}</td>"
-                f"<td>{p.stock or 0}</td></tr>")
+                f"<td>{stock if stock is not None else '—'}</td></tr>")
 
     # 推荐理由 = 描述摘要（数据驱动，不编造）
     def _pick(p: Product) -> str:
         name = _local_name(p)
         avg, cnt = rated.get(p.id, (0, 0))
-        reason = (_clip(_local_desc(p), 110) or
-                  f"A {cat_name.lower()} with ${(p.price_cents or 0) / 100:.2f} "
-                  f"price and {p.stock or 0} units in stock.")
+        reason = _clip(_local_desc(p), 110) or f"{name} — {price_label(p)}."
         if cnt:
             reason += f" Rated {avg} from {cnt} verified reviews."
         return (f'<div class="pick"><h3>{html_mod.escape(name)} — '
-                f'${(p.price_cents or 0) / 100:.2f}</h3>'
+                f'{html_mod.escape(price_label(p))}</h3>'
                 f'<p>{html_mod.escape(reason)} '
-                f'<a href="/product/{quote(_product_url_slug(p))}">View product →</a></p></div>')
+                f'<a href="{_product_path(p)}">View product →</a></p></div>')
 
     picks = "".join(_pick(p) for p in ranked[:3])
     table = ("<table class=\"specs\"><thead><tr><th>Product</th><th>Price</th>"
@@ -1107,7 +1035,7 @@ async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
 
     list_items = [
         {"@type": "ListItem", "position": i + 1,
-         "name": _local_name(p), "url": f"{base}/product/{quote(_product_url_slug(p))}"}
+         "name": _local_name(p), "url": f"{base}{_product_path(p)}"}
         for i, p in enumerate(ranked)]
     ld = _ld_scripts([
         _org_schema(base),
@@ -1123,7 +1051,7 @@ async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
     desc = _clip(f"Data-driven 2026 buying guide for {cat_name}: compare prices, "
                  f"ratings and specs of {len(ranked)} products with verified reviews.",
                  _DESC_MAX)
-    hreflang_html = _hreflang_html(base, guide_url, False)
+    hreflang_html = _hreflang_html(guide_url, cat.names)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1183,33 +1111,23 @@ async def _store_home_ssr(db) -> HTMLResponse:
     rows = await cached(f"seo:home:{ptid}", _CACHE_TTL, _load)
     base = _base_url()
 
-    list_items = []
-    for i, p in enumerate(rows):
-        name = _local_name(p)
-        url = f"{base}/product/{quote(_product_url_slug(p))}"
-        price = (p.price_cents or 0) / 100
-        list_items.append({
-            "@type": "ListItem", "position": i + 1, "name": name, "url": url,
-            "item": {"@type": "Product", "name": name, "url": url,
-                     "offers": {"@type": "Offer", "price": f"{price:.2f}",
-                                "priceCurrency": p.currency or "USD"}},
-        })
-    cards = "".join(_card_html(p, eager=True) for p in rows)
+    list_items, cards = await _listing(db, rows, base, eager=True)
     ld = _ld_scripts([
         _org_schema(base),
         _breadcrumb([("Home", f"{base}/store/")]),
         {"@context": "https://schema.org", "@type": "ItemList",
          "itemListElement": list_items},
     ])
+    title = "MAP Shop · International shopping"
+    meta = "\n".join(f'<meta {attr}="{key}" content="{html_mod.escape(value)}">'
+                     for attr, key, value in _store_meta(base, title, _STORE_EN_DESC, "en_US"))
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{html_mod.escape(_STORE_OG_TITLE)}</title>
-<meta name="description" content="{html_mod.escape(_STORE_OG_DESC)}">
-<link rel="canonical" href="{base}/store/">
-<meta name="robots" content="index,follow">
-{_store_og_html(base)}
+<title>{html_mod.escape(title)}</title>
+{_canonical(base + "/store/")}
+{meta}
 {ld}
 <style>{_LIST_CSS}</style>
 </head>
@@ -1217,11 +1135,11 @@ async def _store_home_ssr(db) -> HTMLResponse:
 <header><a href="/store/">MAP Shop</a> · <a href="/products">All Products</a></header>
 <div class="hero">
   <h1>Cross-Border Store</h1>
-  <p>First-party goods · US shipping · Live tracking · Import charges disclosed</p>
+  <p>{html_mod.escape(_STORE_EN_DESC)}</p>
   <p><a href="/products">Browse Products →</a></p>
 </div>
 <main>
-  <h1>Featured Products</h1>
+  <h2>Featured Products</h2>
   <div class="grid">{cards}</div>
 </main>
 <footer>MAP Shop · Cross-border store</footer>
@@ -1238,10 +1156,10 @@ def _inject_home(path: str, org_name: str) -> HTMLResponse:
     html = file.read_text(encoding="utf-8")
     base = _base_url()
     html = _upsert_title(html, _STORE_OG_TITLE)
-    html = _upsert_meta(html, "name", "description", _STORE_OG_DESC)
-    html = _upsert_meta(html, "property", "og:title", _STORE_OG_TITLE)
-    html = _upsert_meta(html, "property", "og:description", _STORE_OG_DESC)
-    html = _upsert_meta(html, "property", "og:image", _store_og_image(base))
+    for attr, key, value in _store_meta(base, _STORE_OG_TITLE, _STORE_OG_DESC, "zh_CN"):
+        html = _upsert_meta(html, attr, key, value)
+    html = re.sub(r"""<link\s+[^>]*rel=["']canonical["'][^>]*>""", "", html, flags=re.I)
+    html = html.replace("</head>", _canonical(base + "/store/") + "\n</head>", 1)
     ld = _ld_scripts([
         _org_schema(base, org_name),
         _breadcrumb([("Home", f"{base}/store/")]),
@@ -1277,9 +1195,9 @@ def _store_head_response(rest: str = "") -> Response:
 @router.get("/store/", response_class=HTMLResponse, include_in_schema=False)
 async def store_seo_inject(request: Request, db=Depends(get_db)):
     # AI 爬虫 / 搜索引擎：返回完整 SSR HTML（可索引商品内容）
-    if _is_bot(request):
-        return await _store_home_ssr(db)
-    return _inject_home("store", STORE_NAME)
+    response = await _store_home_ssr(db) if _is_bot(request) else _inject_home("store", STORE_NAME)
+    response.headers["Vary"] = "User-Agent"
+    return response
 
 
 @router.head("/store/", include_in_schema=False)
@@ -1295,6 +1213,18 @@ async def store_redirect():
 @router.head("/store", include_in_schema=False)
 async def store_head_redirect():
     return RedirectResponse("/store/", status_code=307)
+
+
+@router.get("/store/product/{product_id}", include_in_schema=False)
+async def store_product(product_id: str, request: Request, lang: str | None = None,
+                        db=Depends(get_db)):
+    """Render canonical product URLs for link unfurlers and retain the browser SPA."""
+    if _is_bot(request):
+        response = await product_seo_page(product_id, request, lang, db)
+    else:
+        response = FileResponse(_store_static_target())
+    response.headers["Vary"] = "User-Agent"
+    return response
 
 
 @router.get("/store/{rest:path}", include_in_schema=False)

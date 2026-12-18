@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { SlidersHorizontal, X } from "lucide-react";
 import { useCategories } from "@/api/hooks";
@@ -38,6 +38,11 @@ export function CatalogControls({ total, category = true, currencies, brands, at
   const lastPage = Math.max(1, Math.ceil((total ?? 0) / CATALOG_PAGE_SIZE));
   const [draft, setDraft] = useState<URLSearchParams | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const sort = useRef<HTMLSelectElement>(null);
+  const chips = useRef<HTMLDivElement>(null);
+  const focusAfterRemoval = useRef<number | null>(null);
+  const expanded = draft !== null;
   const editing = draft ?? params;
   const values = catalogParams(editing);
 
@@ -48,8 +53,37 @@ export function CatalogControls({ total, category = true, currencies, brands, at
     setParams(next, { replace: true });
   }, [total, parsed.page, lastPage, params, setParams]);
 
-  // Back/forward navigation invalidates any unsubmitted sheet edits.
-  useEffect(() => { dialog.current?.close(); }, [params]);
+  // Render the draft controls before the native modal takes focus and
+  // makes the rest of the document inert.
+  useLayoutEffect(() => {
+    const sheet = dialog.current;
+    if (!expanded || !sheet || sheet.open) return;
+    sheet.showModal();
+    sheet.querySelector<HTMLButtonElement>(".catalog-dialog-close")?.focus();
+  }, [expanded]);
+
+  const focusToolbar = () => {
+    const button = trigger.current;
+    if (button && window.getComputedStyle(button).display !== "none") button.focus({ preventScroll: true });
+    else sort.current?.focus({ preventScroll: true });
+  };
+  const closeSheet = () => {
+    if (!dialog.current?.open) return;
+    dialog.current.close();
+    setDraft(null);
+    focusToolbar();
+  };
+  useLayoutEffect(() => {
+    // Back/forward invalidates unsubmitted edits. A removed chip should leave
+    // focus on the next condition, or on the toolbar when none remain.
+    closeSheet();
+    const index = focusAfterRemoval.current;
+    if (index === null) return;
+    focusAfterRemoval.current = null;
+    const remaining = chips.current?.querySelectorAll<HTMLButtonElement>("[data-remove-filter]");
+    if (remaining?.length) remaining[Math.min(index, remaining.length - 1)].focus();
+    else focusToolbar();
+  }, [params]);
 
   const commit = (next: URLSearchParams) => {
     if (draft) setDraft(next);
@@ -158,30 +192,31 @@ export function CatalogControls({ total, category = true, currencies, brands, at
   return <div className="catalog-controls">
     <div className="catalog-toolbar">
       {hasFilters && <>
-        <button type="button" className="catalog-filter-trigger btn-outline" aria-haspopup="dialog" onClick={() => {
-          setDraft(new URLSearchParams(params));
-          dialog.current?.showModal();
-        }}>
+        <button type="button" className="catalog-filter-trigger btn-outline" ref={trigger}
+          aria-haspopup="dialog" aria-controls="catalog-filter-dialog" aria-expanded={expanded}
+          onClick={() => setDraft(new URLSearchParams(params))}>
           <SlidersHorizontal size={16} aria-hidden="true" />{t("market.filters")}{active.length > 0 && <span>{active.length}</span>}
         </button>
         {!draft && fields}
-        <dialog ref={dialog} className="catalog-dialog" aria-labelledby="catalog-filter-heading" onClose={() => setDraft(null)}>
+        <dialog ref={dialog} id="catalog-filter-dialog" className="catalog-dialog" aria-labelledby="catalog-filter-heading"
+          onCancel={event => { event.preventDefault(); closeSheet(); }}
+          onClose={event => { if (!event.currentTarget.open) setDraft(null); }}>
           <div className="catalog-dialog-heading">
             <h2 id="catalog-filter-heading">{t("market.filters")}</h2>
-            <button type="button" className="catalog-dialog-close" aria-label={t("common.close")} onClick={() => dialog.current?.close()}><X size={21} aria-hidden="true" /></button>
+            <button type="button" className="catalog-dialog-close" aria-label={t("common.close")} onClick={closeSheet}><X size={21} aria-hidden="true" /></button>
           </div>
           {draft && fields}
           <div className="catalog-dialog-actions">
             <button type="button" className="catalog-clear" onClick={() => setDraft(withoutCatalogFilters(editing, category))}>{t("market.clearAllFilters")}</button>
             <button type="button" className="catalog-apply btn-primary" onClick={() => {
-              dialog.current?.close();
+              closeSheet();
               if (editing.toString() !== params.toString()) setParams(editing);
             }}>{t("market.applyFilters")}</button>
           </div>
         </dialog>
       </>}
       <label htmlFor="catalog-sort" className="catalog-sort"><span>{t("shop.sortBy")}</span>
-        <select id="catalog-sort" className="input" aria-label={t("shop.sortBy")} value={parsed.sort || ""} onChange={e => update("sort", e.target.value)}>
+        <select ref={sort} id="catalog-sort" className="input" aria-label={t("shop.sortBy")} value={parsed.sort || ""} onChange={e => update("sort", e.target.value)}>
           <option value="">{t("shop.sortDefault")}</option>
           <option value="new">{t("shop.sortNew")}</option>
           <option value="rating">{t("shop.sortRating")}</option>
@@ -190,15 +225,19 @@ export function CatalogControls({ total, category = true, currencies, brands, at
         </select>
       </label>
     </div>
-    {active.length > 0 && <div className="catalog-active">
-      {active.map(({ keys, label }) => <button type="button" className="catalog-chip" key={keys[0]} data-remove-filter={keys[0]}
+    {active.length > 0 && <div className="catalog-active" ref={chips}>
+      {active.map(({ keys, label }, index) => <button type="button" className="catalog-chip" key={keys[0]} data-remove-filter={keys[0]}
         aria-label={t("search.removeCondition", { value: label })} onClick={() => {
+          focusAfterRemoval.current = index;
           const next = new URLSearchParams(params);
           keys.forEach(key => next.delete(key));
           next.delete("page");
           setParams(next);
         }}><bdi>{label}</bdi><X size={14} aria-hidden="true" /></button>)}
-      <button type="button" className="catalog-clear" onClick={() => setParams(withoutCatalogFilters(params, category))}>{t("market.clearAllFilters")}</button>
+      <button type="button" className="catalog-clear" onClick={() => {
+        focusAfterRemoval.current = 0;
+        setParams(withoutCatalogFilters(params, category));
+      }}>{t("market.clearAllFilters")}</button>
     </div>}
     {lastPage > 1 && <div className="marketplace-catalog-pagination flex items-center justify-end gap-3 text-sm" aria-live="polite">
       <button className="marketplace-pagination-button btn-outline px-3" aria-label={t("market.previous")} disabled={parsed.page === 1} onClick={() => update("page", String(parsed.page - 1))}>←</button>

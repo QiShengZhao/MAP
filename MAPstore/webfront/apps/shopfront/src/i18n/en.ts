@@ -1,5 +1,7 @@
 // EN 兜底字典（其余语种回退到此）。键名与现有站点 home.* / cat.* 体系保持一致。
 const en: Record<string, string> = {
+  "a11y.skipToContent": "Skip to main content",
+  "home.recommended": "Inspired by your recent views",
   "wishlist.syncFailed": "Some items are saved only on this device. Try syncing them to your account again.",
   "brand.01.eyebrow": "Objects for the lived-in room",
   "brand.01.title": "Make the everyday more deliberate.",

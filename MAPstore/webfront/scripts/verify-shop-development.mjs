@@ -29,6 +29,9 @@ const npm = (id, group, app, script) => ({ id, group, cwd: path.join(root, 'apps
 const checks = [
   nodeTest('single-store-content', 'shopfront', 'src/components/content.behavior.test.mjs'),
   nodeTest('home-component-behavior', 'shopfront', 'src/components/home.component.behavior.test.mjs'),
+  nodeTest('local-recommendations', 'shopfront', 'src/lib/recommendations.test.mjs'),
+  nodeTest('buyer-accessibility', 'shopfront', 'src/components/accessibility.behavior.test.mjs'),
+  nodeTest('storefront-seo', 'shopfront', 'src/seo/seo.behavior.test.mjs'),
   nodeTest('marketplace-navigation', 'shopfront', 'src/components/marketplace-navigation.behavior.test.mjs'),
   nodeTest('catalog-controls-behavior', 'shopfront', 'src/components/catalog-controls.behavior.test.mjs'),
   nodeTest('product-card-behavior', 'shopfront', 'src/components/product-card.behavior.test.mjs'),

@@ -45,7 +45,16 @@ test("CartDrawer keeps one provider and restores focus through every close path"
     const open = async () => { trigger().focus(); await act(async () => trigger().click()); await flush(); assert.ok(container.querySelector("[data-cart-drawer]")); };
     const activeIs = node => assert.equal(document.activeElement, node);
     await open(); activeIs(container.querySelector("[data-cart-drawer-close]"));
+    assert.ok(trigger().hasAttribute("inert"));
+    assert.ok(container.querySelector("main").hasAttribute("inert"));
+    trigger().focus();
+    activeIs(container.querySelector("[data-cart-drawer-close]"));
+    const tab = new dom.window.KeyboardEvent("keydown", { key: "Tab", cancelable: true, bubbles: true });
+    document.activeElement.dispatchEvent(tab);
+    assert.ok(tab.defaultPrevented);
     await act(async () => container.querySelector("[data-cart-drawer-close]").click()); await flush(); activeIs(trigger());
+    assert.ok(!trigger().hasAttribute("inert"));
+    assert.ok(!container.querySelector("main").hasAttribute("inert"));
     await open(); await act(async () => container.querySelector("[data-cart-drawer-backdrop]").click()); await flush(); activeIs(trigger());
     await open(); await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await flush(); activeIs(trigger());
     await open(); await act(async () => container.querySelector("[data-remove-trigger]").click()); await flush(); assert.equal(trigger(), null);

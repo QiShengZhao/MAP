@@ -8,6 +8,8 @@ import { STORE_SLUG, isStoreShop } from "@/lib/single-store";
 import { useI18n } from "@/i18n";
 import { useShopping } from "@/state/shopping";
 import { gridColumnClass, heroPresentation, richTextBody, storefrontLink } from "./module-presentation";
+import { useSeo } from "@/seo/useSeo";
+import { pageUrl } from "@/seo/site";
 
 type Module = { id: string; type: string; config?: Record<string, unknown>; visibility?: { enabled?: boolean; countries?: string[] } };
 export type PublishedPage = { modules?: Module[]; revision?: number; variant_id?: string; shop_slug?: string };
@@ -101,7 +103,7 @@ function HeroModule({ config, shop }: { config: Record<string, unknown>; shop: s
   const button = href && (href.startsWith("/")
     ? <Link className="btn-primary mt-6 inline-flex" to={href}>{hero.label || t("nav.shop")}</Link>
     : <a className="btn-primary mt-6 inline-flex" href={href}>{hero.label || t("nav.shop")}</a>);
-  return <section className={`my-5 overflow-hidden rounded-2xl border border-line bg-action-50 ${showImage ? "grid lg:grid-cols-2" : ""}`}>
+  return <section data-storefront-hero className={`my-5 overflow-hidden rounded-2xl border border-line bg-action-50 ${showImage ? "grid lg:grid-cols-2" : ""}`}>
     <div className="flex flex-col justify-center p-6 sm:p-10 lg:p-12">
       {hero.eyebrow && <p className="text-sm font-medium text-action-700">{hero.eyebrow}</p>}
       <h2 className="mt-2 max-w-2xl break-words text-3xl font-semibold leading-tight text-ink sm:text-4xl">{hero.title}</h2>
@@ -140,9 +142,13 @@ function StorefrontModules({ modules, shop }: { modules: Module[]; shop: string 
 }
 
 export function ConfiguredStorefront({ page }: { page: ReturnType<typeof usePublishedStorefront> }) {
+  const modules = Array.isArray(page.data?.modules) ? page.data.modules.filter((module) => module.visibility?.enabled !== false) : [];
+  const lead = modules.find(module => module.type === "hero" || module.type === "image_banner");
+  const hero = heroPresentation(lead?.config ?? {});
+  useSeo({ title: hero.title || undefined, description: hero.subtitle || undefined,
+    image: hero.image || undefined, canonical: pageUrl("/") });
   if (page.isPending) return <Container className="pt-5"><div className="flex justify-center py-6"><Spinner /></div></Container>;
   if (page.isError) return null;
-  const modules = Array.isArray(page.data?.modules) ? page.data.modules.filter((module) => module.visibility?.enabled !== false) : [];
   if (!modules.length) return null;
   return <Container className="py-5" data-storefront-revision={page.data?.variant_id || page.data?.revision}>
     <StorefrontModules modules={modules} shop={STORE_SLUG} />

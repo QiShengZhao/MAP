@@ -12,9 +12,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from MAPstore.core.config import settings
-
-
 COMMERCE_SIGNAL_SCHEMA_VERSION = 1
 COMMERCE_SIGNAL_EVENTS = frozenset({
     "page_view", "search", "search_click", "product_view", "compare",
@@ -46,6 +43,14 @@ RETURN_REASON_CODES = frozenset({
 
 class CommerceSignalError(ValueError):
     """Signal rejected before it can enter the durable authority."""
+
+
+def analytics_environment(value: str | None = None) -> str:
+    """Map the deployment's production name to the existing eight-character event field."""
+    if value is None:
+        from MAPstore.core.config import settings
+        value = getattr(settings, "ENV", "prod")
+    return "prod" if value == "production" else value or "prod"
 
 
 @dataclass(frozen=True)
@@ -200,7 +205,7 @@ def build_commerce_signal(*, tenant_id: str, event: str, session_id: str = "",
     if normalized_at.tzinfo is not None:
         normalized_at = normalized_at.astimezone(timezone.utc).replace(tzinfo=None)
     return CommerceSignal(
-        tenant_id=tenant_id, env=_bounded(env or getattr(settings, "ENV", "prod"), 8, "env") or "prod",
+        tenant_id=tenant_id, env=_bounded(analytics_environment(env or None), 8, "env") or "prod",
         event=event, actor_scope=_bounded(actor_scope, 24, "actor_scope") or "anonymous",
         actor=_bounded(actor, 128, "actor"), session_id=_bounded(session_id, 64, "session_id"),
         locale=_bounded(locale, 16, "locale"), context=_context(context, _bounded(locale, 16, "locale")),
@@ -212,5 +217,5 @@ def build_commerce_signal(*, tenant_id: str, event: str, session_id: str = "",
     )
 
 
-__all__ = ["CommerceSignal", "CommerceSignalError", "COMMERCE_SIGNAL_EVENTS",
+__all__ = ["CommerceSignal", "CommerceSignalError", "COMMERCE_SIGNAL_EVENTS", "analytics_environment",
            "build_commerce_signal"]

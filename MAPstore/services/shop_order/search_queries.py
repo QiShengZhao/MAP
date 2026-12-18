@@ -6,8 +6,8 @@
 """
 from sqlalchemy import select
 
-from MAPstore.core.config import settings
 from MAPstore.backend.domain.commerce_order_models import ShopSearchQuery
+from MAPstore.services.shop_order.commerce_signal import analytics_environment
 
 _UNKNOWN_COUNT = -1
 _MAX_COUNT = 1_000_000
@@ -36,10 +36,6 @@ def parse_results_count(meta: dict | None) -> int:
     return min(n, _MAX_COUNT)
 
 
-def _env() -> str:
-    return (getattr(settings, "ENV", None) or "prod")[:8]
-
-
 async def record_search(db, *, tenant_id: str, session_id: str,
                         meta: dict | None) -> ShopSearchQuery | None:
     query, norm = normalize_query((meta or {}).get("query"))
@@ -47,7 +43,7 @@ async def record_search(db, *, tenant_id: str, session_id: str,
         return None
     row = ShopSearchQuery(
         tenant_id=tenant_id,
-        env=_env(),
+        env=analytics_environment(),
         session_id=(session_id or "")[:64],
         query=query,
         query_norm=norm,

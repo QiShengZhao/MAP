@@ -1,6 +1,7 @@
 // 平台内容渲染：顶部公告条 / 首页 banner 轮播 / CMS 落地页
 import { useParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
+import { useSeo } from "@/seo/useSeo";
 import { useContent, useStorefrontPage } from "@/api/hooks";
 import type { ContentItem } from "@/api/types";
 import { isStoreShop, singleStoreRedirect } from "@/lib/single-store";
@@ -27,7 +28,7 @@ function storeContent(items: ContentItem[] = []) {
   });
 }
 
-function ContentLoadError({ retry }: { retry: () => unknown }) {
+export function ContentLoadError({ retry }: { retry: () => unknown }) {
   const { t } = useI18n();
   return (
     <div data-boundary="platform-content-error" role="alert" className="border-b border-err/30 bg-err/5 px-4 py-2 text-center text-sm text-err">
@@ -102,6 +103,12 @@ export function CmsPage() {
   const { data, isLoading } = content;
   const page = (data ?? []).find((p) => p.handle === handle);
   const paragraphs = (page?.body ?? "").split(/\n\s*\n/).filter(Boolean);
+  const title = storefront.data?.title || page?.title;
+  useSeo({
+    title: title || t("content.notFound"),
+    description: storefront.data ? undefined : paragraphs[0]?.slice(0, 240),
+    noindex: !title || storefront.isLoading || (!storefront.data && content.isError),
+  });
   if (content.isError && !storefront.data) return <ContentLoadError retry={content.refetch} />;
   if (storefront.isLoading || (storefront.isError && isLoading)) return null;
   if (storefront.data) {

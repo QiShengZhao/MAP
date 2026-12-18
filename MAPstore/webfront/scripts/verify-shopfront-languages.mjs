@@ -49,6 +49,19 @@ async function initialLanguage() {
     assert.equal(await picker.inputValue(), "zh-CN");
     await page.reload();
     await page.locator('html[lang="zh-CN"] [data-pdp-title]').waitFor();
+    // A localized entry link is a hint for first visits, never a preference write.
+    const linked = new URL(url);
+    linked.searchParams.set("lang", "de");
+    const navigate = async expected => {
+      const response = page.waitForResponse(res => new URL(res.url()).pathname === "/v1/shop/products/" + product);
+      await page.goto(linked.href);
+      await localizedResponse(await response, expected);
+      await page.locator('html[lang="' + expected + '"] [data-pdp-title]').waitFor();
+    };
+    await navigate("zh-CN");
+    await page.evaluate(() => localStorage.removeItem("mapshop_lang"));
+    await navigate("de");
+    assert.equal(await page.evaluate(() => localStorage.getItem("mapshop_lang")), null);
   } finally {
     await context.close();
   }

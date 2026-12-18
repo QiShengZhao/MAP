@@ -62,7 +62,7 @@ function HomeHero() {
         srcSet={`${base}global-marketplace-v2-640.avif 640w, ${base}global-marketplace-v2-1280.avif 1280w, ${base}global-marketplace-v2-1672.avif 1672w`} />
       <img className="marketplace-intro-art" src={`${base}global-marketplace-v2.jpg`}
         srcSet={`${base}global-marketplace-v2.jpg 1672w`} sizes={sizes}
-        width={1672} height={941} alt="" aria-hidden="true" />
+        {...{ fetchpriority: "high" }} width={1672} height={941} alt="" aria-hidden="true" />
     </picture>
     <div className="marketplace-intro-copy">
       <p className="eyebrow"><Globe2 size={16} aria-hidden />{t("home.heroEyebrow")}</p>
@@ -155,7 +155,9 @@ export function HomeSections() {
       <ProductShelf title={t("home.trendTitle")} to="/shop?sort=rating" items={ratedItems}
         loading={rated.isLoading} error={rated.isError} retry={() => rated.refetch()} categories={categories} />}
     <SavedSearches />
-    <RecentlyViewed />
+    <RecentlyViewed categories={categories.data ?? []} candidates={[latest, deals, rated].flatMap(
+      feed => feed.isError || feed.data?.fallback ? [] : feed.data?.items ?? [],
+    )} />
     <aside className="marketplace-delivery-note">
       <Truck aria-hidden /><div><Link to="/coverage">{t("coverage.title")}</Link><p>{t("home.heroSub")}</p></div>
     </aside>

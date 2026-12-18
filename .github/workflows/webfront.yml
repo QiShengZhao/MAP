@@ -55,6 +55,14 @@ jobs:
         working-directory: MAPstore/webfront/apps/shopfront
         run: node --experimental-strip-types --test src/i18n/*.test.mjs
 
+      - name: Check single-store discovery, consent, accessibility and SEO
+        working-directory: MAPstore/webfront/apps/shopfront
+        run: |
+          node --experimental-strip-types --test src/api/single-store.behavior.test.mjs \
+            src/lib/recommendations.test.mjs src/lib/analytics-minimization.test.mjs \
+            src/components/accessibility.behavior.test.mjs src/components/cart-drawer.behavior.test.mjs \
+            src/components/catalog-controls.behavior.test.mjs src/seo/seo.behavior.test.mjs
+
       - name: Thor owner boundary behavior
         working-directory: thor/webfront
         run: npm run test:boundary

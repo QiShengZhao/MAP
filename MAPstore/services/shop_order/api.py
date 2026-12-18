@@ -40,7 +40,7 @@ from MAPstore.core.t15_signals import (
 from MAPstore.services.shop_common import ensure_platform_shop, resolve_shop_id
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.services.shop_order.commerce_signal import (
-    CommerceSignalError, build_commerce_signal,
+    CommerceSignalError, analytics_environment, build_commerce_signal,
 )
 from MAPstore.services.content_attribution import verify_content_attribution_token
 from MAPstore.services.shop_order.promo_engine import PromoLine, apply_promos
@@ -3661,7 +3661,7 @@ async def _record_authoritative_conversion(db, order) -> dict:
                 event="payment_success", actor=order.user_id or "",
                 seller_tenant_id=order.seller_tenant_id or "",
                 session_id=session_id, path="/checkout/success", meta=meta,
-                env=getattr(settings, "ENV", "prod"),
+                env=analytics_environment(),
                 consent="granted", source_version=MERCHANT_ATTRIBUTED_EVENT_VERSION,
                 event_version=2,
                 idempotency_key=f"shopfront:payment_success:{order.id}"))

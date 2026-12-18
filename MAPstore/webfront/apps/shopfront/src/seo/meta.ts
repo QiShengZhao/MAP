@@ -19,6 +19,10 @@ export function removeMeta(opts: { name?: string; property?: string }): void {
   document.head.querySelector(`meta[${attr}="${key}"]`)?.remove();
 }
 
+export function removeLink(rel: string) {
+  document.head.querySelectorAll(`link[rel="${rel}"]`).forEach(link => link.remove());
+}
+
 export function setLink(rel: string, href: string, attrs: Record<string, string> = {}): void {
   let el = document.head.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
   if (!el) {
@@ -39,7 +43,7 @@ export function setJsonLd(id: string, data: unknown, managed = false): void {
     if (managed) el.setAttribute("data-seo", "1");
     document.head.appendChild(el);
   }
-  el.textContent = JSON.stringify(data);
+  el.textContent = JSON.stringify(data).replace(/</g, "\\u003c");
 }
 
 // 清除由 useSeo 托管的页面级 JSON-LD（保留全局 org/website 等固定节点）

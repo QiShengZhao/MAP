@@ -11,6 +11,9 @@ test("language preference, browser variants and unsupported values", () => {
   assert.equal(resolveLanguage("bad", ["xx", "zh-Hans-HK"]), "zh-CN");
   assert.equal(resolveLanguage("de", ["zh-TW"]), "de");
   assert.equal(resolveLanguage(null, ["pt-BR"]), "pt");
+  assert.equal(resolveLanguage(null, ["en"], "de"), "de");
+  assert.equal(resolveLanguage("fr", ["en"], "de"), "fr");
+  assert.equal(resolveLanguage(null, ["en"], "invalid"), "en");
   assert.equal(resolveLanguage(null, ["xx"]), "en");
 });
 

@@ -1,0 +1,55 @@
+/* Keep anchor targets and keyboard focus clear of the sticky shop controls. */
+html:has(.shop-header) {
+  scroll-padding-top: calc(var(--shop-header-height, 8rem) + 8px);
+}
+html:has(.pdp-sticky[aria-hidden="false"]) {
+  scroll-padding-bottom: calc(6rem + env(safe-area-inset-bottom));
+}
+.skip-to-content {
+  position: fixed;
+  z-index: 90;
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100vw - 16px);
+  min-height: 44px;
+  padding: 8px 16px;
+  background: #143eae;
+  color: white;
+  border-radius: 8px;
+  font-weight: 600;
+  transform: translateY(calc(-100% - 16px));
+}
+.skip-to-content:focus { transform: none; }
+.skip-to-content:focus-visible { outline: 3px solid white; box-shadow: 0 0 0 6px #143eae; }
+#shop-main:focus-visible { outline-offset: -3px; }
+:is(.catalog-controls, #shop-menu, #cart-drawer, #analytics-consent) :focus-visible {
+  outline: 3px solid #1649be;
+  outline-offset: 2px;
+}
+:is(.catalog-controls, #shop-menu, #cart-drawer) :is(.btn-primary, .catalog-chip):focus-visible {
+  outline-offset: 1px;
+}
+:is(.catalog-controls, #analytics-consent) :is(button, select), #shop-menu .shop-logo {
+  min-height: 44px;
+}
+.catalog-dialog-close, #analytics-consent .analytics-consent-close { min-width: 44px; }
+.catalog-dialog .catalog-fields, #market-departments > div, .cart-drawer-content {
+  scroll-padding-block: 8px;
+  overscroll-behavior: contain;
+}
+@media (forced-colors: active) {
+  :is(a, button, input, select, textarea, [tabindex]):focus-visible,
+  .shop-language:focus-within, .shop-destination-control:focus-within {
+    outline: 3px solid Highlight !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html, .shop-main-links nav, .catalog-active { scroll-behavior: auto !important; }
+  :is(.shop-header, .shop-bottom-nav, #shop-menu, #cart-drawer, #analytics-consent, .catalog-controls),
+  :is(.shop-header, .shop-bottom-nav, #shop-menu, #cart-drawer, #analytics-consent, .catalog-controls) * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -1,5 +1,7 @@
 // vi 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const vi: Record<string, string> = {
+  "a11y.skipToContent": "Chuyển đến nội dung chính",
+  "home.recommended": "Gợi ý dựa trên sản phẩm đã xem gần đây",
   "wishlist.syncFailed": "Một số sản phẩm chỉ được lưu trên thiết bị này. Hãy thử đồng bộ lại với tài khoản của bạn.",
   "brand.01.eyebrow": "Vật dụng cho tổ ấm",
   "brand.01.title": "Chăm chút cho từng ngày.",

@@ -40,6 +40,7 @@ export interface Product {
   stock?: number;
   in_stock?: boolean;
   category?: string;
+  category_id?: string;
   badges?: string[];
   variants?: ProductVariant[];
   has_variants?: boolean;

@@ -11,7 +11,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ROUTER_BASENAME } from "@/lib/base";
 import { I18nProvider, useI18n } from "@/i18n";
-import { CartProvider } from "@/state/cart";
+import { CartProvider, useCart } from "@/state/cart";
 import { UIProvider } from "@/state/ui";
 import { useUI } from "@/state/ui";
 import { GlobalSeo } from "@/seo/useSeo";
@@ -120,12 +120,22 @@ const sentPageViewNavigations = new Set<string>();
 function PageViewTracker() {
   const location = useLocation();
   const { consent } = useAnalyticsConsent();
+  const { cartOpen } = useUI();
+  const { count } = useCart();
+  const drawerViewed = useRef(false);
   useEffect(() => {
+    if (!cartOpen) { drawerViewed.current = false; return; }
+    if (consent !== "granted" || !count || drawerViewed.current || isStorefrontPreviewFrame) return;
+    drawerViewed.current = true;
+    trackShopEvent("page_view", { placement: "cart_drawer" });
+  }, [cartOpen, consent, count]);
+  useEffect(() => {
+    if (isStorefrontPreviewFrame || singleStoreRedirect(location) || (location.pathname === "/cart" && !count)) return;
     const navigationId = pageViewNavigationId(location.key, location.pathname);
     if (!shouldTrackPageView(consent, navigationId, sentPageViewNavigations)) return;
     sentPageViewNavigations.add(navigationId);
     trackShopEvent("page_view");
-  }, [consent, location.key, location.pathname]);
+  }, [consent, location, count]);
   return null;
 }
 
@@ -192,14 +202,31 @@ function StoreHome() {
 function Layout() {
   const location = useLocation();
   const { pathname } = location;
+  const { t } = useI18n();
+  const action = useNavigationType();
+  const previousPath = useRef(pathname);
   const { cartOpen } = useUI();
   const isCheckout = /^\/checkout\/?$/.test(pathname);
   const safeUtilitySurface = cartOpen || pathname === "/cart" || isCheckout;
   const mainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (previousPath.current === pathname) return;
+    previousPath.current = pathname;
+    // Same-page filters retain their controls. History and fragment navigation
+    // keep their own scroll target instead of jumping to the start of the page.
+    if (action !== "POP" && !location.hash && !cartOpen) {
+      mainRef.current?.focus({ preventScroll: true });
+    }
+  }, [action, pathname, location.hash, cartOpen]);
   const redirect = singleStoreRedirect(location);
   if (redirect) return <Navigate to={redirect} replace />;
   return (
     <div className="flex min-h-screen flex-col">
+      <a href="#shop-main" className="skip-to-content" onClick={event => {
+        event.preventDefault();
+        mainRef.current?.focus({ preventScroll: true });
+        mainRef.current?.scrollIntoView({ block: "start", behavior: "instant" });
+      }}>{t("a11y.skipToContent")}</a>
       <ScrollProgress />
       <MockBadge />
       {!isCheckout && <AnnouncementBar />}

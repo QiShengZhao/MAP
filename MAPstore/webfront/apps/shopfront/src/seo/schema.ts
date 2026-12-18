@@ -1,48 +1,46 @@
-import type { Product, BlogPost } from "@/api/types";
-import { SITE, pageUrl } from "./site";
+import type { Product, ProductVariant, BlogPost } from "@/api/types";
+import { variantGallery } from "@/lib/variant-selection";
+import { SITE, imageUrl, pageUrl } from "./site";
 
-// 商品结构化数据（Product + Offer + 可选 AggregateRating）
-export function buildProductLd(p: Product, url: string) {
-  const image =
-    p.images && p.images.length
-      ? p.images.map((i) => i.url)
-      : p.image_url
-        ? [p.image_url]
-        : [];
+const validCents = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+
+export function buildProductLd(p: Product, url: string, variant?: ProductVariant, lang?: string) {
+  const images = [...new Set(variantGallery(p, variant).map(imageUrl).filter(Boolean))];
   const base: Record<string, unknown> = {
     "@type": "Product",
     name: p.name,
-    description: p.description ?? "",
-    image,
     url,
-    sku: p.id,
-    brand: { "@type": "Brand", name: SITE.name },
-    offers: {
-      "@type": "Offer",
-      /* JSON-LD 报的必须是买家实付价（B4-2）。含税报价下 price_cents 本就是
-         含税价、gross 与它相等；不含税报价下 gross = 净价 + 税，比标价高——
-         购物比价平台按这个数排序，报净价会让我们在结果里显得更便宜，到了
-         结算页却变贵，属于 Google Merchant 的价格不符。 */
-      price: ((p.gross_cents ?? p.price_cents) / 100).toFixed(2),
-      priceCurrency: p.currency,
-      valueAddedTaxIncluded: p.display_mode === "gross",
-      url,
-      availability: p.in_stock
-        ? "https://schema.org/InStock"
-        : "https://schema.org/OutOfStock",
-    },
+    ...(lang && { mainEntityOfPage: { "@type": "WebPage", "@id": url, inLanguage: lang } }),
+    ...(p.description?.trim() && { description: p.description }),
+    ...(images.length && { image: images }),
+    ...(variant?.sku?.trim() && { sku: variant.sku }),
   };
-  if (p.rating?.average) {
-    base.aggregateRating = {
-      "@type": "AggregateRating",
-      ratingValue: p.rating.average,
-      reviewCount: p.rating.count ?? 0,
+  const source = variant ?? p;
+  // A product's gross price can belong to its cheapest SKU. Never apply it to another variant.
+  const price = variant ? variant.price_cents : p.gross_cents ?? p.price_cents;
+  const needsVariant = p.has_variants || p.variants?.length || p.price_from;
+  if ((!needsVariant || variant?.id) && validCents(source.price_cents) && validCents(price) && /^[A-Z]{3}$/.test(p.currency)) {
+    const offer: Record<string, unknown> = {
+      "@type": "Offer",
+      price: (price / 100).toFixed(2),
+      priceCurrency: p.currency,
+      url: variant ? `${url}?variant=${encodeURIComponent(variant.id)}` : url,
     };
+    if (typeof source.in_stock === "boolean") {
+      const digital = p.sale_policy?.kind === "digital" || p.sale_policy?.kind === "subscription";
+      const available = source.in_stock && (digital || source.stock == null || source.stock > 0);
+      const state = !available ? "OutOfStock" : p.sale_policy?.kind === "preorder" ? "PreOrder" : "InStock";
+      offer.availability = "https://schema.org/" + state;
+    }
+    base.offers = offer;
+  }
+  const { average, count } = p.rating ?? {};
+  if (typeof average === "number" && average > 0 && average <= 5 && typeof count === "number" && Number.isSafeInteger(count) && count > 0) {
+    base.aggregateRating = { "@type": "AggregateRating", ratingValue: average, reviewCount: count };
   }
   return base;
 }
 
-// 面包屑结构化数据
 export function buildBreadcrumbLd(items: { label: string; to?: string }[]) {
   return {
     "@type": "BreadcrumbList",
@@ -55,16 +53,20 @@ export function buildBreadcrumbLd(items: { label: string; to?: string }[]) {
   };
 }
 
-// 博客文章结构化数据（BlogPosting）
-export function buildBlogPostingLd(b: BlogPost, url: string) {
+export function buildBlogPostingLd(b: BlogPost, url: string, lang?: string) {
+  const cover = imageUrl(b.cover_url);
+  const published = typeof b.published_at === "string" ? b.published_at.trim() : undefined;
   return {
     "@type": "BlogPosting",
     headline: b.title,
-    description: b.excerpt ?? "",
-    image: b.cover_url ? [b.cover_url] : [],
-    datePublished: b.published_at ?? new Date().toISOString(),
-    author: { "@type": "Person", name: b.author ?? SITE.name },
-    publisher: { "@type": "Organization", name: SITE.name },
+    url,
+    ...(lang && { inLanguage: lang }),
+    ...(b.excerpt?.trim() && { description: b.excerpt }),
+    ...(cover && { image: [cover] }),
+    ...(published && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(published) && Number.isFinite(Date.parse(published))
+      && { datePublished: published }),
+    ...(b.author?.trim() && { author: { "@type": "Person", name: b.author } }),
+    publisher: { "@type": "Organization", name: SITE.name, url: pageUrl("/") },
     mainEntityOfPage: { "@type": "WebPage", "@id": url },
   };
 }

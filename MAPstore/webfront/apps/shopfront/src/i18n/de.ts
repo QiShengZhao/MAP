@@ -1,5 +1,7 @@
 // de 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const de: Record<string, string> = {
+  "a11y.skipToContent": "Zum Hauptinhalt springen",
+  "home.recommended": "Passend zu deinen zuletzt angesehenen Artikeln",
   "wishlist.syncFailed": "Einige Artikel sind nur auf diesem Gerät gespeichert. Versuchen Sie erneut, sie mit Ihrem Konto zu synchronisieren.",
   "merchant.contactSeller": "Fragen zu Produkten und Bestellungen",
   "offers.shipping": "Versand",

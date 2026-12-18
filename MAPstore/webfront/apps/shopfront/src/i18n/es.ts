@@ -1,5 +1,7 @@
 // es 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const es: Record<string, string> = {
+  "a11y.skipToContent": "Saltar al contenido principal",
+  "home.recommended": "Según lo que has visto recientemente",
   "wishlist.syncFailed": "Algunos artículos solo se han guardado en este dispositivo. Vuelve a sincronizarlos con tu cuenta.",
   "merchant.contactSeller": "Consultas sobre productos y pedidos",
   "offers.shipping": "Envío",

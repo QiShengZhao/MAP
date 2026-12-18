@@ -1,5 +1,7 @@
 // id 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const id: Record<string, string> = {
+  "a11y.skipToContent": "Langsung ke konten utama",
+  "home.recommended": "Pilihan dari riwayat penelusuran terbaru Anda",
   "wishlist.syncFailed": "Beberapa produk hanya tersimpan di perangkat ini. Coba sinkronkan kembali dengan akun Anda.",
   "brand.01.eyebrow": "Pernak-pernik ruang keluarga",
   "brand.01.title": "Jalani hari dengan lebih saksama.",

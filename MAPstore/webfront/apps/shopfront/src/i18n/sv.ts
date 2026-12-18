@@ -1,5 +1,7 @@
 // sv 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const sv: Record<string, string> = {
+  "a11y.skipToContent": "Hoppa till huvudinnehållet",
+  "home.recommended": "Baserat på det du nyligen tittat på",
   "wishlist.syncFailed": "Vissa varor har bara sparats på den här enheten. Försök synkronisera dem med ditt konto igen.",
   "merchant.contactSeller": "Frågor om produkter och beställningar",
   "offers.shipping": "Frakt",

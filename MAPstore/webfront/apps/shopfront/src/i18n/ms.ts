@@ -1,5 +1,7 @@
 // Terjemahan Bahasa Melayu. Kunci dan placeholder mesti sepadan dengan en.
 const ms: Record<string, string> = {
+  "a11y.skipToContent": "Langkau ke kandungan utama",
+  "home.recommended": "Cadangan berdasarkan produk yang baru dilihat",
   "wishlist.syncFailed": "Sesetengah produk hanya disimpan pada peranti ini. Cuba segerakkannya dengan akaun anda sekali lagi.",
   "brand.01.eyebrow": "Barangan untuk ruang yang dihuni",
   "brand.01.title": "Hargai detik kecil setiap hari.",

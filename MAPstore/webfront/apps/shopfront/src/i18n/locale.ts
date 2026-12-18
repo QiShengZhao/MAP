@@ -26,6 +26,9 @@ export const LANGS = [
 export type Lang = (typeof LANGS)[number]["code"];
 
 const KEY = "mapshop_lang";
+// A localized search result can hint the first language. Keep the hint for
+// this document only, so following internal links does not change API locale.
+const entryLanguage = typeof window === "undefined" ? null : new URLSearchParams(window.location?.search).get("lang");
 let selected: Lang | undefined;
 
 function normalize(raw: string): Lang | undefined {
@@ -35,8 +38,8 @@ function normalize(raw: string): Lang | undefined {
   return LANGS.find(l => l.code === base)?.code;
 }
 
-export function resolveLanguage(saved: string | null, browser: readonly string[]): Lang {
-  for (const value of [saved, ...browser]) {
+export function resolveLanguage(saved: string | null, browser: readonly string[], hint?: string | null): Lang {
+  for (const value of [saved, hint, ...browser]) {
     const lang = value && normalize(value);
     if (lang) return lang;
   }
@@ -48,7 +51,7 @@ export function currentLang(): Lang {
   let saved = null;
   try { saved = localStorage.getItem(KEY); } catch { /* storage is optional */ }
   const browser = typeof navigator === "undefined" ? [] : [...(navigator.languages ?? []), navigator.language];
-  return resolveLanguage(saved, browser);
+  return resolveLanguage(saved, browser, entryLanguage);
 }
 
 export function rememberLanguage(lang: Lang) {

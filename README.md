@@ -358,7 +358,7 @@ flowchart TB
 
 ### 语言、配送地与币种
 
-买家可以从页头选择 22 种语言。首次访问按浏览器的语言偏好匹配，找不到支持的语言时使用英语。之后优先使用买家保存的选择。`zh-Hant`、`zh-HK`、`zh-MO`、`zh-TW` 使用繁体中文，手机页头用“简”和“繁”区分两种中文。阿拉伯语和希伯来语使用从右向左的布局。
+买家可以从页头选择 22 种语言。优先使用买家保存的选择。首次访问时先读取入口链接中有效的 `lang` 提示，再匹配浏览器语言，最后回退到英语。链接提示不会写入买家偏好。`zh-Hant`、`zh-HK`、`zh-MO`、`zh-TW` 使用繁体中文，手机页头用“简”和“繁”区分两种中文。阿拉伯语和希伯来语使用从右向左的布局。
 
 | 切换语言时 | 处理方式 |
 | --- | --- |
@@ -387,6 +387,39 @@ flowchart TB
 **收藏接口**　游客通过 `POST /v1/shop/wishlist/products?shop=platform` 分批查询，每次最多 100 个 `product_ids`。登录后的收藏读写也携带 `shop=platform`，服务端同时校验买家和店铺归属。`GET /v1/shop/wishlist?shop=platform` 保留本店已下架商品的收藏 ID，仅展示在售商品卡。
 
 **费用与提交**　商品小计只计算当前组的商品。更换目的地、规格、数量或币种后重新请求[配送报价](MAPstore/webfront/apps/shopfront/src/api/shipping-quote.ts)。未选择目的地、不可配送、报价失败分别提示，未知费用不会显示为免运费。只有服务端报价与商品小计一致、费用完整且价格和库存复核通过，才显示当前应付金额。地址不完整、无可用支付方式或存在未解决的结账冲突时仍会阻止提交。订单创建与重试规则见[从报价到下单](#从报价到下单)。
+
+### 单店推荐、无障碍与搜索收录
+
+**回访推荐**　[基础首页](MAPstore/webfront/apps/shopfront/src/components/shopping.tsx)会将最近浏览的最多 12 个商品 ID 合并为一次本店查询，复用公开商品卡接口，不写入收藏。浏览器用首页已有的新品、优惠和评分商品[计算推荐顺序](MAPstore/webfront/apps/shopfront/src/lib/recommendations.ts)。同分类优先，其次是同一上级分类，再结合浏览顺序、次数和同币种价格差排序。最多展示 6 件，排除已看、已加购、重复、缺货和店铺归属不明的商品。
+
+没有相关商品时不显示推荐。清除本店浏览记录会同时移除推荐，保留旧外店记录。已发布的装修首页沿用 ERP 编排。首图按屏幕尺寸选择资源并提高请求优先级，商品图仍按需加载。
+
+**键盘操作**　首次按 `Tab` 可跳到主内容。桌面分类按钮支持 `↓` 打开菜单，`Esc` 返回。手机菜单、筛选框和购物车打开时限制焦点范围，关闭后恢复到触发控件。固定顶栏和购买栏为键盘焦点留出空间。站点保留系统的减少动画和高对比度偏好。
+
+**收录与分享**　[Catalog](MAPstore/services/shop_catalog/seo.py)和[买家前端](MAPstore/webfront/apps/shopfront/src/seo/useSeo.ts)统一使用 `/store/product/{slug}` 作为商品规范网址。站点地图只列出自营店商品，语言链接只列出已有译名的语种。爬虫可直接读取商品 HTML，分享链接可按规格展示价格、库存和图片。搜索、购物车、结账、账号和预览等页面通过前端标记为 `noindex`。旧服务端入口 `/shop/{外店}` 和带外店参数的 `/product/{slug}` 返回 404，避免重名商品串店。
+
+部署时将 Catalog 的 `PUBLIC_BASE_URL` 与前端构建时的 `VITE_SITE_URL` 指向同一公开站点源。未指定后者时前端使用当前域名。首页和商品页区分浏览器与爬虫响应，代理缓存应保留 `Vary: User-Agent`。
+
+### 自营店转化分析
+
+[买家端统计](MAPstore/webfront/apps/shopfront/src/lib/analytics.ts)在服务端确认授权后启用。授权未知或被拒绝时不发送，撤回后清除统计会话 ID。搜索统计只上报结果数量和点击的商品 ID，不传搜索原文、网址参数或来源页。商品和结账事件的店铺归属由服务端核验。
+
+[只读报表](MAPstore/scripts/shopfront_conversion.py)直接查询 Order 的 `analytics_events`，将已授权的本店样本分为桌面、手机和平板三组。每次展示最多记一次转化，动作须在同一设备类型和会话中发生，晚于对应展示，且间隔不超过 30 分钟。连续多次展示以最近一次为准。
+
+| 指标 | 分母 | 转化动作 |
+| --- | --- | --- |
+| 搜索后商品点击率 | 搜索结果加载成功次数，含零命中 | 点击搜索结果中的商品 |
+| 详情加购率 | 本店商品详情浏览次数 | 在详情页加购同一商品，列表快捷加购不计入 |
+| 购物车进入结账率 | 非空购物车页面或抽屉展示次数 | 所选商品组通过购物车复核并进入结账 |
+
+在仓库根目录使用具备读取权限的 Order 连接，配置 `ORDER_DATABASE_URL`、`COMMERCE_PLATFORM_TENANT_ID` 和目标 `ENV`。`production` 对应事件表的 `prod`。默认统计最近 7 天，指定时间时使用 UTC 左闭右开区间。
+
+```bash
+python -m MAPstore.scripts.shopfront_conversion
+python -m MAPstore.scripts.shopfront_conversion --since 2026-12-01 --until 2026-12-08
+```
+
+输出包含展示数 `denominator`、转化数 `conversions` 和比率 `rate`，没有样本时比率为 `null`。报表只输出汇总值。比较不同版本时需对齐统计时段和设备类型，并关注样本量与授权比例。
 
 ### 网关分发
 
@@ -802,11 +835,25 @@ python -m pytest -q --no-cov MAPstore/tests/test_shop_scope.py MAPstore/tests/te
   MAPstore/tests/test_public_product_resolution.py MAPstore/tests/test_shop_wishlist.py MAPstore/tests/test_catalog_single_shop.py
 ```
 
+[第三阶段回归](MAPstore/webfront/scripts/verify-shopfront-phase-three.mjs)使用基础首页和本店两件不同在售商品。第一件须能按名称搜索、直接加购并获得美国配送报价，首页货架还需有同币种、同分类或同部门的其他有货商品。脚本用临时访客记录检查批量查询、推荐、清除记录、键盘焦点、商品结构化数据、授权与撤回。它会写入测试统计事件，请使用独立测试库。
+
+```bash
+SHOP_UI_PRODUCT=qa-electronics SHOP_UI_RECENT=qa-mobile-phones-accessories \
+SHOP_UI_EVIDENCE="$(mktemp -d)" node MAPstore/webfront/scripts/verify-shopfront-phase-three.mjs
+
+python -m pytest -q --no-cov MAPstore/tests/test_storefront_seo.py MAPstore/tests/test_shopfront_conversion.py
+```
+
+[Frontend CI](.github/workflows/webfront.yml)随前端改动运行单店、推荐、分析授权、键盘操作、筛选、购物车和 SEO 测试。浏览器实测与数据库报表另在本地隔离环境执行。
+
 | 本地回归项目 | 测试条件和已验证结果 |
 | --- | --- |
-| 页面和服务 | PostgreSQL 15、Redis、Commerce 六服务和 Shopfront 正式构建。前端开发回归 80 组、边界测试 20 项通过。Commerce 后端测试 1,195 项通过，覆盖率 41.19%，达到 40% 门槛。 |
+| 页面和服务 | PostgreSQL 15、Redis、Commerce 六服务和 Shopfront 正式构建。前端开发回归 83 组、边界测试 20 项通过。Commerce 全量回归通过 1,207 项，覆盖率 42.02%，达到 40% 门槛。补充目录租户绑定用例后，单独复跑 8 项服务端 SEO 测试全部通过。 |
 | 单店隔离 | 1440 × 920 和 390 × 844 下均验证了旧链接跳转、同名商品、旧收藏迁移、购物车和按币种结账。另通过隔离网关核对两个账号的收藏归属，并检查默认店发布装修后的首页与商品链接。 |
-| 词典与组件 | 22 份词典各 715 个词条，键名与插值变量检查通过。保留的 21 套品牌组件分别用 22 种语言测试，不会创建买家店铺入口。客服对话切换语言后保留草稿及失败重试状态。 |
+| 回访推荐和性能 | 同一批 8 条浏览记录在 1440 和 390 像素宽的 Chrome 视口中均从 8 次商品详情请求降到 1 次批量请求。两端均验证了清除记录后推荐消失、每次只加载一份首图。这组结果仅衡量请求数。 |
+| 焦点与收录 | 两端实测跳至主内容、分类导航、购物车键盘操作、搜索和结账页不收录、商品报价与结构化数据一致。通过隔离网关检查普通浏览器、Googlebot 和 Twitterbot 的首页与商品页，混合访问后仍能读取本店站点地图，重复 `shop` 参数不能引入外店商品。 |
+| 转化分析 | 用临时授权的桌面和手机各完成一条选购流程，在 Order 只读报表核对搜索点击、详情加购、购物车进入结账的分子和分母。撤回后不再上报，未测试的平板组比率为 `null`。测试数据不能反映真实业务转化率。 |
+| 词典与组件 | 22 份词典各 717 个词条，键名与插值变量检查通过。保留的 21 套品牌组件分别用 22 种语言测试，不会创建买家店铺入口。客服对话切换语言后保留草稿及失败重试状态。 |
 | 站内切换 | 1440 × 900 和 390 × 900 共 44 次商品页切换、8 次结账切换、6 次文章关联商品检查通过。验证接口语言、商品名、地区名称、金额、从右向左布局、邮箱、结账分组和店铺分类。另以 `zh-HK` 启动并延迟法语词典下载，检查后选的简中仍然生效。 |
 | 浏览与返回 | 1440 × 920 简中，390 × 844 简中、英文和阿拉伯语。筛选、排序、返回定位及加购通过。处理分析偏好后，手机首页首件商品距顶部约 405 像素，搜索结果约 239–250 像素。 |
 | 购买与结账 | 1440 × 920 简中和英文，390 × 844 简中、英文和阿拉伯语，320 × 720 德语。六组 Chrome 测试均通过。390 像素宽的商品列表首件商品距顶部约 239 像素，结账摘要下沿约 193 像素。数值随文案、目录和屏幕变化。 |

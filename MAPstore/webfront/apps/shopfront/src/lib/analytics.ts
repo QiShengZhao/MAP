@@ -1,4 +1,5 @@
 import { analyticsConsentStore, type AnalyticsConsent } from "../state/analytics-consent";
+import { STORE_SLUG } from "./single-store";
 
 const SID_KEY = "mapshop.analytics.sid";
 const ATTR_KEY = "sf_funnel_attr";
@@ -18,7 +19,9 @@ export function analyticsSessionId(): string {
   // a later explicit grant can continue the same session; only an authority
   // confirmed denial/revocation must erase it. No event is sent unless the
   // current snapshot is granted.
-  if (analyticsConsentStore.getSnapshot().consent === "denied") {
+  const consent = analyticsConsentStore.getSnapshot().consent;
+  if (consent === "unknown") return "";
+  if (consent === "denied") {
     try { localStorage.removeItem(SID_KEY); } catch { /* storage is not required for shopping */ }
     return "";
   }
@@ -97,8 +100,10 @@ export function sanitizeAnalyticsContext(context: Record<string, unknown> = {}):
 
 export function analyticsDevice(): "mobile" | "tablet" | "desktop" {
   const ua = navigator.userAgent.toLowerCase();
-  if (/ipad/.test(ua) || (/android/.test(ua) && !/mobile/.test(ua))) return "tablet";
+  if (/ipad/.test(ua) || (/android/.test(ua) && !/mobile/.test(ua)) ||
+    (/macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "tablet";
   if (/mobi|iphone|ipod|android/.test(ua)) return "mobile";
+  if (window.matchMedia?.("(pointer: coarse)").matches && window.innerWidth < 768) return "mobile";
   return "desktop";
 }
 
@@ -170,14 +175,11 @@ export function shouldSendV1Signal(event: string, consent: AnalyticsConsent): bo
   return Boolean(event) && consent === "granted";
 }
 
-/**
- * Future authority-backed v1 adapter. Current callers intentionally do not pass
- * granted, so this returns before fetch; denied/unknown/not_required never send.
- */
+/** Only a current grant from the server can enable the storefront sender. */
 export function sendShopfrontSignal(event: string, options: ShopfrontSignalOptions = {}): void {
   const consent = consentForAnalyticsEvent(event);
   if (!shouldSendV1Signal(event, consent)) return;
-  const path = window.location.pathname;
+  const path = sanitizeAnalyticsPath(window.location.pathname).replace(/(\/orders)\/[^/]+$/, "$1");
   const product_id = options.product_id ? bounded(options.product_id, 36) : "";
   const variant_id = options.variant_id ? bounded(options.variant_id, 36) : "";
   const order_id = boundedIdentifier(options.order_id, 128);
@@ -191,8 +193,8 @@ export function sendShopfrontSignal(event: string, options: ShopfrontSignalOptio
   const meta = sanitizeAnalyticsMeta({
     ...options.meta,
     ...(options.placement ? { placement: options.placement } : {}),
-  }, consent === "granted");
-  const context = sanitizeAnalyticsContext({ page: path, device: analyticsDevice(), ...options.context });
+  });
+  const context = sanitizeAnalyticsContext({ ...options.context, page: path, device: analyticsDevice(), placement: STORE_SLUG });
   const idempotency_key = event === "payment_redirect"
     ? redirectIdempotencyKey
     : makeAnalyticsIdempotencyKey(event);
@@ -209,7 +211,7 @@ export function sendShopfrontSignal(event: string, options: ShopfrontSignalOptio
   try {
     fetch("/v1/shop/track", {
       method: "POST", headers: { "Content-Type": "application/json" }, body,
-      keepalive: true, credentials: "same-origin",
+      keepalive: true, credentials: "same-origin", referrerPolicy: "no-referrer",
     }).catch(() => {});
   } catch {
     /* v1 telemetry never blocks the buyer journey */
@@ -258,9 +260,13 @@ export function sendLegacyShopEvent(event: string, meta: Record<string, unknown>
   } catch { /* legacy telemetry is best effort */ }
 }
 
-/** Legacy search events are blocked because they contain free text without consent. */
-export function trackShopEvent(event: string, meta: Record<string, unknown> = {}): void {
-  sendLegacyShopEvent(event, meta);
+/** Never include search text, filter values or URL parameters in the funnel. */
+export function trackShopEvent(event: "search" | "search_click" | "page_view", meta: Record<string, unknown> = {}): void {
+  sendShopfrontSignal(event, {
+    product_id: event === "search_click" ? boundedIdentifier(meta.product_id) : undefined,
+    meta: event === "search" ? { results_count: meta.results_count } :
+      event === "page_view" && meta.placement === "cart_drawer" ? { placement: "cart_drawer" } : {},
+  });
 }
 
 if (typeof window !== "undefined") {

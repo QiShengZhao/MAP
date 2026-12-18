@@ -1,5 +1,7 @@
 // ja 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const ja: Record<string, string> = {
+  "a11y.skipToContent": "メインコンテンツに移動",
+  "home.recommended": "最近チェックした商品に基づくおすすめ",
   "wishlist.syncFailed": "一部の商品はこの端末にのみ保存されています。アカウントへの同期を再度お試しください。",
   "brand.01.eyebrow": "暮らしになじむ道具",
   "brand.01.title": "いつものひとときを、少し丁寧に。",

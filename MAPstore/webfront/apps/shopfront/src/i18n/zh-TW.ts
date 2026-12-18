@@ -1,5 +1,7 @@
 // zh-TW 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const zh_TW: Record<string, string> = {
+  "a11y.skipToContent": "跳至主要內容",
+  "home.recommended": "根據最近瀏覽為你推薦",
   "wishlist.syncFailed": "部分商品僅儲存在此裝置上，請再試一次以同步至帳戶。",
   "brand.01.eyebrow": "為日常起居挑選的器物",
   "brand.01.title": "讓每一天都過得更用心",

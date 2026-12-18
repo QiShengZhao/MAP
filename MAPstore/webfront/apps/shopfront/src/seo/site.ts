@@ -1,25 +1,53 @@
 import { BASE_PATH } from "@/lib/base";
 
-// 站点级 SEO 配置。可通过构建变量覆盖（见 vite-env.d.ts）：
-//   VITE_SITE_URL=https://your-domain.com  npm run build
-//   VITE_OG_IMAGE=https://your-domain.com/store/og.png
+function publicUrl(value: string, base?: string) {
+  try {
+    const url = new URL(value, base);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password
+      ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const origin = publicUrl(import.meta.env.VITE_SITE_URL || "")?.origin
+  ?? (typeof window !== "undefined" ? publicUrl(window.location.origin)?.origin : undefined)
+  ?? "https://shop.metaflowing.com";
+const home = origin + BASE_PATH + "/";
+
+// Catalog image paths starting with / are served by the origin, while relative
+// assets are under the storefront mount. Never share inline or credential URLs.
+export function imageUrl(value?: string): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const url = publicUrl(value.trim(), home);
+  if (!url) return undefined;
+  url.hash = "";
+  return url.href;
+}
+
 export const SITE = {
   name: "MAP Shop",
-  title: "MAP Shop · 跨境购物",
-  description:
-    "MAP Shop 跨境商城 —— 支持 22 种语言；可配送目的地、真实运费与时效以结账报价为准，关税、税费及报关费可能由承运商在交付时收取。",
-  // 对外正式域名（部署时通过 VITE_SITE_URL 覆盖）
-  url: (import.meta.env.VITE_SITE_URL as string | undefined) || "https://shop.metaflowing.com",
-  // 前端挂载路径（由 vite.config.ts 的 base 派生，见 lib/base.ts）
+  url: origin,
   basePath: BASE_PATH,
-  locale: "zh_CN",
-  // 默认分享图（建议替换为 1200x630 的 PNG，见 docs/seo.md）
-  image:
-    (import.meta.env.VITE_OG_IMAGE as string | undefined) ||
-    "https://shop.metaflowing.com/store/og-default.svg",
-  twitter: "@mapshop",
+  image: imageUrl(import.meta.env.VITE_OG_IMAGE) ?? home + "og-default.svg",
 };
 
 export function pageUrl(path: string): string {
-  return `${SITE.url}${SITE.basePath}${path.startsWith("/") ? path : "/" + path}`;
+  const clean = path.split(/[?#]/, 1)[0];
+  const route = clean === BASE_PATH || clean.startsWith(BASE_PATH + "/") ? clean.slice(BASE_PATH.length) : clean;
+  const url = publicUrl(route.replace(/^\/+/, ""), home);
+  return url?.href.startsWith(home) ? url.href : home;
+}
+
+export function canonicalUrl(pathname: string, search: string, override?: string) {
+  const target = override && publicUrl(override, home);
+  const url = new URL(target && target.href.startsWith(home) ? pageUrl(target.pathname) : pageUrl(pathname));
+  // Listing pages have distinct products. Do not carry filter, variant, attribution
+  // or private query parameters into public URLs.
+  const page = new URLSearchParams(search).get("page");
+  if (/^\/(shop|sale|c\/[^/]+)\/?$/.test(pathname) && page && /^[1-9]\d*$/.test(page)
+      && Number.isSafeInteger(Number(page)) && Number(page) > 1) {
+    url.searchParams.set("page", page);
+  }
+  return url.href;
 }

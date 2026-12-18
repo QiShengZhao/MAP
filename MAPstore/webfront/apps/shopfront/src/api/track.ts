@@ -8,8 +8,7 @@
 import { sendShopfrontSignal } from "@/lib/analytics";
 import type { AnalyticsConsent } from "@/state/analytics-consent";
 
-/** Backend operational funnel allowlist. Search/intent events use the separate
- * trackShopEvent entrypoint and remain blocked until a real consent authority. */
+/** Search and page visits use trackShopEvent with the same consent check. */
 export type FunnelEvent =
   | "product_view"
   | "add_to_cart"

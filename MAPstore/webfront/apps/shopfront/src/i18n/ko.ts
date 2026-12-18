@@ -1,5 +1,7 @@
 // ko 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const ko: Record<string, string> = {
+  "a11y.skipToContent": "본문으로 건너뛰기",
+  "home.recommended": "최근 본 상품을 바탕으로 한 추천",
   "wishlist.syncFailed": "일부 상품이 이 기기에만 저장되었습니다. 계정 동기화를 다시 시도하세요.",
   "brand.01.eyebrow": "생활의 흔적이 깃든 공간",
   "brand.01.title": "매일을 조금 더 정성스럽게.",

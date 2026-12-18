@@ -1,5 +1,7 @@
 // pt 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const pt: Record<string, string> = {
+  "a11y.skipToContent": "Pular para o conteúdo principal",
+  "home.recommended": "Com base nos produtos vistos recentemente",
   "wishlist.syncFailed": "Alguns artigos estão guardados apenas neste dispositivo. Tente sincronizá-los novamente com a sua conta.",
   "merchant.contactSeller": "Dúvidas sobre produtos e pedidos",
   "offers.shipping": "Envio",

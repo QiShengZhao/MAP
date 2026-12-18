@@ -1,13 +1,16 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
+import { localizedMarkets } from "@/i18n/markets";
+import { shopApi } from "@/api/client";
 import { useSeo } from "@/seo/useSeo";
 import { pageUrl } from "@/seo/site";
 import { buildBreadcrumbLd, buildBlogPostingLd } from "@/seo/schema";
 import { BlogProductShelf } from "@/components/blog-product-shelf";
+import { ContentLoadError } from "@/components/content";
 import { CatalogControls, catalogParams } from "@/components/catalog-controls";
 import { cn } from "@/lib/cn";
-import { money } from "@/lib/format";
 import {
   Breadcrumbs,
   Container,
@@ -106,32 +109,22 @@ export function EmailPreferencesPage() {
 
 /* ============ 关于我们 ============ */
 export function AboutPage() {
-  const { t } = useI18n();
+  const { t, lang, langs } = useI18n();
   useSeo({
     title: t("nav.about"),
     description: t("about.seoDesc"),
   });
-  const stats = [
-    { n: "22", l: t("about.statLangs") },
-    { n: "1 · US", l: t("about.statCountries") },
-    { n: "13–22", l: t("about.statOrders") },
-    { n: "DDU", l: t("about.statRating") },
-  ];
   return (
     <Container className="py-12">
       <SectionTitle eyebrow={t("about.eyebrow")} title={t("nav.about")} center />
       <div className="mx-auto max-w-3xl space-y-4 leading-relaxed text-ink-dim">
-        <p>{t("about.para1")}</p>
-        <p>{t("about.para2")}</p>
+        {[...new Set([t("about.para1"), t("about.para2")])].map(text => <p key={text}>{text}</p>)}
         <p className="font-medium text-ink">{t("about.missionFull")}</p>
-      </div>
-      <div className="mt-10 grid grid-cols-2 gap-4 sm:grid-cols-4">
-        {stats.map((s) => (
-          <div key={s.l} className="card-surface p-6 text-center">
-            <div className="font-sans text-3xl text-action-700">{s.n}</div>
-            <div className="mt-1 text-xs text-ink-dim">{s.l}</div>
-          </div>
-        ))}
+        <div className="flex flex-wrap items-center gap-4 border-t border-line pt-5">
+          <span>{t("about.statLangs")} · {langs.length.toLocaleString(lang)}</span>
+          <Link className="link-action" to="/coverage">{t("coverage.title")}</Link>
+          <Link className="link-action" to="/policy/shipping">{t("policy.shipping")}</Link>
+        </div>
       </div>
     </Container>
   );
@@ -245,9 +238,10 @@ const POLICIES: Record<string, { titleKey: string; bodyKeys: string[] }> = {
 export function PolicyPage() {
   const { t } = useI18n();
   const { slug } = useParams();
-  const p = POLICIES[slug || "terms"] ?? POLICIES.terms;
+  const published = !!slug && Object.prototype.hasOwnProperty.call(POLICIES, slug);
+  const p = published ? POLICIES[slug] : POLICIES.terms;
   const title = t(p.titleKey);
-  useSeo({ title, description: t(p.bodyKeys[0]) });
+  useSeo({ title, description: t(p.bodyKeys[0]), noindex: !published });
   return (
     <Container className="py-12">
       <Breadcrumbs items={[{ label: t("nav.home"), to: "/" }, { label: title }]} />
@@ -270,29 +264,31 @@ export function PolicyPage() {
 
 /* ============ 配送范围 ============ */
 export function CoveragePage() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const zones = useQuery({
+    queryKey: ["checkout-shipping-zones"], queryFn: shopApi.getShippingZones, staleTime: 300_000, retry: false,
+  });
+  const codes = new Set(zones.data?.zones?.flatMap(zone => zone.countries ?? []));
+  const destinations = localizedMarkets(lang).filter(market => codes.has(market.code));
   useSeo({
     title: t("coverage.title"),
     description: t("coverage.seoDesc"),
+    noindex: zones.isError || !destinations.length,
   });
-  const regions = [
-    { r: "United States", c: "Dedicated tracked lane · quote confirmed at checkout" },
-    { r: "Canada & Europe", c: "Tracked standard to supported destinations · DDU/DAP" },
-    { r: "Asia-Pacific", c: "Tracked standard to supported destinations · DDU/DAP" },
-    { r: "Latin America", c: "Tracked standard to supported destinations · DDU/DAP" },
-    { r: "Middle East & Africa", c: "Tracked standard to supported destinations · DDU/DAP" },
-    { r: "Languages", c: "22 storefront languages · destination availability confirmed at checkout" },
-  ];
   return (
     <Container className="py-12">
-      <SectionTitle eyebrow={t("coverage.eyebrow")} title={t("coverage.title")} sub={t("coverage.sub")} center />
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {regions.map((x) => (
-          <div key={x.r} className="card-surface p-5">
-            <p className="font-sans text-lg text-ink">{x.r}</p>
-            <p className="mt-1 text-sm text-ink-dim">{x.c}</p>
-          </div>
-        ))}
+      <SectionTitle eyebrow={t("coverage.eyebrow")} title={t("coverage.title")} sub={t("policy.shippingBody1")} center />
+      {zones.isLoading ? <p role="status">{t("common.loading")}</p>
+        : zones.isError ? <ContentLoadError retry={zones.refetch} />
+        : !destinations.length ? <EmptyState title={t("common.empty")} />
+        : <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {destinations.map(({ code, name }) => (
+            <li key={code} className="card-surface p-4 text-ink">{name}</li>
+          ))}
+        </ul>}
+      <div className="mt-6 flex flex-wrap justify-center gap-4">
+        <Link className="link-action" to="/policy/shipping">{t("policy.shipping")}</Link>
+        <Link className="link-action" to="/contact">{t("nav.contact")}</Link>
       </div>
     </Container>
   );
@@ -395,8 +391,8 @@ export function ReferPage() {
 /* ============ 礼盒套装 ============ */
 export function KitsPage() {
   const { t } = useI18n();
-  useSeo({ title: t("kits.title"), description: t("kits.sub") });
-  const { data, isLoading } = useKits();
+  const { data, isLoading, isError, refetch } = useKits();
+  useSeo({ title: t("kits.title"), description: t("kits.sub"), noindex: isError || !data?.items.length });
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("nav.shop"), to: "/shop" }, { label: t("kits.title") }]} />
@@ -405,8 +401,8 @@ export function KitsPage() {
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-80" />)}
         </div>
-      ) : !data || data.items.length === 0 ? (
-        <EmptyState title={t("kits.empty")} hint="Gift sets appear here once catalog data is connected." />
+      ) : isError ? <ContentLoadError retry={refetch} /> : !data || data.items.length === 0 ? (
+        <EmptyState title={t("kits.empty")} />
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {data.items.map((p) => <ProductCard key={p.id} p={p} />)}
@@ -419,9 +415,9 @@ export function KitsPage() {
 /* ============ 特惠专区 ============ */
 export function SalePage() {
   const { t } = useI18n();
-  useSeo({ title: t("sale.title"), description: t("sale.sub") });
   const [params] = useSearchParams();
   const { data, isLoading, isError, refetch } = useMarketplaceProducts({ ...catalogParams(params), on_sale: true });
+  useSeo({ title: t("sale.title"), description: t("sale.sub"), noindex: isError || !data?.items.length });
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("nav.shop"), to: "/shop" }, { label: t("sale.title") }]} />
@@ -431,8 +427,8 @@ export function SalePage() {
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-80" />)}
         </div>
-      ) : isError ? (<div role="alert"><EmptyState title={t("common.loadError")} hint=""><button className="btn-outline mt-3" onClick={() => refetch()}>{t("common.retry")}</button></EmptyState></div>) : !data || data.items.length === 0 ? (
-        <EmptyState title={t("sale.empty")} hint="Sale items appear here during promotions." />
+      ) : isError ? <ContentLoadError retry={refetch} /> : !data || data.items.length === 0 ? (
+        <EmptyState title={t("sale.empty")} />
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {data.items.map((p) => <ProductCard key={p.id} p={p} />)}
@@ -478,8 +474,8 @@ export function WishlistPage() {
 /* ============ 用户评价（晒单） ============ */
 export function ReviewsPage() {
   const { t } = useI18n();
-  useSeo({ title: t("reviews.title"), description: t("reviews.sub") });
   const { data, isLoading, isError, refetch } = useAllReviews();
+  useSeo({ title: t("reviews.title"), description: t("reviews.sub"), noindex: isError || !data?.length });
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("reviews.title") }]} />
@@ -494,7 +490,7 @@ export function ReviewsPage() {
           <button type="button" className="btn-outline mt-4 border-err/40 text-err" onClick={() => void refetch()}>{t("common.retry")}</button>
         </div>
       ) : !data || data.length === 0 ? (
-        <EmptyState title={t("reviews.empty")} hint="Global reviews appear here once the reviews feed is connected." />
+        <EmptyState title={t("reviews.empty")} />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {data.map((r) => (
@@ -516,11 +512,12 @@ export function ReviewsPage() {
 /* ============ 博客 / 品牌志（列表） ============ */
 export function BlogPage() {
   const { t } = useI18n();
+  const { data, isLoading, isError, refetch } = useBlogPosts();
   useSeo({
     title: t("blog.title"),
     description: t("blog.seoDesc"),
+    noindex: isError || !data?.items.length,
   });
-  const { data, isLoading } = useBlogPosts();
   return (
     <Container className="py-8">
       <SectionTitle eyebrow={t("blog.eyebrow")} title={t("blog.title")} center />
@@ -528,8 +525,8 @@ export function BlogPage() {
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-72" />)}
         </div>
-      ) : !data || data.items.length === 0 ? (
-        <EmptyState title={t("blog.empty")} hint="Articles appear here once the journal is connected." />
+      ) : isError ? <ContentLoadError retry={refetch} /> : !data || data.items.length === 0 ? (
+        <EmptyState title={t("blog.empty")} />
       ) : (
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {data.items.map((b) => (
@@ -554,16 +551,19 @@ export function BlogPage() {
 /* ============ 博客文章详情 ============ */
 export function BlogArticlePage() {
   const { slug } = useParams();
-  const { t } = useI18n();
-  const { data: b, isLoading } = useBlogPost(slug);
+  const { t, lang } = useI18n();
+  const { data: b, isLoading, isError } = useBlogPost(slug);
+  const articleUrl = b?.slug && pageUrl(`/journal/${encodeURIComponent(b.slug)}`);
   useSeo({
-    title: b?.title,
-    description: b?.excerpt ?? b?.body,
+    title: b?.title || t("blog.title"),
+    description: b?.excerpt || b?.body?.slice(0, 240),
     image: b?.cover_url,
     type: "article",
-    jsonLd: b
+    noindex: !articleUrl || !b?.title?.trim() || isError,
+    canonical: articleUrl,
+    jsonLd: b && articleUrl
       ? [
-          buildBlogPostingLd(b, pageUrl(`/journal/${b.slug}`)),
+          buildBlogPostingLd(b, articleUrl, lang),
           buildBreadcrumbLd([
             { label: t("nav.home"), to: "/" },
             { label: t("blog.title"), to: "/journal" },

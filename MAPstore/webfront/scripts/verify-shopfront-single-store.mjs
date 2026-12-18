@@ -65,6 +65,11 @@ async function run(width) {
       await release.locator('a[href="/store/shop"]').first().waitFor();
       await release.locator('a[href="/store/' + path + '"]').first().waitFor();
       await release.locator(".marketplace-product-card").first().waitFor();
+      const canonical = new URL(await page.locator('link[rel="canonical"]').getAttribute("href"));
+      assert.equal(canonical.pathname + canonical.search, "/store/");
+      assert.equal(await page.locator('meta[property="og:title"]').getAttribute("content"), await page.title());
+      const hero = release.locator("[data-storefront-hero] h2").first();
+      if (await hero.count()) assert((await page.title()).includes((await hero.innerText()).trim()));
     }
     for (const old of ["shops", "shop/" + other, "shop/" + other + "/journal", path + "?shop=" + other]) {
       await visit(old);

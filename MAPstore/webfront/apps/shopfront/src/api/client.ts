@@ -305,6 +305,21 @@ function toContentItems(response: unknown): ContentItem[] {
   return items as ContentItem[];
 }
 
+/** This public batch lookup only resolves current cards, without accessing or changing saved items. */
+async function getProductCards(ids: string[], signal?: AbortSignal): Promise<Product[]> {
+  const unique = [...new Set(ids)];
+  const products: Product[] = [];
+  for (let i = 0; i < unique.length; i += 100) {
+    const product_ids = unique.slice(i, i + 100);
+    const data = await req<{ products: Product[] }>("/v1/shop/wishlist/products", {
+      method: "POST", query: storeParams(), body: { product_ids }, signal,
+    });
+    if (!Array.isArray(data?.products)) throw new ShopApiError("Invalid wishlist products");
+    products.push(...wishlistProducts(product_ids, data.products));
+  }
+  return products;
+}
+
 /**
  * 全部前端数据访问函数。路径与后端 /v1/shop/*、/v1/auth/* 对齐，
  * 响应形状在这一层归一化，页面组件只面对 types.ts 里的类型。
@@ -482,19 +497,8 @@ export const shopApi = {
     return { ...data, products: wishlistProducts(data.product_ids, data.products) };
   },
 
-  getWishlistProducts: async (ids: string[], signal?: AbortSignal): Promise<Product[]> => {
-    const unique = [...new Set(ids)];
-    const products: Product[] = [];
-    for (let i = 0; i < unique.length; i += 100) {
-      const product_ids = unique.slice(i, i + 100);
-      const data = await req<{ products: Product[] }>("/v1/shop/wishlist/products", {
-        method: "POST", query: storeParams(), body: { product_ids }, signal,
-      });
-      if (!Array.isArray(data?.products)) throw new ShopApiError("Invalid wishlist products");
-      products.push(...wishlistProducts(product_ids, data.products));
-    }
-    return products;
-  },
+  getProductCards,
+  getWishlistProducts: getProductCards,
 
   addToWishlist: (product_id: string) =>
     req<{ ok: boolean }>("/v1/shop/wishlist", { method: "POST", query: storeParams(), body: { product_id }, auth: true }),

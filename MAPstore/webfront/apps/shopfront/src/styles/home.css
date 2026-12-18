@@ -19,6 +19,28 @@
   mask-image: linear-gradient(to right, transparent, black 35%);
 }
 .marketplace-intro-art { width: 100%; height: 100%; object-fit: cover; object-position: 62% 51%; }
+.home-history-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-block-end: 16px; }
+.home-history h2 { font-weight: 740; line-height: 1.25; font-size: clamp(18px, 2vw, 24px); color: var(--shop-night); }
+.home-history-heading p { margin-block-start: 5px; font-size: 13px; }
+.home-history-heading button { min-height: 44px; font-size: 14px; font-weight: 600; }
+.home-recommend-title { margin-block-end: 16px; align-self: center; }
+.home-history [data-recommendations] { margin-block-end: 24px; }
+/* A short pair of shelves fits in one row on large screens. Keep the cards
+   aligned and the reading order unchanged in both text directions. */
+@media (min-width: 1280px) {
+  .home-history[data-paired] {
+    display: grid;
+    grid-template-columns: minmax(0, var(--picks-width)) minmax(0, var(--recent-width));
+    column-gap: 32px;
+    max-width: calc((var(--picks) + var(--recent)) * 310px);
+  }
+  .home-history[data-paired] [data-recommendations] {
+    grid-area: 2 / 1;
+    grid-template-columns: repeat(var(--picks), minmax(0, 1fr));
+    margin-block-end: 0;
+  }
+  .home-history[data-paired] [data-recent-products] { grid-template-columns: repeat(var(--recent), minmax(0, 1fr)); }
+}
 [dir="rtl"] .marketplace-intro picture,
 [dir="rtl"] .home-page :is(.lucide-arrow-right, .lucide-chevron-left, .lucide-chevron-right) { transform: scaleX(-1); }
 .marketplace-intro-copy {

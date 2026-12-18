@@ -16,8 +16,8 @@ export function ShopPolicyPage() {
     queryFn: () => req<ShopPolicySnapshot>("/v1/shop/storefront/pages/returns", { query: { shop: slug, country } }),
     retry: false, refetchOnWindowFocus: true,
   });
-  useSeo({ title: t("policy.returns") });
   const sections = policy.data ? publishedPolicySections(policy.data, country) : [];
+  useSeo({ title: t("policy.returns"), noindex: policy.isPending || policy.isError || !sections.length });
   const missing = policy.error instanceof ShopApiError && policy.error.status === 404;
   return <Container className="py-10 sm:py-14">
     <Link className="link-action text-sm" to="/">{t("nav.home")}</Link>
