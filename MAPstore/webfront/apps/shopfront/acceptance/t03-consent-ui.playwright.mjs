@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 const runtime = process.env.T03_CONSENT_PLAYWRIGHT_RUNTIME || process.env.MAP_PLAYWRIGHT_MODULE || "/Users/feifei/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs";
 const { chromium } = await import(runtime);
 const base = process.env.T03_CONSENT_SHOPFRONT || "http://127.0.0.1:5847";
+const merchant = encodeURIComponent(process.env.T03_CONSENT_MERCHANT || "t16-merchant-a");
 const artifact = process.env.T03_CONSENT_ARTIFACT_DIR || `/tmp/map-t03-consent-ui-${Date.now()}`;
 mkdirSync(artifact, { recursive: true });
 const evidence = { checks: [], screenshots: [], responses: [], runtimeErrors: [], consoleErrors: [], expectedConsoleErrors: [], ports: JSON.parse(process.env.T03_CONSENT_PORTS || "{}"), restrictions: { routeFulfill: false, mock: false, charge: false, deploy: false, git: false } };
@@ -12,11 +13,30 @@ const collectCase = async (name, task) => {
   catch (error) { evidence.failures ??= []; evidence.failures.push({ name, error: String(error?.stack || error) }); console.error(`${name}: ${error?.stack || error}`); }
 };
 
+function observeErrors(page, viewport) {
+  page.on("pageerror", error => evidence.runtimeErrors.push(`${viewport.width}: ${error.message}`));
+  page.on("console", message => {
+    if (message.type() !== "error") return;
+    const detail = `${viewport.width}: ${message.text()}`;
+    // The runner intentionally aborts the initial consent GET and the real
+    // fixture includes missing-image resources. Keep those browser signals
+    // visible as expected evidence; only unexpected app console errors fail
+    // the final evidence review.
+    if (/ERR_FAILED|status of 404 \(Not Found\)/.test(message.text())) evidence.expectedConsoleErrors.push(detail);
+    else evidence.consoleErrors.push(detail);
+  });
+}
+
+async function firstCardBox(page) {
+  const cards = page.locator(".marketplace-product-card");
+  if (new URL(page.url()).pathname.startsWith("/store/shop/")) await cards.first().waitFor({ state: "visible" });
+  return await cards.count() ? cards.first().boundingBox() : null;
+}
+
 async function layout(page, viewport) {
   const panel = page.locator(".analytics-consent-panel");
-  const card = page.locator(".marketplace-product-card").first();
   await panel.waitFor(); await page.locator("main h1, main h2").first().waitFor();
-  const [panelBox, cardBox] = await Promise.all([panel.boundingBox(), card.boundingBox().catch(() => null)]);
+  const [panelBox, cardBox] = await Promise.all([panel.boundingBox(), firstCardBox(page)]);
   const panelRight = panelBox && panelBox.x + panelBox.width;
   const panelBottom = panelBox && panelBox.y + panelBox.height;
   const cardRight = cardBox && cardBox.x + cardBox.width;
@@ -38,7 +58,7 @@ async function preferenceEntryLayout(page, viewport, label) {
   const [entryBox, mainBox, cardBox, position] = await Promise.all([
     entry.boundingBox(),
     page.locator("main").boundingBox(),
-    page.locator(".marketplace-product-card").first().boundingBox().catch(() => null),
+    firstCardBox(page),
     entry.evaluate(node => getComputedStyle(node).position),
   ]);
   check(`${viewport.width}px ${label} preference entry is discoverable and at least 44px`, Boolean(entryBox && entryBox.width >= 44 && entryBox.height >= 44), JSON.stringify({ entryBox }));
@@ -53,6 +73,7 @@ async function routeOnlyLayout(viewport, path, label) {
   const context = await browser.newContext({ viewport });
   await context.addInitScript(() => { localStorage.removeItem("mapshop.analytics.consent-dismissed"); localStorage.removeItem("mapshop.analytics.sid"); localStorage.removeItem("mapshop_cart"); });
   const page = await context.newPage(); page.setDefaultTimeout(15_000);
+  observeErrors(page, viewport);
   let failConsentReads = true;
   await page.route("**/v1/shop/analytics-consent", route => failConsentReads && route.request().method() === "GET" ? route.abort("failed") : route.continue());
   await page.goto(`${base}${path}`, { waitUntil: "networkidle" });
@@ -71,18 +92,8 @@ async function run(viewport) {
   const context = await browser.newContext({ viewport });
   await context.addInitScript(() => { localStorage.removeItem("mapshop.analytics.consent-dismissed"); localStorage.removeItem("mapshop.analytics.sid"); });
   const page = await context.newPage(); page.setDefaultTimeout(15_000);
+  observeErrors(page, viewport);
   const trackRequests = [];
-  page.on("pageerror", error => evidence.runtimeErrors.push(`${viewport.width}: ${error.message}`));
-  page.on("console", message => {
-    if (message.type() !== "error") return;
-    const detail = `${viewport.width}: ${message.text()}`;
-    // The runner intentionally aborts the initial consent GET and the real
-    // fixture includes missing-image resources. Keep those browser signals
-    // visible as expected evidence; only unexpected app console errors fail
-    // the final evidence review.
-    if (/ERR_FAILED|status of 404 \(Not Found\)/.test(message.text())) evidence.expectedConsoleErrors.push(detail);
-    else evidence.consoleErrors.push(detail);
-  });
   page.on("request", request => { if (new URL(request.url()).pathname === "/v1/shop/track") trackRequests.push(request); });
   page.on("response", response => { if (new URL(response.url()).pathname === "/v1/shop/analytics-consent") evidence.responses.push({ viewport: viewport.width, method: response.request().method(), status: response.status() }); });
   // React development rendering may issue more than one initial GET. Keep
@@ -93,7 +104,7 @@ async function run(viewport) {
     if (failConsentReads && route.request().method() === "GET") return route.abort("failed");
     return route.continue();
   });
-  await page.goto(`${base}/store/shop/t16-merchant-a`, { waitUntil: "networkidle" });
+  await page.goto(`${base}/store/shop/${merchant}`, { waitUntil: "networkidle" });
   await page.screenshot({ path: `${artifact}/consent-initial-${viewport.width}.png`, fullPage: true });
   const panel = page.locator(".analytics-consent-panel");
   check(`${viewport.width}px panel exposes dialog semantics`, await panel.getAttribute("role") === "dialog" && await panel.getAttribute("aria-modal") === "false");
@@ -122,7 +133,8 @@ async function run(viewport) {
   await preferenceEntryLayout(page, viewport, "merchant-store");
   check(`${viewport.width}px tracking starts only after explicit grant`, trackRequests.length > beforeGrantTracking);
   const secondPage = await context.newPage();
-  await secondPage.goto(`${base}/store/shop/t16-merchant-a`, { waitUntil: "networkidle" });
+  observeErrors(secondPage, viewport);
+  await secondPage.goto(`${base}/store/shop/${merchant}`, { waitUntil: "networkidle" });
   await secondPage.getByRole("button", { name: /分析偏好|Analytics preferences/ }).click();
   await secondPage.locator(".analytics-consent-panel").waitFor();
   await page.getByRole("button", { name: /分析偏好|Analytics preferences/ }).click();
@@ -147,9 +159,10 @@ try {
   await collectCase("merchant-store-1440", () => run({ width: 1440, height: 1100 }));
   await collectCase("merchant-store-390", () => run({ width: 390, height: 844 }));
   await collectCase("cart-1440", () => routeOnlyLayout({ width: 1440, height: 1100 }, "/store/cart", "cart"));
-  await collectCase("search-390", () => routeOnlyLayout({ width: 390, height: 844 }, "/search?q=T16", "search"));
+  await collectCase("search-390", () => routeOnlyLayout({ width: 390, height: 844 }, "/store/search?q=T16", "search"));
   await collectCase("checkout-390", () => routeOnlyLayout({ width: 390, height: 844 }, "/store/checkout", "checkout"));
-  evidence.passed = evidence.checks.length > 0 && evidence.checks.every(item => item.passed) && !(evidence.failures?.length);
+  evidence.passed = evidence.checks.length > 0 && evidence.checks.every(item => item.passed) && !(evidence.failures?.length)
+    && evidence.runtimeErrors.length === 0 && evidence.consoleErrors.length === 0;
   if (!evidence.passed) process.exitCode = 1;
 } catch (error) {
   evidence.passed = false; evidence.fatal = String(error?.stack || error); console.error(evidence.fatal); process.exitCode = 1;

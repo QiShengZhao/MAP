@@ -45,7 +45,8 @@ try {
     check("real grant rotates the consent cookie", (await context.cookies()).some(cookie => cookie.name.includes("analytics")));
   }
   check("desktop hero heading is visible", await page.locator("#marketplace-title").isVisible());
-  check("desktop search is accessible", await page.locator('form[role="search"] input[name="q"]').getAttribute("aria-label") === null);
+  check("desktop has one labelled search", await page.locator('form[role="search"] input[name="q"]').count() === 1
+    && await page.getByRole("searchbox", { name: "Search", exact: true }).isVisible());
   check("desktop uses the real discovery artwork", await page.locator(".marketplace-intro-art").evaluate(img => img.complete && img.naturalWidth > 0));
   check("desktop exposes real category or explicit empty state", await page.locator(".marketplace-category-list a").count() > 0 || await page.locator(".marketplace-state-empty").count() > 0);
   check("desktop exposes a real latest shelf response", evidence.responses.some(r => r.method === "GET" && r.status === 200 && r.url.includes("/marketplace/products")));
@@ -56,7 +57,9 @@ try {
   await Promise.all([page.waitForURL(/\/search\?q=isolated\+home\+search|\/search\?q=isolated%20home%20search/), page.locator('form[role="search"] button[type="submit"]').click()]);
   check("search submission reaches the Shopfront search route under /store", new URL(page.url()).pathname.endsWith("/store/search"), { fatal: false });
   check("search submission preserves the query", new URL(page.url()).searchParams.get("q") === "isolated home search");
-  const searchContent = await page.locator("main").innerText().catch(() => "");
+  // A URL change can precede the first render of the lazy search route.
+  await page.locator('main [data-search-region="results"]').waitFor({ state: "visible" });
+  const searchContent = await page.locator("main").innerText();
   check("search route renders result content containing the submitted query", searchContent.includes("isolated home search"), { fatal: false });
   await open(page);
   const links = await page.locator(".marketplace-discovery-links a").evaluateAll(nodes => nodes.map(node => node.getAttribute("href")));

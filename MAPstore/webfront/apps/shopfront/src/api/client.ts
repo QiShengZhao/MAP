@@ -182,7 +182,8 @@ function flattenCategories(r: any): Category[] {
         id: n.id, name: n.name, slug: n.slug,
         parent_id: parentId,
         description: n.description || "",
-        product_count: n.product_count ?? 0,
+        // Only an explicit zero identifies an empty department.
+        product_count: n.product_count,
       });
       if (Array.isArray(n.children) && n.children.length) walk(n.children, n.id);
     }

@@ -30,6 +30,7 @@ test("HomePage mounted component behavior with explicit local test fixtures", as
     const { CartProvider } = await vite.ssrLoadModule("/src/state/cart.tsx");
     const { UIProvider } = await vite.ssrLoadModule("/src/state/ui.tsx");
     ({ shopApi } = await vite.ssrLoadModule("/src/api/client.ts"));
+    const { SearchBox } = await vite.ssrLoadModule("/src/components/layout.tsx");
     const { HomeSections } = await vite.ssrLoadModule("/src/components/home.tsx");
     const { I18nProvider } = await vite.ssrLoadModule("/src/i18n/index.tsx");
     const { default: en } = await vite.ssrLoadModule("/src/i18n/en.ts");
@@ -54,7 +55,7 @@ test("HomePage mounted component behavior with explicit local test fixtures", as
       const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
       const container = document.createElement("div"); document.body.append(container);
       const root = createRoot(container);
-      const router = createMemoryRouter([{ path: "*", element: h(HomeSections) }], { basename: "/store", initialEntries });
+      const router = createMemoryRouter([{ path: "*", element: h(React.Fragment, null, h(SearchBox), h(HomeSections)) }], { basename: "/store", initialEntries });
       await act(async () => root.render(h(QueryClientProvider, { client }, h(I18nProvider, null, h(CartProvider, null, h(UIProvider, null, h(RouterProvider, { router })))))));
       return { container, router, close: async () => { await act(async () => root.unmount()); router.dispose(); client.clear(); container.remove(); } };
     };
@@ -71,6 +72,27 @@ test("HomePage mounted component behavior with explicit local test fixtures", as
         assert.ok(view.container.querySelector('a[href="/store/product/fixture-blue-lamp"]'));
         assert.ok(calls >= 3, "all home marketplace shelves use their live hook queries");
         assert.equal(view.container.querySelector('[role="alert"]'), null);
+      } finally { await view.close(); }
+    });
+
+    await t.test("home limits discovery to distinct destinations and real catalog entries", async () => {
+      const seller = { tenant_id: "seller", store_slug: "seller & co", store_name: "Seller & Co" };
+      const item = { ...product, seller, rating: { count: 0, average: 0 } };
+      const view = await mount({
+        categories: async () => [category, { ...category, id: "empty", slug: "empty", product_count: 0 }],
+        products: async params => productsFor(params, { ...populated, items: [item] }, empty, { ...populated, items: [item] }),
+      });
+      try {
+        await settle(() => view.container.querySelector(".marketplace-shop-links a[href*='seller']"));
+        assert.ok(view.container.querySelector('a[href="/store/shop/seller%20%26%20co"]'));
+        assert.equal(view.container.querySelector('a[href="/store/c/empty"]'), null);
+        assert.equal(view.container.querySelectorAll(".marketplace-category-list a").length, 1);
+        assert.equal(view.container.querySelectorAll(".marketplace-shelf").length, 1);
+        const links = [...view.container.querySelectorAll(".marketplace-discovery-links a")].map(a => a.pathname + a.search);
+        assert.deepEqual(links, ["/store/shop?sort=new", "/store/compare", "/store/coverage"]);
+        assert.equal(view.container.querySelectorAll(".marketplace-intro form").length, 0);
+        assert.ok(view.container.querySelector(".marketplace-shelf").compareDocumentPosition(
+          view.container.querySelector(".marketplace-discovery-links")) & Node.DOCUMENT_POSITION_FOLLOWING);
       } finally { await view.close(); }
     });
 
@@ -104,7 +126,11 @@ test("HomePage mounted component behavior with explicit local test fixtures", as
         const form = view.container.querySelector('form[role="search"]');
         const input = form?.querySelector('input[name="q"]');
         assert.ok(form && input && form.querySelector(`label[for="${input.id}"]`), "search form is labeled and accessible");
-        input.value = "cobalt & ivory";
+        assert.equal(view.container.querySelectorAll('form[role="search"]').length, 1);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(input, "cobalt & ivory");
+          input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+        });
         await act(async () => form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
         assert.equal(view.router.state.location.pathname, "/store/search");
         assert.equal(view.router.state.location.search, "?q=cobalt+%26+ivory");

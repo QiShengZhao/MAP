@@ -1,9 +1,10 @@
-import { useEffect, useState, lazy, Suspense, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, lazy, Suspense, useRef, type ReactNode } from "react";
 import {
   BrowserRouter,
   Routes,
   Route,
   useLocation,
+  useNavigationType,
   Outlet,
 } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -63,11 +64,54 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
 });
 
-function ScrollToTop() {
-  const { pathname } = useLocation();
-  useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
+function BrowseScrollRestoration() {
+  const { key, pathname, search } = useLocation();
+  const action = useNavigationType();
+  const positions = useRef(new Map<string, number>());
+  const previousPath = useRef(pathname);
+  useLayoutEffect(() => {
+    const original = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    return () => { history.scrollRestoration = original; };
+  }, []);
+  useLayoutEffect(() => {
+    const listing = /^\/(?:search|shop|shops|c|sale)?(?:\/|$)/.test(pathname);
+    const restore = action === "POP" ? positions.current.get(key) : undefined;
+    const reset = previousPath.current !== pathname || (listing && action === "PUSH");
+    previousPath.current = pathname;
+    const remember = () => {
+      if (!listing) return;
+      const cache = positions.current;
+      cache.set(key, window.scrollY);
+      if (cache.size > 50) cache.delete(cache.keys().next().value!);
+    };
+    // Lazy routes and a cold query can temporarily render a short loading view.
+    // Stop retrying as soon as the shopper takes control of the scroll position.
+    let observer: ResizeObserver | undefined;
+    const stop = () => observer?.disconnect();
+    const scroll = () => {
+      window.scrollTo({ top: restore ?? 0, behavior: "instant" });
+      if (window.scrollY >= (restore ?? 0) - 1) stop();
+    };
+    if (restore && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(scroll);
+      observer.observe(document.getElementById("shop-main") ?? document.body);
+    }
+    if (restore !== undefined || reset) scroll();
+    const timer = window.setTimeout(stop, 5000);
+    window.addEventListener("wheel", stop, { passive: true });
+    window.addEventListener("touchstart", stop, { passive: true });
+    window.addEventListener("keydown", stop);
+    window.addEventListener("scroll", remember, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      stop();
+      window.removeEventListener("wheel", stop);
+      window.removeEventListener("touchstart", stop);
+      window.removeEventListener("keydown", stop);
+      window.removeEventListener("scroll", remember);
+    };
+  }, [key, pathname, search, action]);
   return null;
 }
 
@@ -167,7 +211,7 @@ export default function App() {
       <BrowserRouter basename={routerBasename}>
         <ShopfrontStateProviders>
               <GlobalSeo />
-              <ScrollToTop />
+              <BrowseScrollRestoration />
               <PageViewTracker />
               <Routes>
                 <Route element={<Layout />}>

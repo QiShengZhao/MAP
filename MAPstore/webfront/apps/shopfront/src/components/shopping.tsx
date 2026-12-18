@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useState } from "react";
+import { ChevronDown, MapPin, RotateCw } from "lucide-react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useI18n } from "@/i18n";
 import { shopApi } from "@/api/client";
@@ -12,20 +13,28 @@ import { money } from "@/lib/format";
 import { STOREFRONT_MARKETS } from "@/i18n/markets";
 import { hasKnownShippingFee, hasKnownTaxQuote, hasServerQuoteId, isShippingQuoteReady, isShippingUnavailableError } from "@/lib/shipping-quote";
 
-export function DestinationPicker() {
+export function DestinationPicker({ compact = false }: { compact?: boolean }) {
   const { t } = useI18n();
   const { country } = useShopping();
   const zones = useQuery({ queryKey: ["checkout-shipping-zones"], queryFn: shopApi.getShippingZones, staleTime: 300_000, retry: false });
-  const destinations = new Set<string>(STOREFRONT_MARKETS.map((market) => market.code));
-  return <label className="flex min-w-0 items-center gap-2 text-xs text-ink-dim">
-    <span className="shrink-0">{t("market.destination")}</span>
-      <select aria-label={t("market.destination")} autoComplete="country" value={country} onChange={e => shoppingStore.setCountry(e.target.value)} className="min-h-11 min-w-0 max-w-48 rounded-md border border-line bg-white px-2 text-ink" disabled={zones.isLoading}>
-      <option value="">{t("market.destination")}</option>
-      {country && !destinations.has(country) && <option value={country}>{country}</option>}
-      {STOREFRONT_MARKETS.map((destination) => <option key={destination.code} value={destination.code}>{destination.name}</option>)}
-    </select>
-    {zones.isError && <button type="button" onClick={() => zones.refetch()} className="underline">{t("common.retry")}</button>}
-  </label>;
+  const selected = STOREFRONT_MARKETS.find(market => market.code === country);
+  const label = t("market.destination");
+  return <div className={compact ? "shop-destination" : "flex min-w-0 items-center gap-2 text-xs text-ink-dim"}>
+    <label className={compact ? "shop-destination-control" : "flex min-w-0 items-center gap-2"} title={selected?.name || label}>
+      {compact ? <>
+        <MapPin size={17} aria-hidden="true" />
+        <span aria-hidden="true" className="hidden sm:inline">{selected?.name || country || label}</span>
+        {country && <span aria-hidden="true" className="sm:hidden">{country}</span>}
+        <ChevronDown size={14} aria-hidden="true" />
+      </> : country && <span className="shrink-0">{label}</span>}
+      <select aria-label={label} autoComplete="country" value={country} onChange={e => shoppingStore.setCountry(e.target.value)} className={compact ? undefined : "min-h-11 min-w-0 max-w-48 rounded-md border border-line bg-white px-2 text-ink"} disabled={zones.isLoading}>
+        <option value="">{label}</option>
+        {country && !selected && <option value={country}>{country}</option>}
+        {STOREFRONT_MARKETS.map((destination) => <option key={destination.code} value={destination.code}>{destination.name}</option>)}
+      </select>
+    </label>
+    {zones.isError && <button type="button" onClick={() => zones.refetch()} aria-label={t("common.retry")} title={t("common.retry")} className="flex min-h-11 min-w-11 items-center justify-center underline">{compact ? <RotateCw size={18} aria-hidden="true" /> : t("common.retry")}</button>}
+  </div>;
 }
 
 export function DeliveryEstimate({ productId, variantId, quantity, shop, inStock, currency }: { productId: string; variantId?: string; quantity: number; shop?: string; inStock: boolean; currency?: string }) {

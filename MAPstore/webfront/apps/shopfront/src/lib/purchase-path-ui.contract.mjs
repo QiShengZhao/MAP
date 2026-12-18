@@ -20,8 +20,8 @@ const forbidText = (source, text, reason) => {
 
 if (!pkg.dependencies?.["lucide-react"]) throw new Error("purchase path must use the shared icon package");
 
-requireText(product, "{rating > 0 && (", "zero-rating products must not render an isolated rating value");
-requireText(ui, "{rating > 0 && (", "zero-rating product cards must not render an isolated rating value");
+requireText(product, "{rating > 0 && ratingCount > 0 &&", "product ratings require a positive score and review count");
+requireText(ui, "{rating > 0 && ratingCount > 0 &&", "card ratings require a positive score and review count");
 forbidText(product, "DEMO_VIDEOS.product", "product pages must not publish a sample video");
 forbidText(product, "product.watch", "product pages must not leave an empty video stage after sample media removal");
 
@@ -34,8 +34,10 @@ requireText(product, "cart.removeItem", "cart removal controls need item-specifi
 
 requireText(layout, "aria-labelledby=\"cart-drawer-title\"", "cart dialog needs an accessible name");
 requireText(layout, "event.key !== \"Tab\"", "cart dialog must keep keyboard focus inside the modal");
-requireText(layout, "previousFocus.current?.focus()", "cart dialog must return focus to its trigger");
-requireText(layout, "fallbackFocusRef", "cart dialog needs a safe focus fallback when its trigger unmounts");
+requireText(layout, "const trigger = previousFocus.current", "cart dialog must remember its trigger");
+requireText(layout, "trigger.focus()", "cart dialog must return focus to its trigger");
+requireText(layout, "restoreFocus()", "cart dialog must restore focus on close");
+requireText(layout, "if (fallback?.isConnected) fallback.focus()", "cart dialog needs a safe focus fallback when its trigger unmounts");
 requireText(layout, "data-cart-drawer-backdrop", "cart dialog backdrop must use the shared close path");
 requireText(app, "function ShopfrontStateProviders", "all Shopfront routes need one stable provider composition");
 requireText(app, "<ShopfrontStateProviders>", "routes must render inside the stable provider composition");

@@ -19,7 +19,7 @@ import {
 } from "@/api/hooks";
 import { shopApi, ShopApiError } from "@/api/client";
 import { guestOrderStore } from "@/api/session";
-import type { CheckoutResult, OrderDetail, OrderSummary, Product } from "@/api/types";
+import type { CheckoutResult, OrderDetail, OrderSummary, Product, ProductListResult } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { analyticsSessionId, trackShopEvent } from "@/lib/analytics";
 import { money } from "@/lib/format";
@@ -47,7 +47,7 @@ import {
 import { CartReviewPanel, useCartReview } from "@/components/cart-review";
 import { checkoutGroup, checkoutPath } from "@/lib/cart-groups";
 import { productShop } from "@/lib/product-seller";
-import { CatalogControls, catalogParams } from "@/components/catalog-controls";
+import { CatalogControls, catalogParams, withoutCatalogFilters } from "@/components/catalog-controls";
 import { offerSelection } from "@/lib/offer-selection";
 import { variantForOptions, variantGallery } from "@/lib/variant-selection";
 import { ProductOffers } from "@/components/offers";
@@ -58,7 +58,7 @@ import { shoppingStore, useShopping, normalizeSavedSearch } from "@/state/shoppi
 import { useAnalyticsConsent } from "@/state/analytics-consent";
 import { StickyBar } from "@/components/experience";
 import {
-  ArrowRight, Eye, EyeOff, LockKeyhole, Mail, Package, ShieldCheck, UserRound,
+  ArrowRight, Bookmark, Eye, EyeOff, LockKeyhole, Mail, Package, ShieldCheck, UserRound, X,
   CheckCircle2,
   CircleCheckBig,
   Heart,
@@ -93,6 +93,28 @@ function RetryableErrorState({ title, hint, onRetry }: { title: string; hint: st
   );
 }
 
+function CatalogHeading({ title, total, description, action }: { title: string; total?: number; description?: string; action?: ReactNode }) {
+  const { t, lang } = useI18n();
+  return <div className="catalog-heading">
+    <div>
+      <h1>
+        <bdi>{title}</bdi>
+        <small role="status" aria-live="polite" aria-atomic="true" hidden={total === undefined}>
+          <span className="sr-only">{t("search.resultsRegion")} </span>{total?.toLocaleString(lang)}
+        </small>
+      </h1>
+      {description && <p>{description}</p>}
+    </div>
+    {action}
+  </div>;
+}
+
+function MarketplaceControls({ data, category = false }: { data?: ProductListResult; category?: boolean }) {
+  const facets = data?.facets as { brands?: string[]; attributes?: Array<{ key: string; label?: string; values?: string[] }> } | undefined;
+  return <CatalogControls total={data?.total} category={category} currencies={data?.currencies || []}
+    brands={facets?.brands} attributes={facets?.attributes} />;
+}
+
 function CompareLink() {
   const { t } = useI18n();
   const { items } = useCompare();
@@ -125,9 +147,9 @@ function CompareButton({ product, shop }: { product: Product; shop?: string }) {
 
 function ProductGridWithCompare({ items, shop }: { items: Product[]; shop?: string }) {
   return (
-    <div className="marketplace-catalog-grid">
+    <div className="marketplace-catalog-grid" data-product-count={items.length}>
       {items.map((product) => (
-        <div key={product.id} className="min-w-0">
+        <div key={`${product.seller?.tenant_id ?? "platform"}:${product.id}`} className="min-w-0">
           <ProductCard p={product} shop={shop} />
           <CompareButton product={product} shop={shop} />
         </div>
@@ -146,13 +168,13 @@ export function ShopPage() {
   const [params] = useSearchParams();
   const { data, isLoading, isError, refetch } = useMarketplaceProducts(catalogParams(params));
   return (
-    <Container className="marketplace-catalog-page py-6 sm:py-8">
+    <Container className="marketplace-catalog-page catalog-listing">
       <Breadcrumbs items={[{ label: t("nav.shop") }]} />
-      <SectionTitle title={t("nav.shop")} sub={data ? t("shop.productCount", { n: String(data.total) }) : ""} action={<CompareLink />} />
-      <CatalogControls total={data?.total} category={false} currencies={data?.currencies || []} brands={(data?.facets as { brands?: string[] } | undefined)?.brands} attributes={(data?.facets as { attributes?: Array<{ key: string; label?: string; values?: string[] }> } | undefined)?.attributes} />
+      <CatalogHeading title={t("nav.shop")} total={data?.total} action={<CompareLink />} />
+      <MarketplaceControls data={data} category={params.has("category")} />
       {isLoading ? (
         <div className="marketplace-catalog-grid">
-          {Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="h-80" />)}
+          {Array.from({ length: 12 }).map((_, i) => <Skeleton key={i} className="marketplace-product-skeleton" />)}
         </div>
       ) : isError ? (
         <EmptyState title={t("common.loadError")} hint="">
@@ -171,7 +193,7 @@ export function CategoryPage() {
   const { slug } = useParams();
   const [categoryParams] = useSearchParams();
   const { t } = useI18n();
-  const { data: cats, isLoading: categoriesLoading } = useCategories();
+  const { data: cats, isLoading: categoriesLoading, isError: categoriesError, refetch: retryCategories } = useCategories();
   const cat = cats?.find((c) => c.slug === slug || c.id === slug);
   const childCategories = (cats ?? []).filter((category) => category.parent_id === cat?.id);
   useSeo({
@@ -186,6 +208,9 @@ export function CategoryPage() {
   });
   const { data, isLoading, isError, refetch } = useMarketplaceProducts(cat ? { ...catalogParams(categoryParams), category: cat.id } : undefined,
     !categoriesLoading && Boolean(cat));
+  if (categoriesError) {
+    return <Container className="py-16"><RetryableErrorState title={t("common.loadError")} hint={t("search.manualRecovery")} onRetry={() => retryCategories()} /></Container>;
+  }
   if (!categoriesLoading && !cat) {
     return (
       <Container className="py-16">
@@ -197,14 +222,14 @@ export function CategoryPage() {
     );
   }
   return (
-    <Container className="marketplace-catalog-page py-6 sm:py-8">
+    <Container className="marketplace-catalog-page catalog-listing">
       <Breadcrumbs items={[{ label: t("nav.shop"), to: "/shop" }, { label: cat?.name ?? slug ?? "" }]} />
-      <SectionTitle title={cat?.name ?? t("nav.shop")} sub={cat?.description} action={<CompareLink />} />
-      <CatalogControls total={data?.total} category={false} brands={(data?.facets as { brands?: string[] } | undefined)?.brands} attributes={(data?.facets as { attributes?: Array<{ key: string; label?: string; values?: string[] }> } | undefined)?.attributes} />
-      {childCategories.length > 0 && <div className="mb-8 flex flex-wrap gap-2">{childCategories.map((category) => <Link key={category.id} to={`/c/${category.slug || category.id}`} className="chip bg-white hover:border-action-300 hover:text-action-700">{category.name}</Link>)}</div>}
-      {isLoading ? (
+      <CatalogHeading title={cat?.name ?? t("nav.shop")} total={data?.total} description={cat?.description} action={<CompareLink />} />
+      <MarketplaceControls data={data} />
+      {childCategories.length > 0 && <div className="catalog-subcategories">{childCategories.map((category) => <Link key={category.id} to={`/c/${encodeURIComponent(category.slug || category.id)}`} className="chip bg-white hover:border-action-300 hover:text-action-700">{category.name}</Link>)}</div>}
+      {categoriesLoading || isLoading ? (
         <div className="marketplace-catalog-grid">
-          {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-80" />)}
+          {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="marketplace-product-skeleton" />)}
         </div>
       ) : isError ? (
         <EmptyState title={t("common.loadError")} hint="">
@@ -1411,11 +1436,11 @@ function searchEvidence(product: Product, query: string, lang: string, t: (key: 
 function SearchResultGrid({ items, query, lang, t, region = "results", showEvidence = true }: { items: Product[]; query: string; lang: string; t: (key: string, vars?: Record<string, any>) => string; region?: "results" | "recommendations"; showEvidence?: boolean }) {
   const sparse = items.length > 0 && items.length <= 2;
   return (
-    <div className={sparse ? "search-result-grid search-result-grid--sparse" : "search-result-grid grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4"} data-search-region={region} data-search-density={sparse ? "sparse" : "full"} data-search-count={items.length}>
+    <div className={sparse ? "search-result-grid search-result-grid--sparse" : "search-result-grid marketplace-catalog-grid"} data-search-region={region} data-search-density={sparse ? "sparse" : "full"} data-search-count={items.length} data-product-count={items.length}>
       {items.map((product) => {
         const evidence = searchEvidence(product, query, lang, t);
         return (
-          <div key={product.id} className="min-w-0">
+          <div key={`${product.seller?.tenant_id ?? "platform"}:${product.id}`} className="min-w-0">
             <ProductCard p={product} searchQuery={query} />
             {showEvidence && <div className="px-1 pt-2 text-[11px] leading-4 text-ink-faint" role="note">
               <p>{evidence.reason}</p>
@@ -1449,10 +1474,10 @@ export function SearchPage() {
   const { t, lang } = useI18n();
   useSeo({ title: t("nav.search"), noindex: true });
   const [params, setParams] = useSearchParams();
-  const q = params.get("q") || "";
-  const [draft, setDraft] = useState(q);
-  const [undoStack, setUndoStack] = useState<DiscoveryCondition[]>([]);
-  useEffect(() => setDraft(q), [q]);
+  const q = catalogParams(params).q || "";
+  const [history, setHistory] = useState<{ query: string; conditions: DiscoveryCondition[] }>({ query: q, conditions: [] });
+  // A new query from the global search box must not inherit a previous undo.
+  const undoStack = history.query === q ? history.conditions : [];
   const { searches: localSearches, country } = useShopping();
   const { isLoggedIn } = useSession();
   const serverSearches = useSavedSearches();
@@ -1481,69 +1506,67 @@ export function SearchPage() {
       catalog_fallback: data.fallback === true,
     });
   }, [q, isLoading, data]);
-  const submit = (event: React.FormEvent) => {
-    event.preventDefault();
-    const next = draft.trim();
-    setUndoStack([]);
+  const editQuery = (query: string, conditions: DiscoveryCondition[] = []) => {
+    setHistory({ query, conditions });
     const updated = new URLSearchParams(params);
-    if (next) updated.set("q", next); else updated.delete("q");
+    if (query) updated.set("q", query); else updated.delete("q");
     updated.delete("page");
     setParams(updated);
   };
   const remove = (condition: DiscoveryCondition) => {
-    const next = removeDiscoveryCondition(q, condition);
-    setUndoStack((stack) => [...stack, condition]);
-    const updated = new URLSearchParams(params);
-    if (next) updated.set("q", next); else updated.delete("q");
-    updated.delete("page");
-    setParams(updated);
+    editQuery(removeDiscoveryCondition(q, condition), [...undoStack, condition]);
   };
   const undo = () => {
-    const condition = undoStack[undoStack.length - 1];
-    if (!condition) return;
-    const next = restoreDiscoveryCondition(q, condition);
-    setUndoStack((stack) => stack.slice(0, -1));
-    setDraft(next);
-    const updated = new URLSearchParams(params);
-    updated.set("q", next); updated.delete("page");
-    setParams(updated);
+    const condition = undoStack.at(-1);
+    if (condition) editQuery(restoreDiscoveryCondition(q, condition), undoStack.slice(0, -1));
   };
-  const clearSearchFilters = () => {
-    const next = new URLSearchParams(params);
-    ["category", "brand", "attribute_key", "attribute_value", "in_stock", "min_rating", "min_price_cents", "max_price_cents", "page"].forEach((key) => next.delete(key));
-    setParams(next);
+  const clearSearchFilters = () => setParams(withoutCatalogFilters(params));
+  const toggleSavedSearch = async () => {
+    setSaveError("");
+    try {
+      if (isLoggedIn) {
+        const current = searches.find(item => item.search === savedQuery);
+        if (current?.id) await savedActions.remove.mutateAsync(current.id);
+        else await savedActions.save.mutateAsync({ query: q, search: savedQuery });
+      } else if (saved) shoppingStore.removeSearch(savedQuery);
+      else shoppingStore.saveSearch({ query: q, search: savedQuery });
+    } catch {
+      setSaveError(lang.startsWith("zh") ? "无法确认账号保存状态，搜索未改变。" : "Could not update the account saved search; nothing changed.");
+    }
   };
+  const saveLabel = t(saved ? "market.removeSearch" : "market.saveSearch");
   const serverSuggestions = data?.suggestions ?? [];
   const recommendationItems = serverSuggestions.length ? serverSuggestions : (fallback?.items ?? []);
   return (
-    <Container className="py-8">
+    <Container className="catalog-listing">
       <Breadcrumbs items={[{ label: t("nav.search") }]} />
-      <SectionTitle title={t("nav.search")} sub={q ? `“${q}”` : ""} />
-      <form className="mb-5 flex gap-2" onSubmit={submit} role="search">
-        <label className="sr-only" htmlFor="shop-search-query">{t("search.inputLabel")}</label>
-        <input id="shop-search-query" maxLength={128} className="input min-w-0" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={t("common.searchPlaceholder")} />
-        <button type="submit" className="btn-primary shrink-0">{t("nav.search")}</button>
-      </form>
-      <CatalogControls total={data?.total} category={false} currencies={data?.currencies || []} brands={(data?.facets as { brands?: string[] } | undefined)?.brands} attributes={(data?.facets as { attributes?: Array<{ key: string; label?: string; values?: string[] }> } | undefined)?.attributes} />
-      {q && <><button type="button" className="btn-ghost mb-4" aria-pressed={saved} onClick={async () => { setSaveError(""); try { if (isLoggedIn) { const current = searches.find(item => item.search === savedQuery); if (current?.id) await savedActions.remove.mutateAsync(current.id); else await savedActions.save.mutateAsync({ query: q, search: savedQuery }); } else if (saved) shoppingStore.removeSearch(savedQuery); else shoppingStore.saveSearch({ query: q, search: savedQuery }); } catch { setSaveError(lang.startsWith("zh") ? "无法确认账号保存状态，搜索未改变。" : "Could not update the account saved search; nothing changed."); } }}>{t(saved ? "market.removeSearch" : "market.saveSearch")}</button>{saveError && <p className="mb-4 text-sm text-err" role="alert">{saveError}</p>}</>}
-      {intent.conditions.length > 0 && (
-        <section className="mb-7 rounded-2xl border border-action-100 bg-action-50/60 p-4" aria-label={t("search.intentTitle")}>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-ink">{t("search.intentTitle")}</span>
-            {intent.conditions.map((condition) => (
-              <span key={condition.id} className="chip bg-white">
-                {conditionText(condition, t)}
-                <button type="button" className="rounded-full px-1 text-action-700 hover:bg-action-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-400" onClick={() => remove(condition)} aria-label={t("search.removeCondition", { value: condition.value })}>×</button>
-              </span>
-            ))}
-            {undoStack.length > 0 && <button type="button" className="btn-ghost px-3 py-1.5 text-xs" onClick={undo}>{t("search.undo")}</button>}
-          </div>
-          <p className="mt-3 text-xs leading-5 text-ink-dim">{t("search.intentBoundary")}</p>
+      <CatalogHeading title={q ? `“${q}”` : t("search.resultsRegion")} total={data?.total} action={q && (
+        <button type="button" className="catalog-save btn-ghost" aria-label={saveLabel} title={saveLabel}
+          aria-pressed={saved} onClick={toggleSavedSearch} disabled={savedActions.save.isPending || savedActions.remove.isPending}>
+          <Bookmark size={18} fill={saved ? "currentColor" : "none"} aria-hidden="true" />
+          <span>{saveLabel}</span>
+        </button>
+      )} />
+      {saveError && <p className="text-sm text-err" role="alert">{saveError}</p>}
+      <MarketplaceControls data={data} category={params.has("category")} />
+      {(intent.conditions.length > 0 || undoStack.length > 0) && (
+        <section className="catalog-intent" aria-label={t("search.intentTitle")}>
+          {intent.conditions.map(condition => (
+            <button key={condition.id} type="button" className="catalog-chip" onClick={() => remove(condition)}
+              aria-label={t("search.removeCondition", { value: condition.value })}>
+              {conditionText(condition, t)}<X size={14} aria-hidden="true" />
+            </button>
+          ))}
+          {undoStack.length > 0 && <button type="button" className="catalog-clear" onClick={undo}>{t("search.undo")}</button>}
+          <details>
+            <summary>{t("search.intentTitle")}</summary>
+            <p>{t("search.intentBoundary")}</p>
+          </details>
         </section>
       )}
       {isLoading ? (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-80" />)}
+        <div className="marketplace-catalog-grid">
+          {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="marketplace-product-skeleton" />)}
         </div>
       ) : isError ? (
         <SearchErrorState title={t("common.loadError")} hint={t("search.manualRecovery")} onRetry={() => refetch()} retryLabel={t("common.retry")} />
@@ -1561,7 +1584,7 @@ export function SearchPage() {
             <p className="mt-2 text-ink-dim">{t("search.noExactSub")}</p>
             <p className="mt-2 text-sm text-ink-dim">{t("search.scopeDescription")}</p>
             {data?.did_you_mean && (
-              <button type="button" className="mt-3 text-sm font-medium text-action-700 underline underline-offset-4" onClick={() => { setDraft(data.did_you_mean || ""); const next = new URLSearchParams(params); next.set("q", data.did_you_mean || ""); next.delete("page"); setParams(next); }}>
+              <button type="button" className="mt-3 text-sm font-medium text-action-700 underline underline-offset-4" onClick={() => editQuery(data.did_you_mean || "")}>
                 {t("search.didYouMean", { value: data.did_you_mean })}
               </button>
             )}
@@ -1573,7 +1596,7 @@ export function SearchPage() {
             </div>
           </section>
           {fallbackLoading ? (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-80" />)}</div>
+            <div className="marketplace-catalog-grid">{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="marketplace-product-skeleton" />)}</div>
           ) : recommendationItems.length > 0 ? (
             <section aria-labelledby="search-recommendations-title" data-search-state="suggestions" data-search-region="recommendations">
               <h3 id="search-recommendations-title" className="mb-2 font-sans text-2xl font-semibold text-ink">{t(serverSuggestions.length ? "search.recommendationsTitle" : "search.catalogBrowseTitle")}</h3>

@@ -29,13 +29,13 @@ assert.equal(productFallback?.id, "product-image-unavailable-v1");
 assert.equal(productFallback?.source.format, "png");
 assert.equal(productFallback?.derivatives.length, 3);
   }
-  // The search-led homepage replaced the old hero picture with campaign art.
-  // Validate its actual assets and retain responsive-image checks on Img.
-  const campaigns = [...home.matchAll(/image: "(marketplace-campaign-[^"]+\.png)"/g)].map((match) => match[1]);
-  assert.equal(campaigns.length, 12);
-  assert.equal(new Set(campaigns).size, 12);
-  for (const file of campaigns) assert.ok(fs.existsSync(path.join(root, "public/images/marketplace", file)), file);
-  assert.match(home, /<img[^>]*width=\{1024\} height=\{1280\} alt=""/);
+  const hero = marketingAssets[0];
+  for (const { file, width } of hero.derivatives) {
+    assert.ok(home.includes(`${path.basename(file)} ${width}w`), file);
+  }
+  assert.match(home, /className="marketplace-intro-art"/);
+  assert.match(home, /width=\{1672\} height=\{941\} alt="" aria-hidden="true"/);
+  assert.doesNotMatch(home, /marketplace-campaign-.*\.png/);
   assert.match(ui, /<source type="image\/avif"/);
   assert.match(ui, /srcSet=/);
   assert.match(ui, /sizes="\(max-width: 639px\) 100vw, 640px"/);

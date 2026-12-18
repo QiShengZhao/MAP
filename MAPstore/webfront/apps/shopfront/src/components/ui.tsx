@@ -10,7 +10,8 @@ import { useUI } from "@/state/ui";
 import { usePrefersReducedMotion } from "./experience/Reveal";
 import type { Category, Product } from "@/api/types";
 import { StatusPanel } from "@shop/shared";
-import { ShoppingCart, Star } from "lucide-react";
+import { Check, ImageOff, ShoppingCart, SlidersHorizontal, Star, Store } from "lucide-react";
+import "@/styles/product-card.css";
 
 export function Container({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn("shop-container", className)}>{children}</div>;
@@ -67,7 +68,7 @@ export function Img({
 }: {
   src?: string;
   alt: string;
-  fallback?: "product";
+  fallback?: "product" | "card";
   ratio?: string;
   priority?: boolean;
   srcSet?: string;
@@ -84,8 +85,17 @@ export function Img({
   useEffect(() => { setLoaded(false); setErrored(false); setFallbackVisualFailed(false); setFallbackVisualLoaded(false); }, [src]);
 
   if (!src || errored) {
-    const unavailable = t("product.imageUnavailable");
+    const unavailable = t(src ? "product.imageError" : "product.imageUnavailable");
     const accessibleLabel = alt ? `${alt}. ${unavailable}` : unavailable;
+    if (fallback === "card") {
+      return (
+        <div className={cn("product-card-placeholder", className)} role="img" aria-label={accessibleLabel}
+          data-image-placeholder="true" data-image-state={src ? "error" : "missing"}>
+          <ImageOff size={28} strokeWidth={1.5} aria-hidden="true" />
+          <span>{unavailable}</span>
+        </div>
+      );
+    }
     if (fallback === "product" && !fallbackVisualFailed) {
       const base = `${import.meta.env.BASE_URL}images/marketplace/product-image-unavailable-v1`;
       return (
@@ -133,68 +143,80 @@ export function Img({
   );
 }
 
-function ProductImage({ p, className }: { p: Product; className?: string }) {
-  return <Img src={p.image_url} alt={p.name?.trim() || "商品图片"} fallback="product" width={640} height={640} className={cn("h-full w-full", className)} />;
+function QuickAdd({ p, shop }: { p: Product; shop: string }) {
+  const { t } = useI18n();
+  const name = p.name?.trim();
+  const { add } = useCart();
+  const { openCart } = useUI();
+  const [added, setAdded] = useState(false);
+  useEffect(() => {
+    if (!added) return;
+    const timer = window.setTimeout(() => setAdded(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [added]);
+  return (
+    <>
+      <button type="button" className="product-card-action" data-added={added}
+        aria-label={name ? t("product.addProductToCart", { name }) : t("common.addToCart")} aria-controls="cart-drawer"
+        onClick={() => {
+          setAdded(add(p, 1, undefined, shop));
+          // The drawer also explains rejected additions, e.g. incompatible subscriptions.
+          openCart();
+        }}>
+        {added ? <Check size={20} aria-hidden="true" /> : <ShoppingCart size={19} aria-hidden="true" />}
+      </button>
+      <span className="sr-only" role="status">{added && name && t("product.addedToCart", { name })}</span>
+    </>
+  );
 }
 
 export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?: string; shop?: string }) {
   const { t } = useI18n();
-  const { add } = useCart();
-  const { openCart } = useUI();
   const off = discountPct(p.price_cents, p.compare_at_price_cents);
   const rating = p.rating?.average ?? 0;
+  const ratingCount = p.rating?.count ?? 0;
+  const name = p.name?.trim() || t("product.details");
   shop = productShop(p, shop);
   const slug = p.slug || p.id;
   const productUrl = `/product/${slug}${shop ? `?shop=${encodeURIComponent(shop)}` : ""}`;
-  const lowStock = p.in_stock && p.stock != null && p.stock <= 10;
+  const lowStock = p.in_stock && p.stock != null && p.stock > 0 && p.stock <= 10;
+  const needsOptions = p.has_variants || p.variants?.length || p.sale_policy?.custom_fields?.length;
   const trackProductClick = () => {
     if (searchQuery) trackShopEvent("search_click", { query: searchQuery, product_id: p.id });
   };
   return (
-    <article dir="auto" className="marketplace-product-card group card-surface flex min-w-0 flex-col overflow-hidden transition-all duration-300 hover:shadow-card">
-      <div className="relative aspect-square min-w-0 overflow-hidden">
-        <SmartLink to={productUrl} onClick={trackProductClick} className="block h-full w-full" aria-label={p.name?.trim() || "商品图片"} dir="auto">
-          <ProductImage p={p} className="transition-transform duration-500 group-hover:scale-105" />
-        </SmartLink>
-        <div className="absolute start-3 top-3 flex flex-col gap-1.5">
-          {off && <span className="chip bg-action-600 text-white border-action-600">-{off}%</span>}
-          {lowStock && <span className="chip border-success/20 bg-success/10 text-success">{t("common.lowStock", { n: p.stock })}</span>}
-          {p.badges?.slice(0, 2).map((b) => (
-            <span key={b} className="chip">
-              {b}
-            </span>
-          ))}
-          {!p.in_stock && <span className="chip bg-ink/80 text-white border-ink/80">{t("common.outOfStock")}</span>}
+    <article dir="auto" className="marketplace-product-card card-surface">
+      <SmartLink to={productUrl} onClick={trackProductClick} className="product-card-media" aria-label={name}>
+        <Img src={p.image_url || p.images?.[0]?.url} alt={name} fallback="card" width={640} height={640} className="h-full w-full" />
+        <div className="product-card-badges">
+          {!!off && <span className="product-card-discount">-{off}%</span>}
+          {p.badges?.slice(0, off ? 1 : 2).map(b => <span key={b}>{b}</span>)}
         </div>
-        {p.in_stock && !p.has_variants && !(p.variants?.length) && (
-          <button
-            type="button"
-            aria-label={t("product.addProductToCart", { name: p.name })}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              add(p, 1, undefined, shop);
-              openCart();
-            }}
-            className="absolute bottom-3 end-3 z-10 flex h-11 w-11 translate-y-0 items-center justify-center rounded-full bg-action-600 text-white opacity-100 shadow-lift transition-all duration-300 hover:bg-action-700 sm:translate-y-2 sm:opacity-0 sm:group-hover:translate-y-0 sm:group-hover:opacity-100 sm:focus-visible:translate-y-0 sm:focus-visible:opacity-100"
-          >
-            <ShoppingCart className="h-5 w-5" aria-hidden="true" />
-          </button>
-        )}
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col p-4">
-        {rating > 0 && (p.rating?.count ?? 0) > 0 && (
-          <div className="mb-1 flex items-center gap-1 text-xs text-action-600">
-            <RatingStars value={rating} />
-            <span className="text-ink-faint">({p.rating?.count ?? 0})</span>
-          </div>
-        )}
-        <h3 dir="auto" className="line-clamp-2 min-w-0 break-words font-medium text-ink [overflow-wrap:anywhere] group-hover:text-action-700">
-          <SmartLink to={productUrl} onClick={trackProductClick} className="block" dir="auto">{p.name || "商品图片"}</SmartLink>
+      </SmartLink>
+      <div className="product-card-body">
+        <h3 dir="auto" className="line-clamp-2 min-w-0 break-words">
+          <SmartLink to={productUrl} onClick={trackProductClick}>{name}</SmartLink>
         </h3>
-        {p.seller && <SmartLink to={`/shop/${encodeURIComponent(p.seller.store_slug)}`} className="mt-2 block min-w-0 break-words text-xs text-ink-dim [overflow-wrap:anywhere] hover:text-action-700" dir="auto">{p.seller.store_name}</SmartLink>}
-        <div className="mt-auto flex min-w-0 items-end justify-between gap-3 pt-3">
+        {p.seller && <SmartLink to={`/shop/${encodeURIComponent(p.seller.store_slug)}`} className="product-card-seller">
+          <Store size={14} aria-hidden="true" /><bdi>{p.seller.store_name}</bdi>
+        </SmartLink>}
+        <div className="product-card-facts">
+          {rating > 0 && ratingCount > 0 && rating <= 5 && (
+            <span className="product-card-rating">
+              <Star size={14} fill="currentColor" aria-hidden="true" />
+              <span role="img" aria-label={t("product.ratingOutOfFive", { value: rating })}>{rating}</span> ({ratingCount})
+            </span>
+          )}
+          {typeof p.in_stock === "boolean" && <span className={cn("product-card-stock", !p.in_stock && "sold-out", lowStock && "low-stock")}>
+            {!p.in_stock ? t("common.outOfStock") : lowStock ? t("common.lowStock", { n: p.stock }) : t("product.cardAvailable")}
+          </span>}
+        </div>
+        <div className="product-card-offer">
           <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} />
+          {p.in_stock && (needsOptions
+            ? <SmartLink to={productUrl} onClick={trackProductClick} className="product-card-action product-card-options"
+                aria-label={`${t("product.options")} · ${name}`}><SlidersHorizontal size={19} aria-hidden="true" /></SmartLink>
+            : <QuickAdd key={productUrl} p={p} shop={shop} />)}
         </div>
       </div>
     </article>
@@ -225,8 +247,8 @@ export function PriceTag({
   const { t } = useI18n();
   const big = size === "lg" ? "text-2xl" : size === "sm" ? "text-sm" : "text-lg";
   return (
-    <div className="flex flex-col gap-0.5">
-      <div className="flex items-baseline gap-2">
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         {from && <span className="text-xs text-ink-faint">{t("common.from")} </span>}
         <span className={cn("font-semibold text-action-700", big)}>{money(cents, currency)}</span>
         {compare != null && compare > cents && <span className="text-sm text-ink-faint line-through">{money(compare, currency)}</span>}

@@ -8,7 +8,7 @@ const ui = fs.readFileSync(path.join(__dirname, "ui.tsx"), "utf8");
 
 test("shared discovery controls expose keyboard, touch, direction, and motion safeguards", () => {
   assert.match(styles, /\.input\s*\{[\s\S]*min-h-11/);
-  assert.match(styles, /\.marketplace-search input,\s*\.marketplace-search button,\s*\.marketplace-category-list a,[\s\S]*min-height:44px;/);
+  assert.match(styles, /\.shop-header-search input,\s*\.shop-header-search button,\s*\.marketplace-category-list a,[\s\S]*min-height:44px;/);
   assert.match(styles, /\.marketplace-pagination-button\s*\{[^}]*box-sizing:border-box;[^}]*min-width:44px;[^}]*min-height:44px;/);
   assert.doesNotMatch(styles, /\.marketplace-pagination-button[^}]*::(?:before|after)/);
   assert.match(styles, /:where\(a,\s*button,\s*input,\s*select,\s*textarea,\s*\[tabindex\]\):focus-visible/);

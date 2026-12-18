@@ -45,7 +45,7 @@ flowchart TB
 | 发起对话、跟踪任务 | `/desktop/` | [Thor Client](thor/webfront/apps/client/) · [Run API](thor/api/routes_run.py) |
 | 管理平台用户、计费、日志、健康与审计 | `/admin/` | [Thor Console](thor/webfront/apps/console/src/navigation.tsx) · [平台路由](thor/platform/api/) |
 | 查询指标、血缘、数据质量与报表 | `/v1/metrics`、`/v1/data-catalog/assets` | [数据服务](thor/data/analytics/) · [分析仓库](thor/analytics/) |
-| 选购商品、比较报价、结算和查单 | `/store/`，支持桌面和移动浏览器 | [Shopfront](MAPstore/webfront/apps/shopfront/) · [商品与交易](#追踪一笔订单) |
+| 选购商品、比较报价、结算和查单 | `/store/`，支持桌面和移动浏览器 | [Shopfront](MAPstore/webfront/apps/shopfront/) · [买家端浏览与筛选](#买家端浏览与筛选) · [商品与交易](#追踪一笔订单) |
 | 管理商品、库存、采购与履约 | `/erp/`，仅支持桌面浏览器 | [ERP 前端](MAPstore/webfront/apps/erp/) · [经营服务](MAPstore/services/shop_erp/) |
 | 审核店铺、管理账号、支付与提现 | `/erp/store?tab=shops`，使用 Commerce 管理账号 | [店铺与权限](#店铺与权限) · [管理路由](MAPstore/gateway/app.py) |
 
@@ -193,6 +193,8 @@ VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront run dev:sho
 
 修改页面请编辑 `webfront/` 下的源码。`npm run build` 会重写对应的静态目录，构建镜像时再复制这些文件。[Shopfront 构建配置](MAPstore/webfront/apps/shopfront/vite.config.ts) 会禁用本地模拟数据并检查产物。
 
+本地测试分析偏好时，浏览器的协议、主机和端口要与 Order 服务的 `CORS_ORIGINS` 中某一项完全匹配。例如，浏览器打开 `http://localhost:5180/store/` 时，开发环境应明确允许 `http://localhost:5180`。仅配置 `VITE_API_TARGET` 不会改变浏览器的来源。[授权接口](MAPstore/services/shop_order/api.py)会拒绝来自未配置来源的写入，买家仍可继续购物。
+
 提交前在仓库根目录执行以下检查。
 
 ```bash
@@ -337,9 +339,22 @@ flowchart TB
 
 ## 追踪一笔订单
 
-[搜索与比价](#从搜索到比价) · [结算时序](#从报价到下单) · [库存核对](#库存为何要核对两次) · [取消后收款](#取消后又收到付款怎么办) · [店铺与权限](#店铺与权限)
+[浏览与筛选](#买家端浏览与筛选) · [搜索与比价](#从搜索到比价) · [结算时序](#从报价到下单) · [库存核对](#库存为何要核对两次) · [取消后收款](#取消后又收到付款怎么办) · [店铺与权限](#店铺与权限)
 
 买家先在 Shopfront 按目的地筛选可售商品，比较不同商家的报价，再选择一家店铺结算。页面看到的商品价格、服务端确认的到岸总价和支付渠道确认的到账状态，分别由不同步骤产生。
+
+### 买家端浏览与筛选
+
+[首页](MAPstore/webfront/apps/shopfront/src/components/home.tsx)在横幅下直接展示分类和最新商品。首页快捷栏按目录展示分类，跳过商品数明确为 0 的分类。优惠和评分专区按实际数据展示，店铺入口来自本页商品的卖家。首次访问可同意或拒绝可选分析，之后可从页头重新设置。
+
+| 买家操作 | 桌面和手机上的行为 |
+| --- | --- |
+| 找商品 | [页头](MAPstore/webfront/apps/shopfront/src/components/layout.tsx)提供全站搜索、语言和配送目的地。手机浏览页另有首页、全部分类、购物车和账户底栏。详情和结账页为购买操作留出空间。 |
+| 缩小范围 | [筛选与排序](MAPstore/webfront/apps/shopfront/src/components/catalog-controls.tsx)在桌面直接生效。手机可在抽屉中调整条件，应用后生效，关闭则放弃草稿。可以逐项移除条件，只有一页时隐藏分页。 |
+| 比较与加购 | [商品卡](MAPstore/webfront/apps/shopfront/src/components/ui.tsx)展示价格、可用的商家和库存信息。有有效评分和评价数才展示星级。需要选规格时进入详情，支持直接加购的商品打开购物车确认。缺图与图片加载失败分开提示。 |
+| 返回结果 | 关键词、筛选和排序随列表网址保留。从详情使用浏览器后退时，在当前页面会话中恢复列表滚动位置。未命中时将推荐与实际搜索结果分开展示。 |
+
+导航、筛选、商品卡与分析偏好使用[多语言词典](MAPstore/webfront/apps/shopfront/src/i18n/)。商品、分类和店名的翻译取决于商家与目录数据。页面展示的报价仍需在结账前复核。
 
 ### 网关分发
 
@@ -674,6 +689,24 @@ report_dir=$(mktemp -d)
 npm --prefix MAPstore/webfront run verify:development -- \
   --build-dir "$report_dir/static" --output "$report_dir/frontend.json"
 ```
+
+**Shopfront 浏览器回归**　使用本机 Chrome 和独立测试网关。下面的例子假设网关位于 `127.0.0.1:8001`，Order 允许预览来源 `http://127.0.0.1:5180`。请按实际测试环境调整地址。测试会在独立浏览器上下文中保存分析偏好、加入购物车，不会提交订单或付款。
+
+```bash
+# 终端一，在仓库根目录构建并预览
+npm --prefix MAPstore/webfront run build:shopfront
+VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront/apps/shopfront run preview -- --host 127.0.0.1 --strictPort
+
+# 终端二，在仓库根目录运行
+export SHOP_UI_BASE=http://127.0.0.1:5180/store/
+HOME_PLAYWRIGHT_BASE="$SHOP_UI_BASE" HOME_PLAYWRIGHT_EVIDENCE="$(mktemp -d)" \
+  node MAPstore/webfront/scripts/verify-homepage-real-playwright.mjs
+SHOP_UI_EVIDENCE="$(mktemp -d)" node MAPstore/webfront/scripts/verify-shopfront-browse.mjs
+```
+
+[首页检查](MAPstore/webfront/scripts/verify-homepage-real-playwright.mjs)覆盖授权、搜索跳转与商品接口中断。[选购流程](MAPstore/webfront/scripts/verify-shopfront-browse.mjs)需要有商品的测试目录，至少有一个可进入的分类、12 件可按库存筛选的在售商品和一个可直接加购的商品。脚本按首页首件商品的名称搜索，检查首屏价格、筛选撤销、排序、详情返回和加购，输出截图与 `results.json`。
+
+本轮在隔离的 PostgreSQL 15、Redis 和 Commerce 六服务上验证了正式构建。使用 16 件测试商品，Chrome 桌面视口为 1440 × 920，移动视口为 390 × 844，覆盖简体中文、英文和阿拉伯语从右向左排版。手机处理分析偏好后，首张首页商品卡距页面顶部约 405 像素，搜索结果首卡约 239–250 像素。数值随文案、目录和屏幕变化。
 
 <details>
 <summary>本地与 GitHub Actions 验证记录 · 2026-12-17</summary>

@@ -1,3 +1,4 @@
+import { HeaderTool } from './HeaderTool';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -30,9 +31,12 @@ export function SupportWidget(){
  useEffect(()=>{if(!open)return;const d=dialog.current;if(!d)return;const previous=document.activeElement as HTMLElement;d.showModal();const old=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{d.close();document.body.style.overflow=old;if(previous?.isConnected)previous.focus();else trigger.current?.focus();};},[open]);
  useEffect(()=>{const viewport=window.visualViewport;if(!open||!viewport)return;const resize=()=>{dialog.current?.style.setProperty('--support-vh',`${viewport.height}px`);dialog.current?.style.setProperty('--support-vtop',`${viewport.offsetTop}px`);};resize();viewport.addEventListener('resize',resize);viewport.addEventListener('scroll',resize);return()=>{viewport.removeEventListener('resize',resize);viewport.removeEventListener('scroll',resize);};},[open]);
  const login=()=>{try{sessionStorage.setItem('map.support.pending-target',params.toString()||'support=platform');}catch{}navigate('/account');};
+ const inFlow = cartOpen || location.pathname === '/cart' || location.pathname === '/checkout';
  const history=()=>change({support:'history'});const choose=(id:string)=>change({support:'history',supportTicket:id});
  return <>
-  <button ref={trigger} className="support-launch" data-support-placement={cartOpen||location.pathname==='/cart'||location.pathname==='/checkout'?'flow':'floating'} onClick={()=>change({support:'platform'})} aria-label={copy.platform} aria-haspopup="dialog"><MessageCircle size={22}/><span>{copy.platform}</span>{Boolean(list.data?.unread_count)&&<b aria-label={copy.unread}>{Math.min(list.data!.unread_count,99)}</b>}</button>
+  <HeaderTool inFlow={inFlow}>
+  <button ref={trigger} className="support-launch" title={copy.platform} data-support-placement={inFlow?'flow':'floating'} onClick={()=>change({support:'platform'})} aria-label={copy.platform} aria-haspopup="dialog"><MessageCircle size={22}/><span>{copy.platform}</span>{Boolean(list.data?.unread_count)&&<b aria-label={copy.unread}>{Math.min(list.data!.unread_count,99)}</b>}</button>
+  </HeaderTool>
   {open&&<dialog ref={dialog} className="support-dialog" aria-labelledby="support-heading" onCancel={e=>{e.preventDefault();close();}} onClick={e=>{if(e.target===e.currentTarget){const r=e.currentTarget.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();}}}>
    <header className="support-top"><span className="support-brand"><Headphones size={23}/></span><div><h2 id="support-heading">{copy.messages}</h2><small>MAP Shop</small></div><button aria-label={copy.close} onClick={close}><X size={22}/></button></header>
    {!auth.isLoggedIn?<section className="support-welcome"><Headphones size={40}/><h3>{copy.intro}</h3><p>{copy.loginHint}</p><button className="support-primary" onClick={login}>{copy.login}</button><Link to="/orders" onClick={()=>{}}>{copy.guest}</Link><p className="support-muted">{copy.noOrder}</p><Link to="/contact">{copy.contact}</Link></section>:

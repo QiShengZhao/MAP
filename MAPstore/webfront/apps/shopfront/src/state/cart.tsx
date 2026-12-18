@@ -1,36 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
+import { CartCtx } from "./cart-context";
 import { useI18n } from "@/i18n";
 import { shopApi } from "@/api/client";
 import { loadCartLabels } from "@/lib/cart-labels";
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { productShop } from "@/lib/product-seller";
 import type { CartItem, Product, ProductVariant } from "@/api/types";
 import { trackFunnel } from "@/api/track";
 
-import { addCartItem, cartQuantity, consumePurchased, groupCart, readCart, type CartGroup } from "@/lib/cart-groups";
+import { addCartItem, cartQuantity, consumePurchased, groupCart, readCart } from "@/lib/cart-groups";
 import type { PendingCheckoutItem } from "./pendingCheckout";
 
 import { acceptReviewedChange, type CartReview } from "@/lib/cart-review";
 import { pendingCheckoutStore } from "./pendingCheckout";
 
 const KEY = "mapshop_cart";
-
-interface CartValue {
-  items: CartItem[];
-  count: number;
-  groups: CartGroup[];
-  acceptReview: (review: CartReview) => void;
-  consume: (purchased: PendingCheckoutItem[]) => void;
-  /** Add to the seller/currency group; checkout selects one group explicitly. */
-  add: (p: Product, qty?: number, variant?: ProductVariant, shop?: string, customization?: Record<string, string>, contentSourceToken?: string) => boolean;
-  remove: (id: string) => void;
-  setQty: (id: string, qty: number) => void;
-  clear: () => void;
-  notice: string;
-  clearNotice: () => void;
-}
-
-const CartCtx = createContext<CartValue | null>(null);
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>(() => {

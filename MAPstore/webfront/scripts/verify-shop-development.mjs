@@ -28,6 +28,9 @@ const nodeTest = (id, app, file, useTestRunner = true) => ({
 const npm = (id, group, app, script) => ({ id, group, cwd: path.join(root, 'apps', app), command: process.platform === 'win32' ? 'npm.cmd' : 'npm', args: ['run', script] });
 const checks = [
   nodeTest('home-component-behavior', 'shopfront', 'src/components/home.component.behavior.test.mjs'),
+  nodeTest('marketplace-navigation', 'shopfront', 'src/components/marketplace-navigation.behavior.test.mjs'),
+  nodeTest('catalog-controls-behavior', 'shopfront', 'src/components/catalog-controls.behavior.test.mjs'),
+  nodeTest('product-card-behavior', 'shopfront', 'src/components/product-card.behavior.test.mjs'),
   nodeTest('sparse-discovery-behavior', 'shopfront', 'src/components/sparse-discovery.behavior.test.mjs'),
   nodeTest('discovery-contract', 'shopfront', 'src/lib/discovery.contract.mjs', false),
   nodeTest('storefront-presets', 'erp', 'src/storefront/storefront-presets.test.cjs'),
