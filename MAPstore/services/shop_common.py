@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 import hashlib
+import re
 from datetime import datetime
 
 from fastapi import HTTPException
@@ -41,8 +42,8 @@ async def resolve_shop_id(db, shop: str | None) -> str:
     """解析 shop 参数 → 卖家租户 id（仅 active 店铺可见/可购）。
 
     - 空 / platform / self → 平台默认店铺（行为与历史一致）
-    - 36 位 UUID → 直接按租户 id 匹配 active 店铺
-    - 其它 → 按店铺 slug 匹配 active 店铺
+    - 先按店铺 slug 匹配，已停用的店铺不可回退到其他租户
+    - 仅在不存在该 slug 且格式为 UUID 时，兼容旧的租户 id 链接
 
     结果按 shop 参数缓存 300s：Neon 跨洋查询单次可达数秒，而该值在
     商品列表/详情/分类等热路径上每个请求都先解析。
@@ -61,16 +62,15 @@ async def resolve_shop_id(db, shop: str | None) -> str:
             await ensure_platform_shop(db)   # 惰性建平台默认店铺（幂等）
             return await platform_tenant_id(db)
         return await _bind(await _cached_id("shopid:platform", _load))
-    if len(key) == 36:
-        async def _load():
-            row = await platform_client.seller_shop_by_tenant(key, db=db)
-            return row.get("tenant_id") if row.get("status") == "active" else None
-        sid = await _cached_id(f"shopid:uuid:{key}", _load)
-    else:
-        async def _load():
-            row = await platform_client.seller_shop_by_slug(key, db=db)
-            return row.get("tenant_id") if row.get("status") == "active" else None
-        sid = await _cached_id(f"shopid:slug:{key}", _load)
+
+    async def _load_seller():
+        row = await platform_client.seller_shop_by_slug(key, db=db)
+        if row.get("exists") is False and re.fullmatch(
+                r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", key, re.I):
+            row = await platform_client.seller_shop_by_tenant(key.lower(), db=db)
+        return row.get("tenant_id") if row.get("status") == "active" else None
+
+    sid = await _cached_id(f"shopid:slug:{key}", _load_seller)
     if sid is None:
         raise HTTPException(404, "shop not found or inactive")
     return await _bind(sid)

@@ -1,5 +1,6 @@
 // tr 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const tr: Record<string, string> = {
+  "wishlist.syncFailed": "Bazı ürünler yalnızca bu cihazda kayıtlı. Hesabınızla eşitlemeyi yeniden deneyin.",
   "brand.01.eyebrow": "Yaşayan evler için parçalar",
   "brand.01.title": "Günün küçük anlarına özen katın.",
   "brand.01.description": "Dokularıyla öne çıkan, günlük ritminize ve küçük ritüellerinize eşlik eden ev eşyaları.",

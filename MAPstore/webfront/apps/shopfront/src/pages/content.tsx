@@ -25,7 +25,6 @@ import {
   useBlogPosts,
   useCreateReferral,
   useKits,
-  useProducts,
   useMarketplaceProducts,
   useSendContactMessage,
   useSession,
@@ -447,25 +446,29 @@ export function SalePage() {
 export function WishlistPage() {
   const { t } = useI18n();
   useSeo({ title: t("wishlist.title"), noindex: true });
-  const { ids, products, isLoggedIn } = useWishlist();
-  // 登录用户的心愿单由服务端直接返回商品卡片；游客只有 id，需从商品列表里捞
-  const { data } = useProducts({ limit: 200 }, !isLoggedIn);
-  const items = isLoggedIn
-    ? products
-    : (data?.items ?? []).filter((p) => ids.includes(p.id));
+  const { ids, products, isLoading, isError, syncFailed, retry } = useWishlist({ includeProducts: true });
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("wishlist.title") }]} />
       <SectionTitle title={t("wishlist.title")} />
-      {items.length === 0 ? (
+      {isLoading && <div role="status" className="py-8 text-center"><Spinner /></div>}
+      {(isError || syncFailed) && <div role="alert" className="mb-6">
+        <p className="text-err">{isError ? t("common.loadError") : t("wishlist.syncFailed")}</p>
+        <button type="button" className="btn-outline mt-3" onClick={retry}>{t("common.retry")}</button>
+      </div>}
+      {!isLoading && !isError && !syncFailed && ids.length === 0 && (
         <EmptyState title={t("wishlist.empty")} hint="">
           <Link to="/shop" className="btn-primary mt-4">
             {t("nav.shop")}
           </Link>
         </EmptyState>
-      ) : (
+      )}
+      {!isLoading && !isError && products.length < ids.length && (
+        <p role="status" className="mb-6 text-ink-dim">{t("product.notFoundHint")}</p>
+      )}
+      {products.length > 0 && (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-          {items.map((p) => <ProductCard key={p.id} p={p} />)}
+          {products.map(p => <ProductCard key={p.id} p={p} shop={p.seller?.store_slug} />)}
         </div>
       )}
     </Container>

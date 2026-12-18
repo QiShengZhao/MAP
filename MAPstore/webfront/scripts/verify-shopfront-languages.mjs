@@ -145,15 +145,22 @@ async function switchLanguages(width) {
     }
     await page.screenshot({ path: join(dir, width + "-shop.png"), animations: "disabled" });
     if (process.env.SHOP_UI_PLATFORM === "1") {
+      const store = process.env.SHOP_UI_BRAND_SELLER || "platform";
       const { default: dict } = await import("../apps/shopfront/src/i18n/zh-CN.ts");
-      await page.goto(new URL("shop/platform", base).href, { waitUntil: "networkidle" });
-      const intro = page.locator(".merchant-intro summary");
-      if (await intro.isVisible()) await intro.click();
-      const brand = page.locator('[data-self-brand="self-operated-01"]');
-      await brand.waitFor();
-      assert.equal(await brand.locator("h1").innerText(), "Hearth & Form");
-      assert.equal(await brand.locator("h2").innerText(), dict["brand.01.title"]);
-      await brand.scrollIntoViewIfNeeded();
+      const result = page.waitForResponse(res => new URL(res.url()).pathname === "/v1/shop/shops/" + store);
+      await page.goto(new URL("shop/" + encodeURIComponent(store), base).href, { waitUntil: "networkidle" });
+      const { shop: current } = await localizedResponse(await result, "zh-CN");
+      assert.equal(await page.locator(".merchant-store-identity h1").innerText(), current.store_name);
+      const brand = page.locator("[data-self-brand]");
+      if (process.env.SHOP_UI_BRAND_SELLER || await brand.count()) {
+        assert.equal(current.is_self_operated, true);
+        await page.locator(".merchant-intro summary").click();
+        await brand.waitFor();
+        const number = (await brand.getAttribute("data-self-brand")).slice(-2);
+        assert.equal(await brand.locator(".self-store-brand-name").innerText(), current.brand_name);
+        assert.equal(await brand.locator("h2").innerText(), dict["brand." + number + ".title"]);
+        await brand.scrollIntoViewIfNeeded();
+      }
       await page.screenshot({ path: join(dir, width + "-brand.png"), animations: "disabled" });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }

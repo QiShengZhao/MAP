@@ -1,5 +1,6 @@
 // Terjemahan Bahasa Melayu. Kunci dan placeholder mesti sepadan dengan en.
 const ms: Record<string, string> = {
+  "wishlist.syncFailed": "Sesetengah produk hanya disimpan pada peranti ini. Cuba segerakkannya dengan akaun anda sekali lagi.",
   "brand.01.eyebrow": "Barangan untuk ruang yang dihuni",
   "brand.01.title": "Hargai detik kecil setiap hari.",
   "brand.01.description": "Kelengkapan rumah pilihan dengan tekstur yang serasi dengan rentak dan rutin harian.",

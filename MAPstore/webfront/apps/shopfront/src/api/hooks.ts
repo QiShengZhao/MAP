@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import { shopApi, currentLang, wishlistStore } from "./client";
 import type { MarketplaceProductsParams } from "./types";
 import { session } from "./session";
+import { syncWishlist } from "./wishlist";
 
 // ---------- 商品 / 分类 ----------
 export function useSellerShop(shop: string | undefined, lang: string) {
@@ -230,63 +231,93 @@ export const useSavedSearchMutations = () => {
 };
 
 // ---------- 心愿单 ----------
-/**
- * 登录用户走服务端，游客走 localStorage。
- *
- * 首次登录时把本地收藏合并上传——不合并的话，用户登录前挑的东西会在
- * 登录那一刻凭空消失，看起来就是「收藏丢了」。
- */
-export const useWishlist = () => {
-  const { isLoggedIn } = useSession();
+export const useWishlist = ({ includeProducts = false } = {}) => {
   const qc = useQueryClient();
-  const [localIds, setLocalIds] = useState<string[]>(() => wishlistStore.get());
-
-  useEffect(() => {
-    const onStorage = () => setLocalIds(wishlistStore.get());
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
-
+  const [, update] = useState(0);
+  useEffect(() => wishlistStore.subscribe(() => update(n => n + 1)), []);
+  const scope = wishlistStore.scope();
+  const lang = currentLang();
   const server = useQuery({
-    queryKey: ["wishlist", currentLang()],
-    queryFn: shopApi.getWishlist,
-    enabled: isLoggedIn,
+    queryKey: ["wishlist", scope, lang],
+    queryFn: ({ signal }) => shopApi.getWishlist(signal),
+    enabled: !!scope,
+    gcTime: 0,
     retry: false,
   });
 
-  // 登录后一次性把游客期的收藏迁到服务端，成功后清本地，避免重复上传
+  const owner = server.data?.user_id;
+  const saved = server.data?.product_ids ?? [];
+  const [attempt, retrySync] = useState(0);
+  const [sync, setSync] = useState<{ scope: number; failed: boolean }>();
   useEffect(() => {
-    if (!isLoggedIn || !server.isSuccess) return;
-    const pending = wishlistStore.get();
-    if (!pending.length) return;
-    const known = new Set(server.data?.product_ids ?? []);
-    const todo = pending.filter((id) => !known.has(id));
-    Promise.allSettled(todo.map((id) => shopApi.addToWishlist(id))).then(() => {
-      wishlistStore.clear();
-      setLocalIds([]);
-      qc.invalidateQueries({ queryKey: ["wishlist"] });
+    if (!scope || !owner) return;
+    let active = true;
+    setSync(undefined);
+    syncWishlist(scope, owner, saved, shopApi.addToWishlist).then(async changed => {
+      if (changed && scope === wishlistStore.scope()) {
+        await qc.invalidateQueries({ queryKey: ["wishlist", scope] });
+      }
+      if (active) setSync({ scope, failed: wishlistStore.get(owner).length > 0 });
+    }).catch(() => {
+      if (active) setSync({ scope, failed: true });
     });
-  }, [isLoggedIn, server.isSuccess, server.data, qc]);
+    // Refetching the server list must not start an automatic retry loop.
+    return () => { active = false; };
+  }, [scope, owner, attempt, qc]);
 
-  const ids = isLoggedIn ? (server.data?.product_ids ?? []) : localIds;
+  const local = scope && !owner ? [] : wishlistStore.get(owner);
+  const known = new Set(saved);
+  const pending = local.filter(id => !known.has(id));
+  const ids = [...saved, ...pending];
+  const syncing = !!owner && sync?.scope !== scope;
+  const cards = useQuery({
+    queryKey: ["wishlist-products", scope, lang, pending],
+    queryFn: ({ signal }) => shopApi.getWishlistProducts(pending, signal),
+    enabled: includeProducts && !syncing && !!pending.length,
+    retry: false,
+    gcTime: 0,
+  });
 
   const toggle = async (id: string) => {
-    if (!isLoggedIn) {
-      setLocalIds(wishlistStore.toggle(id));
+    if (wishlistStore.scope() !== scope) return;
+    if (!scope) {
+      wishlistStore.toggle(id);
       return;
     }
-    const has = ids.includes(id);
+    const account = server.data ?? (await server.refetch()).data;
+    if (!account || scope !== wishlistStore.scope()) return;
+    const buyer = account.user_id;
+    const removing = account.product_ids.includes(id) || wishlistStore.get(buyer).includes(id);
     try {
-      await (has ? shopApi.removeFromWishlist(id) : shopApi.addToWishlist(id));
+      if (removing) {
+        await shopApi.removeFromWishlist(id);
+        const queued = wishlistStore.get(buyer);
+        if (queued.includes(id)) wishlistStore.set(queued.filter(item => item !== id), buyer);
+      } else {
+        await shopApi.addToWishlist(id);
+      }
+    } catch {
+      if (!removing) {
+        wishlistStore.set([...new Set([...wishlistStore.get(buyer), id])], buyer);
+        setSync({ scope, failed: true });
+      }
     } finally {
-      qc.invalidateQueries({ queryKey: ["wishlist"] });
+      if (scope === wishlistStore.scope()) await qc.invalidateQueries({ queryKey: ["wishlist", scope] });
     }
   };
 
   return {
     ids,
-    products: server.data?.products ?? [],
-    isLoggedIn,
+    products: [...(server.data?.products ?? []), ...(cards.data ?? [])],
+    isLoggedIn: !!scope,
+    isLoading: server.isLoading || cards.isLoading || syncing,
+    isError: server.isError || cards.isError,
+    syncFailed: sync?.scope === scope && sync.failed,
+    retry: () => {
+      if (server.isError) void server.refetch();
+      if (cards.isError) void cards.refetch();
+      if (sync?.failed) retrySync(n => n + 1);
+    },
     has: (id: string) => ids.includes(id),
     toggle,
   };

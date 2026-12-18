@@ -1,5 +1,6 @@
 // nl 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const nl: Record<string, string> = {
+  "wishlist.syncFailed": "Sommige artikelen zijn alleen op dit apparaat opgeslagen. Probeer ze opnieuw met je account te synchroniseren.",
   "merchant.contactSeller": "Verkoper contacteren",
   "offers.shipping": "Verzending",
   "offers.tax": "Belasting",

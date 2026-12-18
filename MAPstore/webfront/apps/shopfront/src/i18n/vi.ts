@@ -1,5 +1,6 @@
 // vi 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const vi: Record<string, string> = {
+  "wishlist.syncFailed": "Một số sản phẩm chỉ được lưu trên thiết bị này. Hãy thử đồng bộ lại với tài khoản của bạn.",
   "brand.01.eyebrow": "Vật dụng cho tổ ấm",
   "brand.01.title": "Chăm chút cho từng ngày.",
   "brand.01.description": "Đồ dùng gia đình được chọn theo chất liệu, nhịp sinh hoạt và những thói quen nho nhỏ.",

@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { heroPresentation, richTextBody, safeStorefrontUrl, gridColumnClass } from './module-presentation.ts';
+import { heroPresentation, richTextBody, safeStorefrontUrl, gridColumnClass, storefrontLink } from './module-presentation.ts';
+test('implicit store links keep the current merchant, explicit destinations are preserved', () => {
+  assert.equal(storefrontLink('/shop', 'seller-a'), '/shop/seller-a?catalog=1');
+  assert.equal(storefrontLink('/store/shop?sort=new', 'seller-a'), '/shop/seller-a?sort=new&catalog=1');
+  assert.equal(storefrontLink('/store/product/shared?variant=sku-b#buy', 'seller-b'), '/product/shared?variant=sku-b&shop=seller-b#buy');
+  assert.equal(storefrontLink('/product/shared?shop=seller-c', 'seller-a'), '/product/shared?shop=seller-c');
+  assert.equal(storefrontLink('/shop/seller-c', 'seller-a'), '/shop/seller-c');
+  assert.equal(storefrontLink('/c/lighting', 'seller-a'), '/shop/seller-a?category=lighting&catalog=1');
+  assert.equal(storefrontLink('https://example.org/shop', 'seller-a'), 'https://example.org/shop');
+  assert.equal(storefrontLink('/shop', ''), '/shop');
+  assert.equal(storefrontLink('/store//example.org', 'seller-a'), '');
+  assert.equal(storefrontLink('/store/..//example.org', 'seller-a'), '');
+  assert.equal(storefrontLink('javascript:alert(1)', 'seller-b'), '');
+});
 test('current ERP hero fields are rendered rather than legacy aliases', () => {
   const hero = heroPresentation({ title: 'Store', subtitle: 'Real subtitle', body: 'Old', image_url: '/store/image.jpg', cta_url: '/shop/acme', link_url: '/old' });
   assert.equal(hero.subtitle, 'Real subtitle');

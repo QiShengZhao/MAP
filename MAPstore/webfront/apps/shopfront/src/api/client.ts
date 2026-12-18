@@ -129,7 +129,8 @@ export async function req<T>(
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   // 只在需要鉴权的接口带令牌：公开接口带上无效令牌会被后端判为「凭据无效」
   // 直接 401，比不带更糟
-  if (auth && session.token) headers.Authorization = `Bearer ${session.token}`;
+  const token = auth ? session.token : "";
+  if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(url, {
     method,
     headers: Object.keys(headers).length ? headers : undefined,
@@ -137,7 +138,7 @@ export async function req<T>(
     signal,
   });
   if (!res.ok) {
-    if (res.status === 401 && auth) session.clear();   // 令牌过期即登出
+    if (res.status === 401 && token && token === session.token) session.clear();
     let msg = res.statusText;
     let ecode: unknown;
     let edetails: Record<string, unknown> | undefined;
@@ -337,6 +338,8 @@ export const shopApi = {
       id: r?.shop?.id ?? "",
       store_slug: r?.shop?.store_slug ?? slug,
       tenant_id: r?.shop?.tenant_id,
+      is_self_operated: r?.shop?.is_self_operated === true,
+      brand_name: r?.shop?.brand_name,
       store_name: r?.shop?.store_name ?? "",
       store_logo: r?.shop?.store_logo ?? "",
       description: r?.shop?.description ?? "",
@@ -471,11 +474,29 @@ export const shopApi = {
     req<{ ok: boolean; ticket_id: string }>("/v1/shop/contact", { method: "POST", body: payload }),
 
   // ---------- 心愿单（登录用户走服务端，游客走 localStorage） ----------
-  getWishlist: (): Promise<{ product_ids: string[]; products: Product[] }> =>
-    req<any>("/v1/shop/wishlist", { auth: true }).then((r) => ({
-      product_ids: r?.product_ids ?? [],
-      products: pick<Product>(r, "products"),
-    })),
+  getWishlist: async (signal?: AbortSignal) => {
+    const data = await req<{ user_id: string; product_ids: string[]; products: Product[] }>(
+      "/v1/shop/wishlist", { auth: true, signal },
+    );
+    if (!data?.user_id || !Array.isArray(data.product_ids) || !Array.isArray(data.products)) {
+      throw new ShopApiError("Invalid wishlist response");
+    }
+    return { ...data, products: wishlistProducts(data.product_ids, data.products) };
+  },
+
+  getWishlistProducts: async (ids: string[], signal?: AbortSignal): Promise<Product[]> => {
+    const unique = [...new Set(ids)];
+    const products: Product[] = [];
+    for (let i = 0; i < unique.length; i += 100) {
+      const product_ids = unique.slice(i, i + 100);
+      const data = await req<{ products: Product[] }>("/v1/shop/wishlist/products", {
+        method: "POST", body: { product_ids }, signal,
+      });
+      if (!Array.isArray(data?.products)) throw new ShopApiError("Invalid wishlist products");
+      products.push(...wishlistProducts(product_ids, data.products));
+    }
+    return products;
+  },
 
   addToWishlist: (product_id: string) =>
     req<{ ok: boolean }>("/v1/shop/wishlist", { method: "POST", body: { product_id }, auth: true }),
@@ -553,36 +574,15 @@ export const shopApi = {
   logout: () => session.clear(),
 };
 
-/**
- * 游客心愿单：未登录时的本地兜底。登录后由 useWishlist 合并上传到服务端，
- * 否则用户登录前收藏的东西会凭空消失。
- */
-const WISH_KEY = "mapshop_wishlist";
-export const wishlistStore = {
-  get(): string[] {
-    try {
-      return JSON.parse(localStorage.getItem(WISH_KEY) || "[]");
-    } catch {
-      return [];
-    }
-  },
-  set(ids: string[]) {
-    try {
-      localStorage.setItem(WISH_KEY, JSON.stringify(ids));
-    } catch {
-      /* ignore */
-    }
-  },
-  toggle(id: string): string[] {
-    const cur = wishlistStore.get();
-    const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
-    wishlistStore.set(next);
-    return next;
-  },
-  has(id: string): boolean {
-    return wishlistStore.get().includes(id);
-  },
-  clear() {
-    wishlistStore.set([]);
-  },
-};
+// A bare product slug cannot identify a merchant. Never link an incomplete card to the platform.
+function wishlistProducts(ids: string[], products: Product[]) {
+  const byId = new Map(products.map(p => [p.id, p]));
+  return ids.flatMap(id => {
+    const product = byId.get(id);
+    if (!product) return [];
+    if (!product.seller?.store_slug?.trim()) throw new ShopApiError("Missing wishlist seller");
+    return [product];
+  });
+}
+
+export { wishlistStore } from "./wishlist";

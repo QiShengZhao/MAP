@@ -6,11 +6,12 @@ import logging
 import re
 import uuid
 from datetime import datetime
+from typing import Annotated
 from urllib.parse import parse_qsl, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import String, func, or_, select, text, tuple_, update
+from sqlalchemy import String, delete, func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from MAPstore.runtime.auth import AuthContext, get_auth
@@ -33,6 +34,7 @@ from MAPstore.services.shop_common import (
     resolve_shop_id, _resolve_variant, resolve_product_pricing,
 )
 from MAPstore.services.shop_catalog.search import apply_search
+from MAPstore.services.shop_catalog.schema_security import public_catalog_scope
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
 get_db = get_db_for(CATALOG)
@@ -595,16 +597,13 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
 
 
 async def _resolve_public_product(db, shop_id: str, id_or_slug: str) -> Product:
-    """同一租户内按 id 或 slug 解析在售商品；都没有则 404。"""
-    p = await db.get(Product, id_or_slug)
-    if p is not None:
-        if p.tenant_id != shop_id or not p.active:
-            raise HTTPException(404, "product not found")
-        return p
-    p = (await db.scalars(select(Product).where(
-        Product.tenant_id == shop_id, Product.slug == id_or_slug,
-        Product.active.is_(True)))).first()
-    if not p:
+    """仅在当前店铺解析。本店 ID 优先，即使已下架也不能改指向同名 slug。"""
+    by_id = Product.id == id_or_slug
+    p = await db.scalar(select(Product).where(
+        Product.tenant_id == shop_id,
+        or_(by_id, Product.slug == id_or_slug),
+    ).order_by(by_id.desc()).limit(1))
+    if p is None or not p.active:
         raise HTTPException(404, "product not found")
     return p
 
@@ -645,14 +644,22 @@ async def product_detail(product_id: str, lang: str | None = Query(None),
 # ---------- Marketplace merchant discovery ----------
 def _public_shop(data: dict, lang: str = "") -> dict:
     # Explicit buyer-facing projection; RPC commission/contact data stays private.
-    return {
+    name = data.get("store_name") or ""
+    shop = {
         "id": data.get("id", ""), "tenant_id": data.get("tenant_id", ""),
         "store_slug": data.get("store_slug", ""),
-        "store_name": _localized(data.get("store_names"), lang, data.get("store_name", "")),
+        "store_name": _localized(data.get("store_names"), lang, name),
         "store_logo": data.get("store_logo", ""),
         "description": data.get("description", ""),
         "product_count": data.get("product_count", 0),
     }
+    # Only SellerShop's classification establishes ownership, never a name or slug.
+    kind = data.get("commerce_kind")
+    if kind in ("merchant", "self_operated"):
+        shop["is_self_operated"] = kind == "self_operated"
+        if shop["is_self_operated"] and name:
+            shop["brand_name"] = name
+    return shop
 
 
 async def _shop_preview(db, tenant_id: str, lang: str) -> dict:
@@ -695,11 +702,16 @@ async def list_shops(q: str = Query("", max_length=128),
     lng = _resolve_lang(request, lang)
     rows = await platform_client.list_active_seller_shops(db)
     needle = q.strip().casefold()
-    shops = [_public_shop(s, lng) for s in rows
-             if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")]
-    if needle:
-        shops = [s for s in shops if needle in
-                 (s["store_name"] + " " + s["store_slug"]).casefold()]
+    shops = []
+    for row in rows:
+        if row.get("status") != "active" or not row.get("tenant_id") or not row.get("store_slug"):
+            continue
+        shop = _public_shop(row, lng)
+        if needle:
+            names = (shop["store_name"], row.get("store_name") or "")
+            if not any(needle in f"{name} {shop['store_slug']}".casefold() for name in names):
+                continue
+        shops.append(shop)
     shops.sort(key=lambda s: (s["store_name"].casefold(), s["store_slug"]))
     total = len(shops)
     selected = shops[(page - 1) * page_size:page * page_size]
@@ -725,13 +737,11 @@ async def shop_detail(slug: str, lang: str | None = Query(None),
         raise HTTPException(404, "shop not found")
     tid = data["tenant_id"]
     await set_tenant_context(db, tid)
-    data["product_count"] = int(await db.scalar(
+    shop = _public_shop(data, _resolve_lang(request, lang))
+    shop["product_count"] = int(await db.scalar(
         select(func.count()).select_from(Product).where(
             Product.tenant_id == tid, Product.active.is_(True))) or 0)
-    lng = _resolve_lang(request, lang)
-    data["store_name"] = _localized(data.get("store_names"), lng,
-                                    data.get("store_name", ""))
-    return {"shop": _public_shop(data, lng)}
+    return {"shop": shop}
 
 
 class PlatformCategoryMappingIn(BaseModel):
@@ -875,7 +885,6 @@ async def marketplace_products(
     on three Catalog tables only; it never grants service/write context.
     """
     from sqlalchemy import case
-    from MAPstore.services.shop_catalog.schema_security import public_catalog_scope
     rows = await platform_client.list_active_seller_shops(db)
     sellers = {s["tenant_id"]: s for s in rows
                if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")}
@@ -1064,6 +1073,7 @@ async def list_product_reviews(product_id: str, limit: int = Query(50, le=200),
     shop_id = await resolve_shop_id(db, shop)
     p = await _resolve_public_product(db, shop_id, product_id)
     rows = (await db.scalars(select(ProductReview).where(
+        ProductReview.tenant_id == shop_id,
         ProductReview.product_id == p.id,
         ProductReview.status == "published")
         .order_by(ProductReview.created_at.desc()).limit(limit))).all()
@@ -1439,8 +1449,15 @@ async def create_referral(req: ReferralIn, db=Depends(get_db)):
 # --------------------------------------------------------------------------
 # 心愿单（登录用户；未登录由前端 localStorage 兜底）
 # --------------------------------------------------------------------------
+WishlistProductId = Annotated[str, Field(min_length=1, max_length=36, pattern=r"^[^\s\x00]+$")]
+
+
 class WishlistIn(BaseModel):
-    product_id: str = Field(..., max_length=36)
+    product_id: WishlistProductId
+
+
+class WishlistProductsIn(BaseModel, extra="forbid"):
+    product_ids: list[WishlistProductId] = Field(max_length=100)
 
 
 _SAVED_SEARCH_SORTS = {"new", "rating", "price_asc", "price_desc"}
@@ -1571,63 +1588,148 @@ async def delete_saved_search(saved_search_id: str,
     return {"ok": True}
 
 
+async def _buyer_wishlist_rows(db, auth: AuthContext, product_id: str | None = None):
+    """Seller-owned rows span tenants. Only read keys belonging to the verified buyer."""
+    stmt = select(ShopWishlistItem.tenant_id, ShopWishlistItem.product_id).where(
+        ShopWishlistItem.user_id == auth.user_id
+    ).order_by(ShopWishlistItem.created_at.desc(), ShopWishlistItem.id.desc())
+    if product_id is not None:
+        stmt = stmt.where(ShopWishlistItem.product_id == product_id)
+    if db.get_bind().dialect.name != "postgresql":
+        return (await db.execute(stmt)).all()
+
+    # As for buyer reviews, the service context is local to this single read.
+    # Never flush pending changes or fetch public product data under this grant.
+    previous = await db.scalar(text("SELECT current_setting('app.is_service', true)")) or ""
+    await db.execute(text("SELECT set_config('app.is_service', 'true', true)"))
+    try:
+        rows = (await db.execute(stmt.execution_options(autoflush=False))).all()
+    except BaseException:
+        await db.rollback()
+        raise
+    await db.execute(text("SELECT set_config('app.is_service', :value, true)"),
+                     {"value": previous})
+    return rows
+
+
+async def _wishlist_sellers(db, shop: str | None = None) -> dict[str, dict]:
+    rows = await platform_client.list_active_seller_shops(db)
+    sellers = {s["tenant_id"]: s for s in rows
+               if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")}
+    key = (shop or "").strip()
+    if not key:
+        return sellers
+    if key.lower() in ("self", "platform"):
+        key = "platform"
+    for tenant, seller in sellers.items():
+        if seller["store_slug"] == key:
+            return {tenant: seller}
+    if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", key, re.I):
+        tenant = key.lower()
+        if tenant in sellers:
+            return {tenant: sellers[tenant]}
+    raise HTTPException(404, "shop not found")
+
+
+def _wishlist_available(ids: list[str], sellers: dict):
+    return select(Product).where(
+        Product.id.in_(ids), Product.tenant_id.in_(sellers), Product.active.is_(True))
+
+
+async def _wishlist_cards(db, ids: list[str], lang: str, shop: str | None = None) -> list[dict]:
+    """Public card lookup by global product IDs only. No slug or default-store fallback."""
+    if not ids:
+        return []
+    sellers = await _wishlist_sellers(db, shop)
+    if not sellers:
+        return []
+    async with public_catalog_scope(db, sellers):
+        products = {p.id: p for p in (await db.scalars(_wishlist_available(ids, sellers))).all()}
+        variants = await _load_variants(db, list(products))
+        ratings = await _rating_summary(db, list(products))
+        cards = []
+        for product_id in ids:
+            p = products.get(product_id)
+            if not p:
+                continue
+            skus = [v for v in variants.get(p.id, []) if v.tenant_id == p.tenant_id]
+            card = _product_public(p, skus, ratings.get(p.id), lang, has_variants=p.id in variants)
+            seller = sellers[p.tenant_id]
+            card["seller"] = {
+                "tenant_id": p.tenant_id,
+                "store_slug": seller["store_slug"],
+                "store_name": _localized(seller.get("store_names"), lang, seller.get("store_name", "")),
+            }
+            cards.append(card)
+        return cards
+
+
+@router.post("/wishlist/products")
+async def wishlist_products(req: WishlistProductsIn, lang: str | None = None,
+                            request: Request = None, db=Depends(get_db)):
+    """Guests supply their own local IDs. Never look up or disclose saved entries."""
+    ids = list(dict.fromkeys(req.product_ids))
+    return {"products": await _wishlist_cards(db, ids, _resolve_lang(request, lang))}
+
+
 @router.get("/wishlist")
-async def list_wishlist(shop: str | None = Query(None),
-                        lang: str | None = Query(None),
+async def list_wishlist(shop: str | None = None,
+                        lang: str | None = None,
                         auth: AuthContext = Depends(get_auth),
                         request: Request = None, db=Depends(get_db)):
-    """心愿单：返回商品 id 列表与商品卡片数据（一次请求渲染完整页面）。
+    """Keep the buyer's saved IDs even if a product or store is temporarily unavailable."""
+    rows = await _buyer_wishlist_rows(db, auth)
+    ids = list(dict.fromkeys(row.product_id for row in rows))
+    cards = await _wishlist_cards(db, ids, _resolve_lang(request, lang), shop)
+    return {"user_id": auth.user_id, "product_ids": ids, "products": cards}
 
-    已下架/已删除的商品只从展示里消失，不清行——商品可能只是暂时下架，
-    替用户把收藏删掉属于擅自处置用户数据。
-    """
-    rows = (await db.scalars(select(ShopWishlistItem).where(
-        ShopWishlistItem.user_id == auth.user_id)
-        .order_by(ShopWishlistItem.created_at.desc()))).all()
-    ids = [r.product_id for r in rows]
-    if not ids:
-        return {"product_ids": [], "products": []}
-    shop_id = await resolve_shop_id(db, shop)
-    rank = {pid: i for i, pid in enumerate(ids)}
-    products = [p for p in (await _load_products(db, ids)).values()
-                if p.tenant_id == shop_id and p.active]
-    products.sort(key=lambda p: rank.get(p.id, 0))
-    variants = await _load_variants(db, [p.id for p in products])
-    ratings = await _rating_summary(db, [p.id for p in products])
-    lng = _resolve_lang(request, lang)
-    return {"product_ids": ids, "products": [
-        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng, has_variants=p.id in variants)
-        for p in products]}
+
+async def _wishlist_write_tenant(db, tenant_id: str):
+    # Only the public product lookup or the buyer's own saved row supplies this ID.
+    # Transaction-local binding reverts on commit or rollback before connection reuse.
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(text("SELECT set_config('app.tenant_id', :tenant, true)"),
+                         {"tenant": tenant_id})
 
 
 @router.post("/wishlist")
 async def add_to_wishlist(req: WishlistIn,
                           auth: AuthContext = Depends(get_auth),
                           db=Depends(get_db)):
-    """加入心愿单（幂等：已存在直接返回成功）。"""
-    p = await db.get(Product, req.product_id)
-    if not p or not p.active:
+    """Resolve an active public product before inserting into its seller's tenant."""
+    sellers = await _wishlist_sellers(db)
+    if not sellers:
         raise HTTPException(404, "product not found")
-    dup = await db.scalar(select(ShopWishlistItem).where(
-        ShopWishlistItem.user_id == auth.user_id,
-        ShopWishlistItem.product_id == req.product_id))
-    if not dup:
-        db.add(ShopWishlistItem(tenant_id=p.tenant_id, user_id=auth.user_id,
-                                product_id=req.product_id))
-        await db.commit()
+    async with public_catalog_scope(db, sellers):
+        tenant_id = await db.scalar(_wishlist_available([req.product_id], sellers)
+                                    .with_only_columns(Product.tenant_id))
+    if not tenant_id:
+        raise HTTPException(404, "product not found")
+    await _wishlist_write_tenant(db, tenant_id)
+    if db.get_bind().dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+    await db.execute(insert(ShopWishlistItem).values(
+        tenant_id=tenant_id, user_id=auth.user_id, product_id=req.product_id,
+    ).on_conflict_do_nothing(index_elements=["tenant_id", "user_id", "product_id"]))
+    await db.commit()
     return {"ok": True}
 
 
 @router.delete("/wishlist/{product_id}")
-async def remove_from_wishlist(product_id: str,
+async def remove_from_wishlist(product_id: WishlistProductId,
                                auth: AuthContext = Depends(get_auth),
                                db=Depends(get_db)):
-    """移出心愿单（幂等：不存在也返回成功）。"""
-    row = await db.scalar(select(ShopWishlistItem).where(
-        ShopWishlistItem.user_id == auth.user_id,
-        ShopWishlistItem.product_id == product_id))
-    if row:
-        await db.delete(row)
+    """Allow buyers to remove their own saved IDs even after delisting."""
+    rows = await _buyer_wishlist_rows(db, auth, product_id)
+    for row in rows:
+        await _wishlist_write_tenant(db, row.tenant_id)
+        await db.execute(delete(ShopWishlistItem).where(
+            ShopWishlistItem.tenant_id == row.tenant_id,
+            ShopWishlistItem.user_id == auth.user_id,
+            ShopWishlistItem.product_id == product_id))
+    if rows:
         await db.commit()
     return {"ok": True}
 

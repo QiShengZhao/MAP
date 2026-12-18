@@ -1,5 +1,6 @@
 // ko 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const ko: Record<string, string> = {
+  "wishlist.syncFailed": "일부 상품이 이 기기에만 저장되었습니다. 계정 동기화를 다시 시도하세요.",
   "brand.01.eyebrow": "생활의 흔적이 깃든 공간",
   "brand.01.title": "매일을 조금 더 정성스럽게.",
   "brand.01.description": "손끝에 닿는 질감과 일상의 리듬을 생각하며 고른, 작은 의식을 위한 생활용품.",

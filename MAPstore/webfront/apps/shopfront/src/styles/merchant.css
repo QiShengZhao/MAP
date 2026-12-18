@@ -98,7 +98,7 @@
 .merchant-directory-pagination { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 24px; font-size: 14px; }
 .merchant-directory-pagination span { flex: none; }
 
-/* Basic storefront only. The published page uses its merchant-authored layout. */
+/* The store identity and search stay visible above both layouts. */
 .merchant-storefront {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, auto);

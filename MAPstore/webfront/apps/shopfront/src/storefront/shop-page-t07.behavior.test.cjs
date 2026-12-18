@@ -12,16 +12,20 @@ test('merchant storefront keeps category lookup and product lookup tenant-scoped
   assert.match(source, /useStorefrontProducts\(productParams, shopQ\.isSuccess && showDefaultCatalog\)/);
   assert.match(source, /data-shop-slug=\{merchantSlug\}/);
   assert.match(source, /data-shop-tenant=\{shop\.tenant_id\}/);
+  assert.match(source, /resolveSelfOperatedBrand\(shop\)/);
+  assert.match(source, /if \(publishedModules\.length\) next\.set\("catalog", "1"\)/);
 });
 
 test('published storefront owns the merchant page and prevents a contradictory default catalog', () => {
   assert.match(source, /usePublishedStorefront\(merchantSlug, country, lang, shopQ\.isSuccess\)/);
   assert.match(source, /<ConfiguredStorefront shop=\{shop\} page=\{storefrontPageQ\} \/>/);
-  assert.match(source, /const showDefaultCatalog = storefrontPageQ\.isError \|\| \(storefrontPageQ\.isSuccess && publishedModules\.length === 0\)/);
-  assert.match(source, /\{showDefaultCatalog && <div data-shop-slug=\{merchantSlug\}/);
+  assert.match(source, /const showDefaultCatalog = catalogRequested \|\| storefrontPageQ\.isError \|\| \(storefrontPageQ\.isSuccess && publishedModules\.length === 0\)/);
+  assert.match(source, /\{showDefaultCatalog && <>/);
   assert.match(source, /filter\(\(module\) => module\.visibility\?\.enabled !== false\)/);
-  assert.ok(source.indexOf('<ConfiguredStorefront') < source.indexOf('{showDefaultCatalog && <div'));
-  assert.ok(source.indexOf('{showDefaultCatalog && <div') < source.indexOf('className="merchant-store-search"'));
+  assert.match(source, /!showDefaultCatalog && <ConfiguredStorefront/);
+  assert.match(source, /params\.get\("catalog"\) === "1"/);
+  assert.ok(source.indexOf('className="merchant-store-search"') < source.indexOf('<ConfiguredStorefront'));
+  assert.ok(source.indexOf('{showDefaultCatalog && <>') < source.indexOf('className="merchant-store-products"'));
 });
 
 test('merchant category controls are real-data-only and preserve the shop route', () => {

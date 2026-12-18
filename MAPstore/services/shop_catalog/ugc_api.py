@@ -5,9 +5,9 @@ from sqlalchemy import select
 
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.c6_ugc_models import ProductQuestion
-from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.core.database import get_db_for
 from MAPstore.core.db_bindings import CATALOG
+from MAPstore.services.shop_catalog.api import _resolve_public_product
 from MAPstore.services.shop_catalog.ugc import (
     create_product_answer, create_product_question, public_qa,
     set_answer_status, set_question_status, validate_review_photos)
@@ -45,7 +45,8 @@ async def get_public_qa(product_id: str,
                         shop: str | None = Query(None),
                         db=Depends(get_db_catalog)):
     tenant_id = await resolve_shop_id(db, shop)
-    return await public_qa(db, tenant_id=tenant_id, product_id=product_id)
+    product = await _resolve_public_product(db, tenant_id, product_id)
+    return await public_qa(db, tenant_id=tenant_id, product_id=product.id)
 
 
 @public_router.post("/questions")
@@ -53,12 +54,10 @@ async def ask_question(req: QuestionIn,
                        auth: AuthContext = Depends(get_auth),
                        db=Depends(get_db_catalog)):
     tenant_id = await resolve_shop_id(db, req.shop)
-    product = await db.get(Product, req.product_id)
-    if not product or product.tenant_id != tenant_id or not product.active:
-        raise HTTPException(404, "product not found")
+    product = await _resolve_public_product(db, tenant_id, req.product_id)
     try:
         q = await create_product_question(
-            db, tenant_id=tenant_id, product_id=req.product_id,
+            db, tenant_id=tenant_id, product_id=product.id,
             user_id=auth.user_id, question=req.question)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

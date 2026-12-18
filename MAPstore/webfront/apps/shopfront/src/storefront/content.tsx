@@ -7,7 +7,7 @@ import { Container, ProductCard, Spinner } from "@/components/ui";
 import type { Shop } from "@/api/types";
 import { useI18n } from "@/i18n";
 import { useShopping } from "@/state/shopping";
-import { gridColumnClass, heroPresentation, richTextBody } from "./module-presentation";
+import { gridColumnClass, heroPresentation, richTextBody, storefrontLink } from "./module-presentation";
 
 type Module = { id: string; type: string; config?: Record<string, unknown>; visibility?: { enabled?: boolean; countries?: string[] } };
 export type PublishedPage = { modules?: Module[]; revision?: number; variant_id?: string; shop_slug?: string };
@@ -83,19 +83,20 @@ function ProductCollection({ shop, config, requiresCategory = false }: { shop: s
       {items.map((product) => <ProductCard key={product.id} p={product} shop={shop} />)}
     </div> : <>
       <p role="status" className="mt-3 text-sm text-ink-dim">{t("merchant.emptyCollection")}</p>
-      <a className="btn-outline mt-4 inline-flex" href="#merchant-store-products">{t("merchant.browseAll")}</a>
+      <Link className="btn-outline mt-4 inline-flex" to={storefrontLink("/shop", shop)}>{t("merchant.browseAll")}</Link>
     </>}
   </section>;
 }
 
-function HeroModule({ config }: { config: Record<string, unknown> }) {
+function HeroModule({ config, shop }: { config: Record<string, unknown>; shop: string }) {
   const { t } = useI18n();
   const hero = heroPresentation(config);
   const [failedImage, setFailedImage] = useState("");
   const showImage = !!hero.image && failedImage !== hero.image;
-  const button = hero.href && (hero.href.startsWith("/")
-    ? <Link className="btn-primary mt-6 inline-flex" to={hero.href}>{hero.label || t("nav.shop")}</Link>
-    : <a className="btn-primary mt-6 inline-flex" href={hero.href}>{hero.label || t("nav.shop")}</a>);
+  const href = storefrontLink(hero.href, shop);
+  const button = href && (href.startsWith("/")
+    ? <Link className="btn-primary mt-6 inline-flex" to={href}>{hero.label || t("nav.shop")}</Link>
+    : <a className="btn-primary mt-6 inline-flex" href={href}>{hero.label || t("nav.shop")}</a>);
   return <section className={`my-5 overflow-hidden rounded-2xl border border-line bg-action-50 ${showImage ? "grid lg:grid-cols-2" : ""}`}>
     <div className="flex flex-col justify-center p-6 sm:p-10 lg:p-12">
       {hero.eyebrow && <p className="text-sm font-medium text-action-700">{hero.eyebrow}</p>}
@@ -113,7 +114,7 @@ function ModuleView({ module, shop }: { module: Module; shop: string }) {
   const config = module.config ?? {};
   if (module.type === "grid") return <ProductCollection shop={shop} config={config} />;
   if (module.type === "collection") return <ProductCollection shop={shop} config={config} requiresCategory />;
-  if (module.type === "hero" || module.type === "image_banner") return <HeroModule config={config} />;
+  if (module.type === "hero" || module.type === "image_banner") return <HeroModule config={config} shop={shop} />;
   if (module.type === "rich_text" || module.type === "about") return <section className="my-6 max-w-3xl" data-storefront-about><h2 className="text-xl font-semibold text-ink">{text(config.title)}</h2><p className="mt-3 whitespace-pre-wrap break-words leading-7 text-ink-dim">{richTextBody(config)}</p></section>;
   if (module.type === "contact" || module.type === "policy_links") return <section className="my-6 flex flex-wrap gap-3 border-y border-line py-5" data-storefront-information>
     <span className="font-medium text-ink">{text(config.title) || t("merchant.about")}</span>
@@ -136,7 +137,7 @@ export function ConfiguredStorefront({ shop, page }: { shop: Shop; page: ReturnT
   const modules = Array.isArray(page.data?.modules) ? page.data.modules.filter((module) => module.visibility?.enabled !== false) : [];
   if (!modules.length) return null;
   const merchantSlug = shop.store_slug.trim().toLowerCase();
-  return <Container className="pt-5" data-storefront-revision={page.data?.variant_id || page.data?.revision}><StorefrontModules modules={modules} shop={merchantSlug} /></Container>;
+  return <div data-storefront-revision={page.data?.variant_id || page.data?.revision}><StorefrontModules modules={modules} shop={merchantSlug} /></div>;
 }
 
 export function StorefrontPreviewFrame() {

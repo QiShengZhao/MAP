@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useI18n } from "@/i18n";
+import type { Shop } from "@/api/types";
 
 type BrandSeed = {
   name: string;
@@ -12,7 +13,7 @@ type BrandSeed = {
   position: string;
 };
 
-export type SelfOperatedBrand = BrandSeed & { id: string; copyKey: string; aliases: string[] };
+export type SelfOperatedBrand = BrandSeed & { id: string; copyKey: string };
 
 const seeds: BrandSeed[] = [
   { name: "Hearth & Form", art: "atelier", canvas: "#f2eadf", ink: "#352518", accent: "#8c3b2c", accentSoft: "#d8b49d", position: "72% center" },
@@ -44,19 +45,13 @@ export const SELF_OPERATED_BRANDS: SelfOperatedBrand[] = seeds.map((seed, index)
     ...seed,
     copyKey: `brand.${number}`,
     id: `self-operated-${number}`,
-    aliases: [
-      `self-${number}`,
-      `platform-${number}`,
-      `platform-store-${number}`,
-      `self-operated-${number}`,
-      ...(index === 0 ? ["platform"] : []),
-    ],
   };
 });
 
-export function resolveSelfOperatedBrand(slug: string) {
-  const normalised = slug.trim().toLowerCase();
-  return SELF_OPERATED_BRANDS.find((brand) => brand.aliases.includes(normalised));
+export function resolveSelfOperatedBrand(shop?: Shop) {
+  if (shop?.is_self_operated !== true || typeof shop.brand_name !== "string") return;
+  const name = shop.brand_name.trim().toLowerCase();
+  return SELF_OPERATED_BRANDS.find(brand => brand.name.toLowerCase() === name);
 }
 
 const ART: Record<SelfOperatedBrand["art"], string> = {
@@ -85,7 +80,7 @@ export function SelfOperatedBrandMasthead({ brand, count }: { brand: SelfOperate
     <div className="self-store-masthead-copy">
       <Link to="/shops" className="self-store-back">{t("market.merchants")} <span aria-hidden="true">↗</span></Link>
       <p>{t(`${brand.copyKey}.eyebrow`)}</p>
-      <h1 lang="en" dir="ltr">{brand.name}</h1>
+      <p className="self-store-brand-name" lang="en" dir="ltr">{brand.name}</p>
       <h2>{t(`${brand.copyKey}.title`)}</h2>
       <span>{t(`${brand.copyKey}.description`)}</span>
       <div className="self-store-masthead-meta">

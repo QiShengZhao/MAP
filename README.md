@@ -364,22 +364,27 @@ flowchart TB
 | --- | --- |
 | 页面和请求 | [语言设置](MAPstore/webfront/apps/shopfront/src/i18n/locale.ts)统一页面语言、接口的 `lang` 参数和 `Accept-Language` 请求头。新词典加载完成再切换，较早发出的下载请求不会覆盖后续选择。 |
 | 配送与结账 | [配送目的地](MAPstore/webfront/apps/shopfront/src/i18n/markets.ts)按当前语言显示名称。切换语言只改变金额和日期的显示格式，保留目的地代码、商品币种、购物车分组和已填地址。是否可配送及最终费用仍以服务端报价为准。 |
-| 平台与商家内容 | [界面词典](MAPstore/webfront/apps/shopfront/src/i18n/)覆盖选购、结账、订单、客服和 21 家自营店的横幅文案。品牌名保留原名。商品、店名、分类、文章和商家政策使用接口返回的内容，目录缺少对应译文时仍可能显示原文。 |
+| 平台与商家内容 | [界面词典](MAPstore/webfront/apps/shopfront/src/i18n/)覆盖选购、结账、订单、客服和 21 套自营品牌横幅文案。品牌名保留原名。商品、店名、分类、文章和商家政策使用接口返回的内容，目录缺少对应译文时仍可能显示原文。 |
 
 遇到混合语言时，可先检查页面的 `<html lang>` 和商品请求的 `lang` 是否一致，再对照响应中的 `name`、`description` 和页面文字。界面词条完整性、商家数据的翻译覆盖率和译文质量需要分别检查。
 
 ### 从店铺到结账
 
-买家可以从[商家目录](MAPstore/webfront/apps/shopfront/src/pages/MerchantsPage.tsx)进入店铺，也可以从商品详情的卖家链接返回店铺。以下操作在桌面和手机浏览器共用同一份购物车逻辑。
+独立站支持多家商家和自营店。买家可以在[商家目录](MAPstore/webfront/apps/shopfront/src/pages/MerchantsPage.tsx)按当前语言的店名、原名或店铺网址标识（`slug`）搜索，也可以从商品详情返回卖家店铺。桌面和手机浏览器使用相同的店铺归属和结账规则。
 
 | 页面 | 可以查看或操作的内容 |
 | --- | --- |
-| [商家店铺](MAPstore/webfront/apps/shopfront/src/pages/ShopPage.tsx) `/store/shop/:slug` | 优先展示已发布的店铺装修。基础布局提供“搜本店”和“搜全站”切换，常用分类排成一行，“全部分类”可展开完整列表。搜索本店时保留当前分类和筛选条件，切到全站时只带关键词。 |
-| [商品详情](MAPstore/webfront/apps/shopfront/src/pages/shop.tsx) `/store/product/:slug` | 店名、商品价、库存和配送条件集中展示。可就地更改目的地，查看运费、税费和清关费。缺图时显示占位提示。滚过购买区后，底部加购栏沿用所选规格和数量，客服入口留在页头。 |
+| [商家店铺](MAPstore/webfront/apps/shopfront/src/pages/ShopPage.tsx) `/store/shop/:slug` | 已装修和基础店铺都显示店名和搜索框。默认优先展示已发布的装修，点击店名返回店铺首页。搜本店、选择分类或加上 `?catalog=1` 可进入本店商品列表。“全部分类”展开完整列表，切到全站搜索时只带关键词。 |
+| [商品详情](MAPstore/webfront/apps/shopfront/src/pages/shop.tsx) `/store/product/:slug?shop=:storeSlug` | 店名、商品价、库存和配送条件集中展示。可就地更改目的地，查看运费、税费和清关费。缺图时显示占位提示。滚过购买区后，底部加购栏沿用所选规格和数量，客服入口留在页头。 |
+| [收藏](MAPstore/webfront/apps/shopfront/src/pages/content.tsx) `/store/wishlist` | 同时展示多家店的在售商品。切换语言或刷新后，商品链接仍指向原店。游客登录后合并收藏，未同步成功的项目按账号保留，可手动重试。 |
 | [购物车](MAPstore/webfront/apps/shopfront/src/components/cart-lines.tsx) `/store/cart` | 按店铺标识和销售币种分组，分别列出件数和小计。只有一组时可从抽屉直接结账。有多组时可选择其中一组，运费和税费逐组确认。店铺展示名变更不会影响分组。 |
 | [结账](MAPstore/webfront/apps/shopfront/src/pages/shop.tsx) `/store/checkout?group=…` | 在地址表单前展开商品明细，核对店名、数量、币种和小计。表单保留字段名和自动填充提示。可重新核对价格与库存，遇到价格变更需确认，库存不足需调整数量。 |
 
-**目录预览**　[Catalog](MAPstore/services/shop_catalog/api.py) 的 `GET /v1/shop/shops?include_preview=true` 在原有分页结果中为有在售商品的店铺增加 `preview`，包含商品名、图片地址和可用的分类名。按店铺统计有效分类中的在售商品数，优先从数量最多的分类选取带图商品。无有效分类时分类名为空，未传参数时保持原响应。
+**店名与品牌**　[Catalog](MAPstore/services/shop_catalog/api.py) 的 `GET /v1/shop/shops` 和 `GET /v1/shop/shops/{slug}` 返回当前语言的 `store_name`。仅当商家登记信息确认 `is_self_operated=true`，且原名 `brand_name` 与[品牌配置](MAPstore/webfront/apps/shopfront/src/storefront/self-operated-brands.tsx)匹配时，店铺简介才显示对应横幅。店铺数量取决于实际启用的商家。目录加上 `?include_preview=true` 后，有在售商品的店铺会增加 `preview`，优先展示在售商品最多的有效分类中的带图商品。
+
+**店铺与商品链接**　[装修链接](MAPstore/webfront/apps/shopfront/src/storefront/module-presentation.ts)中的 `/shop`、`/c/:category` 和未指定卖家的 `/product/:slug` 自动指向本店。明确指定的店铺路径、商品的 `shop` 参数、规格和外部网址会保留。[店铺解析](MAPstore/services/shop_common.py)保留默认平台店入口，其他标识先按店铺 slug 匹配，即使长度为 36 也一样。只有不存在同名店铺且格式为 UUID 时才兼容旧租户 ID。详情、评价和问答先限定店铺，再按商品 ID 或 slug 查询。另一家店的商品 ID 与本店 slug 相同也能正常访问。
+
+**收藏接口**　游客使用 `POST /v1/shop/wishlist/products`，请求体中的 `product_ids` 每批最多 100 个，只查询公开商品。登录后使用 `GET /v1/shop/wishlist`，返回当前买家的 `user_id`、保存的 `product_ids` 和带卖家信息的 `products`。下架或停业时隐藏商品卡，保留收藏记录。升级时先更新 Catalog，再发布 Shopfront，以便新前端能使用批量查询和账号标识。
 
 **费用与提交**　商品小计只计算当前组的商品。更换目的地、规格、数量或币种后重新请求[配送报价](MAPstore/webfront/apps/shopfront/src/api/shipping-quote.ts)。未选择目的地、不可配送、报价失败分别提示，未知费用不会显示为免运费。只有服务端报价与商品小计一致、费用完整且价格和库存复核通过，才显示当前应付金额。地址不完整、无可用支付方式或存在未解决的结账冲突时仍会阻止提交。订单创建与重试规则见[从报价到下单](#从报价到下单)。
 
@@ -784,12 +789,25 @@ SHOP_UI_SELLER=fixture-store SHOP_UI_PRODUCT=qa-electronics \
 SHOP_UI_EVIDENCE="$(mktemp -d)" node --experimental-strip-types MAPstore/webfront/scripts/verify-shopfront-languages.mjs
 ```
 
-可选参数 `SHOP_UI_ARTICLE` 指定同店已发布且关联在售商品的文章标识，`SHOP_UI_PLATFORM=1` 额外检查 `/store/shop/platform` 的自营店横幅。两项都需要测试目录已准备对应内容。
+可选参数 `SHOP_UI_ARTICLE` 指定同店已发布且关联在售商品的文章标识。`SHOP_UI_PLATFORM=1` 额外核对平台店显示的店名和接口是否一致。要验证指定自营品牌的横幅，可同时传入 `SHOP_UI_BRAND_SELLER=travel-store`，替换为测试目录中已登记且匹配品牌配置的店铺标识。
+
+[多店回归](MAPstore/webfront/scripts/verify-shopfront-multi-store.mjs)需要两家出现在商家目录第一页的不同店铺。两家店各有一件 slug 相同、ID 不同的在售商品，可按名称搜到、直接加购，并对美国返回完整美元报价。第二家店的已发布装修包含指向 `/shop` 和 `/product/qa-electronics` 的横幅按钮。使用其他商品时同步替换链接和下方参数。
+
+```bash
+# 沿用上文的 SHOP_UI_BASE 和本地隔离目录
+SHOP_UI_SELLER=fixture-store SHOP_UI_OTHER_SELLER=self-02 SHOP_UI_PRODUCT=qa-electronics \
+SHOP_UI_EVIDENCE="$(mktemp -d)" node MAPstore/webfront/scripts/verify-shopfront-multi-store.mjs
+
+# 在已安装 Commerce 测试依赖的仓库根目录运行
+python -m pytest -q --no-cov MAPstore/tests/test_shop_scope.py MAPstore/tests/test_shop_directory_preview.py \
+  MAPstore/tests/test_public_product_resolution.py MAPstore/tests/test_shop_wishlist.py
+```
 
 | 本地回归项目 | 测试条件和已验证结果 |
 | --- | --- |
-| 页面和服务 | PostgreSQL 15、Redis、Commerce 六服务和 Shopfront 正式构建。前端开发回归 78 组、边界测试 20 项通过。 |
-| 词典与组件 | 22 份词典各 732 个词条，键名与插值变量检查通过。21 家自营店分别用 22 种语言渲染，覆盖 462 种组合。客服对话切换语言后保留草稿及失败重试状态。 |
+| 页面和服务 | PostgreSQL 15、Redis、Commerce 六服务和 Shopfront 正式构建。前端开发回归 79 组、边界测试 20 项通过。Commerce 后端测试 1,192 项通过，覆盖率 40.93%，达到 40% 门槛。 |
+| 多店归属 | 1440 × 920 和 390 × 844 均通过商家目录、装修链接、店内搜索、同名商品详情、刷新收藏、简中切德语和分店结账检查。另经隔离网关验证三店共用商品 slug 和两个登录账号的收藏隔离。 |
+| 词典与组件 | 22 份词典各 733 个词条，键名与插值变量检查通过。21 套品牌横幅分别用 22 种语言渲染，覆盖 462 种组合。客服对话切换语言后保留草稿及失败重试状态。 |
 | 站内切换 | 1440 × 900 和 390 × 900 共 44 次商品页切换、8 次结账切换、6 次文章关联商品检查通过。验证接口语言、商品名、地区名称、金额、从右向左布局、邮箱、结账分组和店铺分类。另以 `zh-HK` 启动并延迟法语词典下载，检查后选的简中仍然生效。 |
 | 浏览与返回 | 1440 × 920 简中，390 × 844 简中、英文和阿拉伯语。筛选、排序、返回定位及加购通过。处理分析偏好后，手机首页首件商品距顶部约 405 像素，搜索结果约 239–250 像素。 |
 | 购买与结账 | 1440 × 920 简中和英文，390 × 844 简中、英文和阿拉伯语，320 × 720 德语。六组 Chrome 测试均通过。手机基础店铺首件商品距顶部约 359 像素，结账摘要下沿约 193 像素。数值随文案、目录和屏幕变化。 |

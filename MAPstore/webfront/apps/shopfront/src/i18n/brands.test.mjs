@@ -12,9 +12,20 @@ import en from "./en.ts";
 test("platform store mastheads use localized copy and keep their brand names", async t => {
   const vite = await createTestViteServer({ root: fileURLToPath(new URL("../..", import.meta.url)), appType: "custom" });
   t.after(() => vite.close());
-  const { SelfOperatedBrandMasthead, SELF_OPERATED_BRANDS } = await vite.ssrLoadModule("/src/storefront/self-operated-brands.tsx");
+  const { SelfOperatedBrandMasthead, SELF_OPERATED_BRANDS, resolveSelfOperatedBrand } =
+    await vite.ssrLoadModule("/src/storefront/self-operated-brands.tsx");
   const { I18nCtx } = await vite.ssrLoadModule("/src/i18n/context.ts");
   assert.equal(SELF_OPERATED_BRANDS.length, 21);
+  const ordinary = { store_slug: "self-02", store_name: "Luma Ritual", brand_name: "Luma Ritual" };
+  assert.equal(resolveSelfOperatedBrand(ordinary), undefined);
+  assert.equal(resolveSelfOperatedBrand({ ...ordinary, is_self_operated: false }), undefined);
+  assert.equal(resolveSelfOperatedBrand({ store_slug: "platform", store_name: "West", is_self_operated: true }), undefined);
+  assert.equal(resolveSelfOperatedBrand({ ...ordinary, is_self_operated: true, brand_name: "Unknown" }), undefined);
+  for (const brand of SELF_OPERATED_BRANDS) {
+    assert.equal(resolveSelfOperatedBrand({
+      store_slug: "custom-store", store_name: "本地化店名", is_self_operated: true, brand_name: brand.name,
+    }), brand);
+  }
   for (const { code: lang } of LANGS) {
     const { default: dict } = await import("./" + lang + ".ts");
     const translate = (key, vars) => interpolate(dict[key], vars);
@@ -26,7 +37,7 @@ test("platform store mastheads use localized copy and keep their brand names", a
     sections.forEach((section, index) => {
       const brand = SELF_OPERATED_BRANDS[index];
       const prefix = "brand." + brand.id.slice(-2) + ".";
-      assert.equal(section.querySelector("h1").textContent, brand.name);
+      assert.equal(section.querySelector(".self-store-brand-name").textContent, brand.name);
       for (const [selector, field] of [["p", "eyebrow"], ["h2", "title"], [".self-store-masthead-copy > span", "description"]]) {
         const key = prefix + field;
         assert.equal(section.querySelector(selector).textContent, dict[key], lang + " " + key);

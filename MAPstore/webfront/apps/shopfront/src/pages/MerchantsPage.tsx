@@ -47,7 +47,7 @@ export function MerchantsPage() {
             <MerchantMark src={shop.store_logo} />
             <div>
               <h2><bdi>{shop.store_name}</bdi></h2>
-              <p>{t("merchant.products")} · {shop.product_count}</p>
+              <p>{t("merchant.products")} · {shop.product_count.toLocaleString(lang)}</p>
             </div>
             <span className="merchant-directory-open" aria-hidden="true"><ArrowUpRight size={18} /></span>
           </div>
@@ -63,7 +63,7 @@ export function MerchantsPage() {
         {!directory.data?.shops.length && <EmptyState title={t("common.empty")} hint="">{q ? <button className="btn-outline mt-3" onClick={() => navigate(1, "")}>{t("common.viewAll")}</button> : <Link className="btn-outline mt-3 inline-block" to="/shop">{t("nav.shop")}</Link>}</EmptyState>}
         {(total > 24 || parsed.page > 1) && <nav className="merchant-directory-pagination" aria-label={t("market.merchants")}>
           <button className="marketplace-pagination-button btn-outline" disabled={parsed.page <= 1} onClick={() => navigate(parsed.page - 1)}>{t("market.previous")}</button>
-          <span aria-live="polite">{parsed.page} / {Math.max(1, Math.ceil(total / 24))}</span>
+          <span aria-live="polite">{parsed.page.toLocaleString(lang)} / {Math.max(1, Math.ceil(total / 24)).toLocaleString(lang)}</span>
           <button className="marketplace-pagination-button btn-outline" disabled={parsed.page * 24 >= total} onClick={() => navigate(parsed.page + 1)}>{t("market.next")}</button>
         </nav>}
       </>}

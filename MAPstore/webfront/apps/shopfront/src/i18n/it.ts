@@ -1,5 +1,6 @@
 // it 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const it: Record<string, string> = {
+  "wishlist.syncFailed": "Alcuni articoli sono salvati solo su questo dispositivo. Riprova a sincronizzarli con il tuo account.",
   "merchant.contactSeller": "Contatta il venditore",
   "offers.shipping": "Spedizione",
   "offers.tax": "Imposte",

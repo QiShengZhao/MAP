@@ -12,6 +12,29 @@ export function safeStorefrontUrl(input: unknown) {
   } catch { return ""; }
 }
 
+/** Relative product and catalog links in a published shop belong to that shop.
+ * Keep explicit merchant links, variant selections, fragments and external URLs. */
+export function storefrontLink(input: unknown, shop: string) {
+  const href = safeStorefrontUrl(input);
+  if (!href.startsWith("/")) return href;
+  const url = new URL(href, "https://shop.invalid");
+  const route = url.pathname.replace(/^\/store(?=\/)/, "");
+  if (!safeStorefrontUrl(route)) return "";
+  if (shop && /^\/product\/[^/]+\/?$/.test(route) && !url.searchParams.get("shop")?.trim()) {
+    url.searchParams.set("shop", shop);
+  }
+  const category = route.match(/^\/c\/([^/]+)\/?$/);
+  if (shop && (category || /^\/shop\/?$/.test(route))) {
+    if (category) {
+      try { url.searchParams.set("category", decodeURIComponent(category[1])); }
+      catch { return ""; }
+    }
+    url.searchParams.set("catalog", "1");
+    return `/shop/${encodeURIComponent(shop)}${url.search}${url.hash}`;
+  }
+  return route + url.search + url.hash;
+}
+
 export function heroPresentation(config: Record<string, unknown>) {
   return {
     title: value(config.title), eyebrow: value(config.eyebrow),

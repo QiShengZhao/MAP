@@ -1,5 +1,6 @@
 // fr 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const fr: Record<string, string> = {
+  "wishlist.syncFailed": "Certains articles sont enregistrés uniquement sur cet appareil. Réessayez de les synchroniser avec votre compte.",
   "merchant.contactSeller": "Contacter le vendeur",
   "offers.shipping": "Livraison",
   "offers.tax": "Taxes",

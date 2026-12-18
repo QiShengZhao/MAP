@@ -1,5 +1,6 @@
 // sv 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const sv: Record<string, string> = {
+  "wishlist.syncFailed": "Vissa varor har bara sparats på den här enheten. Försök synkronisera dem med ditt konto igen.",
   "merchant.contactSeller": "Kontakta säljaren",
   "offers.shipping": "Frakt",
   "offers.tax": "Skatt",

@@ -1,5 +1,6 @@
 // zh-TW 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const zh_TW: Record<string, string> = {
+  "wishlist.syncFailed": "部分商品僅儲存在此裝置上，請再試一次以同步至帳戶。",
   "brand.01.eyebrow": "為日常起居挑選的器物",
   "brand.01.title": "讓每一天都過得更用心",
   "brand.01.description": "從一塊織物到一只杯子，觸手可及的質感，為家添一點儀式感。",

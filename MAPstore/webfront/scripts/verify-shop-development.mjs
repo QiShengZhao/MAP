@@ -52,6 +52,7 @@ const checks = [
   nodeTest('shopfront-dictionaries', 'shopfront', 'src/i18n/dictionaries.test.mjs'),
   nodeTest('shopfront-locale', 'shopfront', 'src/i18n/locale.test.mjs'),
   nodeTest('shopfront-brand-localization', 'shopfront', 'src/i18n/brands.test.mjs'),
+  nodeTest('buyer-wishlist', 'shopfront', 'src/pages/WishlistPage.behavior.test.mjs'),
   nodeTest('cart-groups', 'shopfront', 'src/lib/cart-groups.contract.mjs', false),
   nodeTest('cart-review', 'shopfront', 'src/lib/cart-review.contract.mjs', false),
   nodeTest('payment-availability', 'shopfront', 'src/lib/payment-availability.contract.mjs', false),

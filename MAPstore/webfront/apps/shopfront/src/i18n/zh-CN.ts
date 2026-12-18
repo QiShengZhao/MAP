@@ -1,4 +1,5 @@
 const zh: Record<string, string> = {
+  "wishlist.syncFailed": "部分商品仅保存在此设备上，请重试以同步到账号。",
   "brand.01.eyebrow": "为日常起居挑选的器物",
   "brand.01.title": "让每一天都过得更用心",
   "brand.01.description": "从一块织物到一只杯子，触手可及的质感，为家添一点仪式感。",

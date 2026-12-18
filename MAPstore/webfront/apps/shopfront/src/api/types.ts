@@ -93,6 +93,9 @@ export interface Shop {
   id: string;
   store_slug: string;
   tenant_id?: string;
+  is_self_operated?: boolean;
+  /** Catalog's original brand name, independent of the translated display name. */
+  brand_name?: string;
   /** 已按当前 UI 语种本地化的店名（后端按 ?lang= 返回） */
   store_name: string;
   store_logo?: string;

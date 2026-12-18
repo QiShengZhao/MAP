@@ -1,5 +1,6 @@
 // pl 本地化字典（与 en.ts 顺序一致；其它语种回退英文兜底）。
 const pl: Record<string, string> = {
+  "wishlist.syncFailed": "Niektóre produkty zapisano tylko na tym urządzeniu. Spróbuj ponownie zsynchronizować je z kontem.",
   "brand.01.eyebrow": "Przedmioty do domu, w którym toczy się życie",
   "brand.01.title": "Poświęć codzienności więcej uwagi.",
   "brand.01.description": "Przyjemne w dotyku dodatki dobrane z myślą o fakturach, rytmie dnia i małych rytuałach.",
