@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button } from "@shop/shared";
+import { Boxes, Columns3, Download, ImageOff, Layers3, Package, PackageCheck, Plus, RefreshCw, RotateCcw, Search, TriangleAlert, Upload } from "lucide-react";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type CategoryRow, type ErpProduct, type ErpVariant } from "../api";
 import { Badge, Card, ErrorBox, Field, Loading, Modal, PageHeader, Table, fmtMoney, inputCls, selectCls, statusTone, useToast } from "../components/ui";
@@ -115,6 +116,17 @@ function variantReadiness(variant: ErpVariant, dimensions: string[], productPric
   return { blocking, warnings };
 }
 
+function ProductThumbnail({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-surface text-dim">
+      {!src ? <Package size={19} aria-label="暂无主图" /> : failed
+        ? <ImageOff size={19} aria-label="主图加载失败" />
+        : <img src={src} alt="" loading="lazy" className="h-full w-full object-contain" onError={() => setFailed(true)} />}
+    </span>
+  );
+}
+
 export function ProductsPage() {
   const { api } = useAuth();
   const qc = useQueryClient();
@@ -125,6 +137,7 @@ export function ProductsPage() {
   const [failedImages, setFailedImages] = useState<Set<string>>(new Set());
   const [editVersion, setEditVersion] = useState("");
   const [keyword, setKeyword] = useState("");
+  const keywordRef = useRef<HTMLInputElement>(null);
   const [categoryId, setCategoryId] = useState("");
   const [status, setStatus] = useState<"all" | "active" | "inactive">("all");
   const [supplierId, setSupplierId] = useState("");
@@ -213,8 +226,8 @@ export function ProductsPage() {
     low_stock_only: lowStock,
     page, page_size: pageSize,
   }), enabled: !detailId, refetchInterval: 10_000, refetchIntervalInBackground: false });
-  const { data: cats } = useQuery({ queryKey: ["erp", "categories"], queryFn: () => erpApi(api).categories() });
-  const { data: sups, isError: suppliersError } = useQuery({ queryKey: ["erp", "product-suppliers"], queryFn: async () => {
+  const { data: cats, isError: categoriesError, refetch: retryCategories } = useQuery({ queryKey: ["erp", "categories"], queryFn: () => erpApi(api).categories() });
+  const { data: sups, isError: suppliersError, refetch: retrySuppliers } = useQuery({ queryKey: ["erp", "product-suppliers"], queryFn: async () => {
     const suppliers = []; let page = 1;
     while (true) { const result = await erpApi(api).suppliers({ page, page_size: 100 }); suppliers.push(...result.suppliers); if (suppliers.length >= result.total || !result.suppliers.length) break; page++; }
     return { suppliers };
@@ -237,6 +250,23 @@ export function ProductsPage() {
   const pageActiveSkuCount = items.reduce((total, product) => total + product.active_variant_count, 0);
   const storefrontReadyCount = items.filter((product) => product.storefront_ready).length;
   const pageLowStockCount = items.filter((product) => product.low_stock).length;
+  const hasFilters = Boolean(keyword || categoryId || status !== "all" || supplierId || lowStock);
+  const resetFilters = () => {
+    setKeyword("");
+    setCategoryId("");
+    setStatus("all");
+    setSupplierId("");
+    setLowStock(false);
+    setPage(1);
+    keywordRef.current?.focus();
+  };
+  const hasResults = !!data && !isError;
+  const metrics = [
+    { label: "SPU 商品总数", count: data?.total, icon: Boxes, tone: "bg-blue-50 text-accent" },
+    { label: "本页 SKU", count: pageSkuCount, icon: Layers3, tone: "bg-violet-50 text-violet-700", note: `已启用 ${pageActiveSkuCount}` },
+    { label: "本页已上架有货 SPU", count: storefrontReadyCount, icon: PackageCheck, tone: "bg-emerald-50 text-emerald-700" },
+    { label: "本页低库存 SPU", count: pageLowStockCount, icon: TriangleAlert, tone: "bg-amber-50 text-amber-700" },
+  ];
   const stockSnapshot = useQuery({ queryKey: ["erp", "inventory-snapshot", detailId, adjustForm.variant_id],
     queryFn: () => erpApi(api).inventorySnapshot({product_id: detailId!, variant_id: adjustForm.variant_id || undefined}),
     enabled: adjustOpen && !!detailId && (!detail?.variants.length || !!adjustForm.variant_id), retry: false, refetchOnWindowFocus: false });
@@ -601,66 +631,70 @@ export function ProductsPage() {
   return (
     <div className="space-y-4" data-unsaved={hasDetailDraft ? "true" : undefined}>
       {!detailId && <>
-      <PageHeader title="SPU / SKU 商品中心" desc="一个 SPU 管商品信息，多个 SKU 管规格、价格、库存与商城销售状态"
+      <PageHeader title="SPU / SKU 商品中心" desc="按规格维护价格与库存，配送范围以销售与交付规则为准。"
         actions={<div className="flex flex-wrap items-center justify-end gap-2">
-          <span className="text-xs text-dim">自动同步 · 10 秒{dataUpdatedAt ? ` · ${new Date(dataUpdatedAt).toLocaleTimeString()}` : ""}</span>
-          <Button variant="ghost" disabled={isFetching} onClick={() => refetch()}>{isFetching ? "同步中…" : "立即同步"}</Button>
-          <Button onClick={() => setNewOpen(true)}>＋ 新建 SPU</Button>
+          <span className="mr-1 text-xs text-dim">每 10 秒同步{dataUpdatedAt ? ` · ${new Date(dataUpdatedAt).toLocaleTimeString()}` : ""}</span>
+          <Button variant="ghost" disabled={isFetching} onClick={() => refetch()}>
+            <RefreshCw aria-hidden size={15} className={isFetching ? "motion-safe:animate-spin" : ""} />
+            {isFetching ? "同步中…" : "立即同步"}
+          </Button>
+          <Button onClick={() => setNewOpen(true)}><Plus aria-hidden size={16} />新建 SPU</Button>
         </div>} />
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card bodyClass="p-4">
-          <p className="text-xs text-dim">SPU 商品总数</p>
-          <p className="mt-1 text-2xl font-semibold">{data?.total ?? 0}</p>
-          <p className="mt-1 text-xs text-dim">当前筛选下的商品主档</p>
-        </Card>
-        <Card bodyClass="p-4">
-          <p className="text-xs text-dim">本页 SKU</p>
-          <p className="mt-1 text-2xl font-semibold">{pageSkuCount}</p>
-          <p className="mt-1 text-xs text-dim">其中 {pageActiveSkuCount} 个在商城启用</p>
-        </Card>
-        <Card bodyClass="p-4">
-          <p className="text-xs text-dim">本页已上架有货 SPU</p>
-          <p className="mt-1 text-2xl font-semibold text-accent">{storefrontReadyCount}</p>
-          <p className="mt-1 text-xs text-dim">实际可配送范围以销售与交付规则为准</p>
-        </Card>
-        <Card bodyClass="p-4">
-          <p className="text-xs text-dim">本页低库存 SPU</p>
-          <p className={`mt-1 text-2xl font-semibold ${pageLowStockCount ? "text-err" : ""}`}>{pageLowStockCount}</p>
-          <p className="mt-1 text-xs text-dim">库存已触及安全库存线</p>
-        </Card>
-      </div>
+      <dl aria-label="当前商品筛选结果" className="grid grid-cols-4 divide-x divide-border rounded-xl border border-border bg-panel py-3 shadow-sm">
+        {metrics.map(({ label, count, icon: Icon, tone, note }) => (
+          <div key={label} className="grid grid-cols-[auto_1fr] items-center gap-x-2 px-3 xl:gap-x-3 xl:px-5">
+            <dt className="contents">
+              <span className={`row-span-2 grid h-9 w-9 place-items-center rounded-lg ${tone}`}><Icon aria-hidden size={19} /></span>
+              <span className="text-xs text-dim">{label}</span>
+            </dt>
+            <dd>
+              <span className="tnum text-[22px] font-semibold leading-tight">{hasResults ? count : isLoading ? "…" : "—"}</span>
+              {hasResults && note && <span className="ml-2 text-xs text-dim">{note}</span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
 
       <Card bodyClass="p-4">
-        {suppliersError && <p role="alert" className="text-sm text-err">供应商加载失败，请刷新重试；此状态不代表没有供应商。</p>}
-        <div className="flex flex-wrap items-center gap-3">
-          <input value={keyword} onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
-            className={`${inputCls} max-w-xs`} placeholder="搜索商品名…" />
-          <select className={selectCls} value={categoryId} onChange={(e) => { setCategoryId(e.target.value); setPage(1); }}>
+        {categoriesError && <p role="alert" className="mb-2 text-sm text-err">分类加载失败。<button onClick={() => retryCategories()} className="underline">重新加载分类</button></p>}
+        {suppliersError && <p role="alert" className="mb-2 text-sm text-err">供应商加载失败。<button onClick={() => retrySuppliers()} className="underline">重新加载供应商</button></p>}
+        <div role="search" aria-label="筛选商品" className="grid grid-cols-[minmax(9rem,2fr)_minmax(6rem,1fr)_6rem_minmax(7rem,1fr)_auto_auto] items-center gap-2.5 xl:gap-3">
+          <div className="relative">
+            <Search size={16} aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-dim" />
+            <input ref={keywordRef} type="search" aria-label="搜索商品名" value={keyword} onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
+              className={`${inputCls} pl-9`} placeholder="搜索商品名…" />
+          </div>
+          <select aria-label="商品分类" className={`${selectCls} min-w-0`} value={categoryId} onChange={(e) => { setCategoryId(e.target.value); setPage(1); }}>
             <option value="">全部分类</option>
             {(cats?.categories ?? []).map((c: CategoryRow) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
-          <select className={selectCls} value={status} onChange={(e) => { setStatus(e.target.value as typeof status); setPage(1); }}>
+          <select aria-label="商品状态" className={selectCls} value={status} onChange={(e) => { setStatus(e.target.value as typeof status); setPage(1); }}>
             <option value="all">全部状态</option>
             <option value="active">在售</option>
             <option value="inactive">下架</option>
           </select>
-          <select className={selectCls} value={supplierId} onChange={(e) => { setSupplierId(e.target.value); setPage(1); }}>
+          <select aria-label="供应商" className={`${selectCls} min-w-0`} value={supplierId} onChange={(e) => { setSupplierId(e.target.value); setPage(1); }}>
             <option value="">全部供应商</option>
             {(sups?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
-          <label className="flex items-center gap-1.5 text-sm text-dim">
-            <input type="checkbox" checked={lowStock} onChange={(e) => { setLowStock(e.target.checked); setPage(1); }} />
+          <label className="flex cursor-pointer items-center gap-1.5 text-sm" title="库存已触及安全库存线">
+            <input type="checkbox" className="h-4 w-4 accent-accent" checked={lowStock} onChange={(e) => { setLowStock(e.target.checked); setPage(1); }} />
             仅看低库存
           </label>
-          <span className="ml-auto flex items-center gap-2">
-            <Button variant="ghost" onClick={() => setAdvancedColumns(v => !v)}>{advancedColumns ? "收起经营明细" : "展开经营明细"}</Button>
-            <Button variant="ghost" onClick={exportCsv}>导出 CSV</Button>
-            <Button variant="ghost" onClick={() => importRef.current?.click()}>导入 CSV</Button>
-            <input ref={importRef} type="file" accept=".csv,text/csv" className="hidden"
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) importCsv(f); if (importRef.current) importRef.current.value = ""; }} />
+          <Button variant="ghost" onClick={resetFilters} disabled={!hasFilters}><RotateCcw size={15} aria-hidden />重置</Button>
+        </div>
+        <div className="mt-3 flex items-center gap-2">
+          <span role="status" className="mr-auto text-sm text-dim">
+            {hasResults && <>{hasFilters ? "筛选结果" : "全部商品"} · 共 <b className="tnum font-semibold text-text">{data.total}</b> 件</>}
           </span>
-          <span className="text-xs text-dim">共 {data?.total ?? 0} 件</span>
+          <Button variant="ghost" aria-pressed={advancedColumns} onClick={() => setAdvancedColumns(v => !v)}>
+            <Columns3 aria-hidden size={15} />{advancedColumns ? "收起经营明细" : "展开经营明细"}
+          </Button>
+          <Button variant="ghost" onClick={exportCsv}><Download aria-hidden size={15} />导出 CSV</Button>
+          <Button variant="ghost" onClick={() => importRef.current?.click()}><Upload aria-hidden size={15} />导入 CSV</Button>
+          <input ref={importRef} type="file" accept=".csv,text/csv" className="hidden"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) importCsv(f); if (importRef.current) importRef.current.value = ""; }} />
         </div>
       </Card>
 
@@ -681,21 +715,21 @@ export function ProductsPage() {
       <Table<ErpProduct>
         rowKey={(p) => p.id}
         cols={([
-          { key: "sel", label: <input aria-label="选择当前页全部商品" type="checkbox" checked={items.length > 0 && items.every(p => selSet.has(p.id))} onChange={toggleAll} />,
-            render: (p) => <input type="checkbox" checked={selSet.has(p.id)} onChange={() => toggle(p.id)} /> },
-          { key: "name", label: "SPU 商品", className: "min-w-64 max-w-sm", render: (p) => (
-            <div className="flex items-center gap-2">
-              {p.image_url
-                ? <img src={p.image_url} alt="" className="h-12 w-12 shrink-0 rounded object-contain" />
-                : <span className="flex h-8 w-8 items-center justify-center rounded bg-surface text-dim">📦</span>}
-              <span><span className="block font-medium">{p.name}</span>
-                <span className="text-[11px] text-dim">SPU · {p.id.slice(0, 8)}</span></span>
+          { key: "sel", className: "w-10 !pr-0", label: <input aria-label="选择当前页全部商品" type="checkbox"
+            className="h-4 w-4 align-middle accent-accent" ref={el => { if (el) el.indeterminate = items.some(p => selSet.has(p.id)) && !items.every(p => selSet.has(p.id)); }}
+            checked={items.length > 0 && items.every(p => selSet.has(p.id))} onChange={toggleAll} />,
+            render: (p) => <input aria-label={`选择商品 ${p.name}`} className="h-4 w-4 align-middle accent-accent" type="checkbox" checked={selSet.has(p.id)} onChange={() => toggle(p.id)} /> },
+          { key: "name", label: "SPU 商品", className: "min-w-44 max-w-sm lg:max-xl:w-[27%] xl:min-w-64", render: (p) => (
+            <div className="flex items-center gap-2.5">
+              <ProductThumbnail key={p.image_url} src={p.image_url} />
+              <span className="min-w-0"><span title={p.name} className="line-clamp-2 font-medium [overflow-wrap:anywhere]">{p.name}</span>
+                <span title={p.id} className="text-xs text-dim">SPU · {p.id.slice(0, 8)}</span></span>
             </div>) },
-          { key: "sku", label: "SKU", className: "min-w-40", render: (p) => (
+          { key: "sku", label: "SKU", className: "min-w-32 xl:min-w-40", render: (p) => (
             <div><span className="font-semibold">{p.variant_count}</span>
               <span className="ml-1 text-xs text-dim">个</span>
               <p className="text-[11px] text-dim">启用 {p.active_variant_count} · 有货 {p.in_stock_variant_count ?? 0} · 可用库存 {p.variant_stock}</p></div>) },
-          { key: "price", label: "SKU 售价范围", render: (p) => `${fmtMoney(p.min_price_cents ?? p.price_cents, p.currency)}${p.max_price_cents !== p.min_price_cents ? ` – ${fmtMoney(p.max_price_cents ?? p.price_cents, p.currency)}` : ""}` },
+          { key: "price", label: "SKU 售价范围", className: "min-w-24", render: (p) => `${fmtMoney(p.min_price_cents ?? p.price_cents, p.currency)}${p.max_price_cents !== p.min_price_cents ? ` – ${fmtMoney(p.max_price_cents ?? p.price_cents, p.currency)}` : ""}` },
           { key: "stock", label: "库存", render: (p) => <span className={p.low_stock ? "font-semibold text-err" : ""}>{p.stock}<small className="ml-1 text-dim">{p.stock_source === "sku" ? "SKU" : "SPU"}</small></span> },
           { key: "safety", label: "安全库存", render: (p) => p.safety_stock },
           { key: "sales", label: "近30日销量", render: (p) => p.sales_30d },
@@ -706,13 +740,14 @@ export function ProductsPage() {
           { key: "purchase", label: "采购价", render: (p) => p.purchase_price_cents ? fmtMoney(p.purchase_price_cents, p.currency) : "—" },
           { key: "barcode", label: "条码", render: (p) => p.barcode || "—" },
           { key: "active", label: "状态", render: (p) => <Badge tone={p.active ? "accent" : "neutral"}>{p.active ? "在售" : "下架"}</Badge> },
-          { key: "op", label: "操作", className: "sticky right-0 bg-panel whitespace-nowrap", render: (p) => <Button variant="ghost" onClick={() => openDetail(p)}>管理 SPU / SKU</Button> },
-        ] satisfies Col<ErpProduct>[]).filter(column => advancedColumns || !["safety", "sales", "transit", "repl", "listing", "purchase", "barcode", "active"].includes(column.key)).map(column => ({...column, className: `${column.className ?? ""} ${column.key === "name" || column.key === "sku" ? "" : "whitespace-nowrap"}`}))}
+          { key: "op", label: "操作", className: "sticky right-0 bg-panel shadow-[-1px_0_0_#e3e9f1]", render: (p) =>
+            <button className="py-1.5 font-medium text-accent hover:underline" onClick={() => openDetail(p)}>管理 SPU / SKU</button> },
+        ] satisfies Col<ErpProduct>[]).filter(column => advancedColumns || !["safety", "sales", "transit", "repl", "listing", "purchase", "barcode", "active"].includes(column.key)).map(column => ({...column, className: `${column.className ?? ""} ${["name", "sku", "price"].includes(column.key) ? "" : "whitespace-nowrap"}`}))}
         rows={items}
         loading={isLoading}
         error={isError ? "商品列表加载失败" : null}
         onRetry={() => refetch()}
-        empty="暂无商品，点击右上角新建"
+        empty={hasFilters ? "没有匹配的商品，请修改或重置筛选条件" : "暂无商品，点击右上角新建"}
       />
 
       {/* 分页 */}

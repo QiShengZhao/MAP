@@ -26,11 +26,14 @@ async def test_erp_service_serves_entry_deep_links_and_assets():
         head = await client.head("/erp/orders")
         assert head.status_code == 200
         assert head.content == b""
+        for response in (entry, deep_link, head):
+            assert response.headers["cache-control"] == "no-cache"
 
         match = re.search(r'(/erp/assets/index-[^"\']+\.js)', entry.text)
         assert match, "ERP entry bundle not referenced"
         asset = await client.get(match.group(1))
         assert asset.status_code == 200
+        assert "no-cache" not in asset.headers.get("cache-control", "")
         assert "javascript" in asset.headers["content-type"]
         assert asset.content != entry.content
 

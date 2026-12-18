@@ -44,7 +44,17 @@ const variants=[{id:'sku-A',sku:'SKU-A-LONG-PRODUCT-RESISTANCE-BANDS-5PC',option
   await page.getByText('Fixture B',{exact:true}).waitFor();
   assert.equal(await page.getByText('已选 1 件',{exact:true}).count(),0);
   assert.equal(await page.getByRole('checkbox',{name:'选择当前页全部商品'}).isChecked(),false);
-  await page.getByPlaceholder('搜索商品名…').fill('');
+  await page.getByRole('button',{name:'重置',exact:true}).click();
+  assert.equal(await page.getByRole('searchbox',{name:'搜索商品名'}).inputValue(),'');
+  await page.getByText('Fixture A',{exact:true}).waitFor();
+  await page.setViewportSize({width:1024,height:720});
+  assert.ok(await page.getByRole('table').evaluate(table=>table.scrollWidth <= table.parentElement.clientWidth),'default columns must fit the desktop viewport');
+  await page.getByRole('button',{name:'新建 SPU',exact:true}).click();
+  await page.getByRole('dialog',{name:'新建商品'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({state:'detached'});
+  assert.ok(await page.getByRole('button',{name:'新建 SPU',exact:true}).evaluate(el=>el===document.activeElement));
+  await page.setViewportSize({width:1600,height:1000});
   await page.getByRole('row').filter({hasText:'Fixture A'}).getByRole('button',{name:'管理 SPU / SKU'}).click();
   await page.getByRole('button',{name:'销售与交付',exact:true}).click();
   await page.getByPlaceholder('US,DE,GB').fill('US,CA');

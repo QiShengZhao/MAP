@@ -1,5 +1,19 @@
+import { Settings } from "lucide-react";
 import { NavLink } from "react-router-dom";
+import { useCommerceAuth } from "../commerceAuth";
 
 export function SettingsMenu() {
-  return <NavLink to="/settings" className={({ isActive }) => `flex h-8 shrink-0 items-center rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${isActive ? "border-accent/20 bg-accent/10 text-accent" : "border-border bg-panel text-dim hover:bg-surface hover:text-text"}`}>设置</NavLink>;
+  const { session } = useCommerceAuth();
+  const email = session?.userEmail;
+  return (
+    <NavLink to="/settings" aria-label="设置" title={email || "设置"}
+      className={({ isActive }) => `flex items-center gap-2.5 rounded-lg p-1.5 pr-2.5 text-[13px] font-medium transition-colors ${isActive ? "bg-accent/10 text-accent" : "hover:bg-surface"}`}>
+      {email && <>
+        <span className="grid h-8 w-8 place-items-center rounded-full bg-blue-100 text-sm font-semibold text-blue-800">{email.charAt(0).toUpperCase()}</span>
+        <span className="max-w-28 truncate xl:max-w-44">{email.split("@")[0]}</span>
+      </>}
+      <Settings size={17} aria-hidden="true" className="text-dim" />
+      {!email && "设置"}
+    </NavLink>
+  );
 }

@@ -7,9 +7,10 @@ assert(['127.0.0.1', 'localhost'].includes(new URL(base).hostname), 'Fixtures ar
 const browser = await chromium.launch({ headless: true, ...(process.env.SCREEN_UI_CHROME ? { executablePath: process.env.SCREEN_UI_CHROME } : {}) });
 const page = await browser.newPage({ viewport: { width: 1920, height: 1200 } });
 const errors = [];
+page.setDefaultTimeout(8000);
 page.on('pageerror', e => errors.push(e.message));
 let fail = false, empty = false, role = 'owner', manager = false, trendRequests = [];
-const token = () => 'e30.' + Buffer.from(JSON.stringify({ sub: 'fixture-user', tid: 'fixture', role, padm: manager, exp: 9999999999 })).toString('base64url') + '.sig';
+const token = () => 'e30.' + Buffer.from(JSON.stringify({ sub: 'fixture-user', tid: 'fixture', role, commerce_admin: manager, exp: 9999999999 })).toString('base64url') + '.sig';
 await page.addInitScript(() => localStorage.setItem('map.erp.session', JSON.stringify({ accessToken: 'fixture', refreshToken: '', tenantId: 'fixture', role: 'owner', tenants: [] })));
 await page.route('**/v1/**', async route => {
   const url = new URL(route.request().url()), path = url.pathname;
@@ -25,6 +26,27 @@ await page.route('**/v1/**', async route => {
   return route.fulfill({ json: {} });
 });
 try {
+  await page.goto(`${base}/`);
+  const tasks = page.getByRole('region', { name: '经营待办' });
+  await tasks.getByText('42', { exact: true }).waitFor();
+  assert.equal(await tasks.getByRole('link').count(), 4);
+  assert.equal(await tasks.getByRole('link').first().getAttribute('href'),
+    new URL(base).pathname.replace(/\/$/, '') + '/logistics?tab=fulfillment');
+  await page.getByRole('img', { name: /近 7 日 GMV/ }).waitFor();
+  if (process.env.ERP_DASHBOARD_EVIDENCE) await page.screenshot({ path: process.env.ERP_DASHBOARD_EVIDENCE });
+  await page.getByRole('button', { name: '近 30 日', exact: true }).click();
+  await page.getByRole('img', { name: /近 30 日 GMV/ }).waitFor();
+  await page.getByText('查看每日数值', { exact: true }).click();
+  assert.equal(await page.getByRole('table', { name: '每日销售金额' }).locator('tbody tr').count(), 30);
+  fail = true;
+  await page.getByRole('button', { name: '刷新工作台数据' }).click();
+  await page.getByRole('alert').getByText(/经营总览与榜单、销售趋势/).waitFor();
+  await tasks.getByText('—', { exact: true }).waitFor();
+  assert.equal(await tasks.getByText('42', { exact: true }).count(), 1);
+  fail = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByRole('img', { name: /近 30 日 GMV/ }).waitFor();
+  await page.getByRole('alert').waitFor({ state: 'hidden' });
   await page.goto(`${base}/screen`);
   await page.getByRole('heading', { name: '经营指挥中心' }).waitFor();
   await page.getByText('128,645.00', { exact: true }).waitFor();
@@ -54,10 +76,10 @@ try {
   assert.equal(await page.locator('.os-kpi strong').first().textContent(), '0.00');
   role = 'member'; await page.reload();
   await page.getByRole('heading', { name: '经营指挥中心' }).waitFor();
-  assert.equal(await page.locator('.operations-screen a[href^="/stock"]').count(), 0);
+  assert.equal(await page.locator('.operations-screen a[href*="/stock"]').count(), 0);
   manager = true; await page.reload();
   await page.getByRole('heading', { name: '平台管理工作台' }).waitFor();
   assert.equal(await page.locator('.operations-screen').count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS: render, 7/30-day query, metric switch, refresh pause, fullscreen, desktop window overflow, failure/zero distinction, retry recovery, member links and platform-manager guard; fixtures only.');
+  console.log('PASS: dashboard tasks, partial failure and recovery, screen render, 7/30-day query, metric switch, refresh pause, fullscreen, desktop window overflow, failure/zero distinction, retry recovery, member links and platform-manager guard; fixtures only.');
 } finally { await browser.close(); }

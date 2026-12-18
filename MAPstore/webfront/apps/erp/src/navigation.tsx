@@ -341,5 +341,15 @@ export function erpSearchEntries(role: Role, isPlatformAdmin = false): ErpNavIte
 export function searchErpNavigation(query: string, items: ErpNavItem[] = ERP_NAVIGATION): ErpNavItem[] {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return items;
-  return items.filter(item => terms.every(term => `${item.label} ${item.description ?? ""} ${item.route} ${(item.keywords ?? []).join(" ")}`.toLocaleLowerCase().includes(term)));
+  const matches = items.filter(item => {
+    const text = `${item.label} ${item.description ?? ""} ${item.route} ${(item.keywords ?? []).join(" ")}`.toLocaleLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+  // Prefer direct destinations over parent keywords inherited by every child.
+  const rank = (item: ErpNavItem) => {
+    const label = item.label.toLocaleLowerCase();
+    if (label === terms.join(" ")) return 0;
+    return terms.every(term => label.includes(term)) ? 1 : 2;
+  };
+  return matches.sort((a, b) => rank(a) - rank(b));
 }

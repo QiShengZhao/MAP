@@ -46,7 +46,7 @@ flowchart TB
 | 管理平台用户、计费、日志、健康与审计 | `/admin/` | [Thor Console](thor/webfront/apps/console/src/navigation.tsx) · [平台路由](thor/platform/api/) |
 | 查询指标、血缘、数据质量与报表 | `/v1/metrics`、`/v1/data-catalog/assets` | [数据服务](thor/data/analytics/) · [分析仓库](thor/analytics/) |
 | 选购商品、比较报价、结算和查单 | `/store/`，支持桌面和移动浏览器 | [Shopfront](MAPstore/webfront/apps/shopfront/) · [买家端浏览与筛选](#买家端浏览与筛选) · [商品与交易](#追踪一笔订单) |
-| 管理商品、库存、采购与履约 | `/erp/`，仅支持桌面浏览器 | [ERP 前端](MAPstore/webfront/apps/erp/) · [经营服务](MAPstore/services/shop_erp/) |
+| 管理商品、库存、采购与履约 | `/erp/`，仅支持桌面浏览器 | [ERP 桌面工作台](#erp-桌面工作台) · [ERP 前端](MAPstore/webfront/apps/erp/) · [经营服务](MAPstore/services/shop_erp/) |
 | 审核店铺、管理账号、支付与提现 | `/erp/store?tab=shops`，使用 Commerce 管理账号 | [店铺与权限](#店铺与权限) · [管理路由](MAPstore/gateway/app.py) |
 
 ERP 编辑器的移动预览展示**买家商城**。Thor Console 只管理 Thor 资源。[Agent Console 原型](thor/webfront/apps/agent-console/)尚未挂载为独立入口。
@@ -192,6 +192,8 @@ VITE_API_TARGET=http://127.0.0.1:8001 npm --prefix MAPstore/webfront run dev:sho
 ```
 
 修改页面请编辑 `webfront/` 下的源码。`npm run build` 会重写对应的静态目录，构建镜像时再复制这些文件。[Shopfront 构建配置](MAPstore/webfront/apps/shopfront/vite.config.ts) 会禁用本地模拟数据并检查产物。
+
+[ERP 静态入口](MAPstore/services/shop_erp/main.py)为首页和深链接返回 `Cache-Control: no-cache`，浏览器再次打开页面时会校验 HTML 版本，避免沿用指向旧脚本的入口。带哈希的 JS、CSS 文件沿用原缓存策略。
 
 本地测试分析偏好时，浏览器的协议、主机和端口要与 Order 服务的 `CORS_ORIGINS` 中某一项完全匹配。例如，浏览器打开 `http://localhost:5180/store/` 时，开发环境应明确允许 `http://localhost:5180`。仅配置 `VITE_API_TARGET` 不会改变浏览器的来源。[授权接口](MAPstore/services/shop_order/api.py)会拒绝来自未配置来源的写入，买家仍可继续购物。
 
@@ -339,7 +341,7 @@ flowchart TB
 
 ## 追踪一笔订单
 
-[浏览与筛选](#买家端浏览与筛选) · [搜索与比价](#从搜索到比价) · [结算时序](#从报价到下单) · [库存核对](#库存为何要核对两次) · [取消后收款](#取消后又收到付款怎么办) · [店铺与权限](#店铺与权限)
+[浏览与筛选](#买家端浏览与筛选) · [搜索与比价](#从搜索到比价) · [结算时序](#从报价到下单) · [库存核对](#库存为何要核对两次) · [取消后收款](#取消后又收到付款怎么办) · [店铺与权限](#店铺与权限) · [ERP 工作台](#erp-桌面工作台)
 
 买家先在 Shopfront 按目的地筛选可售商品，比较不同商家的报价，再选择一家店铺结算。页面看到的商品价格、服务端确认的到岸总价和支付渠道确认的到账状态，分别由不同步骤产生。
 
@@ -506,6 +508,19 @@ flowchart TB
 - **商家申请**　经营成员通过 `POST /v1/erp/shop-apply` 提交申请，[ERP](MAPstore/services/shop_erp/api.py)校验成员后交由 Catalog 保存。管理员在 `/erp/store?tab=shops` 通过 `POST /v1/platform/shops/{tenant_id}/{action}` 执行[审核操作](MAPstore/services/shop_catalog/seller_api.py)。历史状态 `approved` 也可批准或驳回。若传入的 `expected_version` 过期，服务返回 409，刷新店铺后再决定是否操作。
 - **自营开店**　先调用 `POST /v1/platform/self-operated-stores` [创建租户并绑定成员](MAPstore/identity/admin_api.py)，保存返回的 `tenant_id`。再调用 `POST /v1/platform/shops/{tenant_id}/ensure-self` 确认店铺。第二步超时可以沿用同一个租户重试。自营店不走商家审核流程。
 - **追溯操作**　Catalog 和 Order 将变更与审计记录一起提交。`GET /v1/platform/audit?tenant_id=...` 汇总两端记录，任一上游不可用时返回 503。账号和成员授权变更另查 `GET /v1/platform/identity-audit`。
+
+### ERP 桌面工作台
+
+在 `/erp/login` 使用密码或邮箱验证码登录。账号通过 Commerce 身份校验后，[导航和全局搜索](MAPstore/webfront/apps/erp/src/components/Layout.tsx)只显示当前角色可用的功能。按 `Ctrl + K` 或 `⌘ K` 搜索，方向键选择，回车打开，`Esc` 关闭。侧栏折叠状态保存在当前浏览器中。
+
+| 要做的事 | 从哪里进入 | 注意事项 |
+| --- | --- | --- |
+| 处理经营待办 | [商户与自营工作台](MAPstore/webfront/apps/erp/src/pages/DashboardPage.tsx) `/erp/` | 从待发货、低库存、待上架和运输中订单进入对应工作区。销售趋势可切换近 7 日或 30 日，并展开每日金额。自营账号可从侧栏切换已获授权的商城。 |
+| 维护商品和规格 | [商品中心](MAPstore/webfront/apps/erp/src/pages/ProductsPage.tsx) `/erp/stock?tab=products` | 按商品名、分类、状态、供应商和低库存筛选。商品总数覆盖全部匹配结果，SKU、上架有货和低库存数量只统计当前页。展开经营明细可查看采购、销量与补货信息。 |
+| 查单与履约 | [店铺订单](MAPstore/webfront/apps/erp/src/pages/ShopOrdersPage.tsx) `/erp/orders?tab=orders` | 输入订单号或买家邮箱后按回车应用。修改关键词后，CSV 导出会暂停，直到应用或重置筛选。可逐包查看轨迹，关闭详情后焦点返回原操作。 |
+| 审核和平台管理 | [平台管理工作台](MAPstore/webfront/apps/erp/src/pages/PlatformDashboard.tsx) `/erp/` | 管理商家授权、商品与内容审核、客服、支付和提现。全平台订单页只读。管理账号不能进入店铺装修或执行店铺履约。 |
+
+**统计服务不可用时**　[经营统计](MAPstore/runtime/analytics_client.py)需要 Thor 分析服务。独立运行 Commerce 且没有配置该服务时，统计接口会返回 503。工作台保留可用的检查结果和业务入口，缺失指标显示为“—”。点击提示中的“重试”只会重新请求失败的数据源。
 
 ## 跨应用连接
 
@@ -688,6 +703,22 @@ Commerce 的开发回归覆盖页面交互、类型检查、构建和生产模�
 report_dir=$(mktemp -d)
 npm --prefix MAPstore/webfront run verify:development -- \
   --build-dir "$report_dir/static" --output "$report_dir/frontend.json"
+```
+
+**ERP 桌面浏览器回归**　上面的[六服务浏览器测试](integration/six_blocks/browser_check.mjs)通过真实登录和网关验证商家管理、账号隔离、侧栏、命令搜索及订单筛选。工作台和店铺订单页检查 1024、1280、1440、1920 像素四档桌面宽度。
+
+下面两项前端专项测试使用隔离的接口样例。[商品编辑](MAPstore/webfront/scripts/verify-product-integrity.cjs)检查默认列宽、批量选择、未保存操作和键盘焦点。[工作台与大屏](MAPstore/webfront/scripts/verify-operations-screen.mjs)检查销售图表、部分失败、重试和零值显示。第二项需先启动本地 ERP 预览。已安装 Playwright Chromium 时可省略 `SCREEN_UI_CHROME`。
+
+```bash
+# 终端一，在仓库根目录构建并预览
+npm --prefix MAPstore/webfront run build:erp
+npm --prefix MAPstore/webfront/apps/erp run preview -- --host 127.0.0.1 --port 4181 --strictPort
+
+# 终端二，在仓库根目录运行
+node MAPstore/webfront/scripts/verify-product-integrity.cjs
+SCREEN_UI_BASE=http://127.0.0.1:4181/erp \
+  SCREEN_UI_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  node MAPstore/webfront/scripts/verify-operations-screen.mjs
 ```
 
 **Shopfront 浏览器回归**　使用本机 Chrome 和独立测试网关。下面的例子假设网关位于 `127.0.0.1:8001`，Order 允许预览来源 `http://127.0.0.1:5180`。请按实际测试环境调整地址。测试会在独立浏览器上下文中保存分析偏好、加入购物车，不会提交订单或付款。

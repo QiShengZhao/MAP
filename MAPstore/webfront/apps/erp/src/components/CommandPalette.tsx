@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { CornerDownLeft, Search } from "lucide-react";
+import { WorkspaceIcon } from "./WorkspaceIcon";
 import { Button } from "@shop/shared";
 import { searchErpNavigation, type ErpNavItem } from "../navigation";
 
@@ -31,8 +33,9 @@ export function CommandPalette({ open, onClose, items }: CommandPaletteProps) {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
       if (event.key === "Tab") {
-        const controls = dialogRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled])');
+        const controls = dialogRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled]):not([tabindex="-1"])');
         if (controls?.length) {
           const first = controls[0], last = controls[controls.length - 1];
           if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
@@ -58,10 +61,10 @@ export function CommandPalette({ open, onClose, items }: CommandPaletteProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeIndex, matches, navigate, onClose, open]);
 
-  useEffect(() => { dialogRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }); }, [activeIndex]);
+  useEffect(() => { dialogRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" }); }, [activeIndex, query]);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-40 bg-black/30 px-4 pt-[12vh] backdrop-blur-sm" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-40 bg-slate-950/35 px-4 pt-[12vh] backdrop-blur-sm" onMouseDown={onClose}>
       <div
         ref={dialogRef}
         role="dialog"
@@ -70,16 +73,16 @@ export function CommandPalette({ open, onClose, items }: CommandPaletteProps) {
         className="mx-auto w-full max-w-2xl overflow-hidden rounded-2xl border border-border bg-white shadow-2xl"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center gap-3 border-b border-border px-4">
-          <span className="text-lg text-dim" aria-hidden>⌕</span>
+        <div className="flex items-center gap-3 border-b border-border px-4 focus-within:border-accent">
+          <Search size={19} className="text-dim" aria-hidden="true" />
           <input
             ref={inputRef}
             role="combobox" aria-expanded="true" aria-controls="erp-search-results" aria-autocomplete="list" aria-activedescendant={matches[activeIndex] ? `erp-search-option-${activeIndex}` : undefined}
             value={query}
             onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }}
-            placeholder="搜索业务功能，例如：商品导入、退款、发货…"
+            placeholder="搜索业务功能，如库存管理、发货、退款…"
             aria-label="搜索业务功能"
-            className="h-14 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-dim"
+            className="h-14 min-w-0 flex-1 focus-visible:!outline-none bg-transparent text-base outline-none placeholder:text-dim"
           />
           <kbd className="rounded border border-border px-1.5 py-0.5 text-[10px] text-dim">ESC</kbd>
         </div>
@@ -90,18 +93,18 @@ export function CommandPalette({ open, onClose, items }: CommandPaletteProps) {
             <button
               key={item.route}
               type="button"
-              id={`erp-search-option-${index}`} role="option"
+              id={`erp-search-option-${index}`} role="option" tabIndex={-1}
               aria-selected={index === activeIndex}
               className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left ${index === activeIndex ? "bg-accent/10 text-accent" : "hover:bg-surface"}`}
               onMouseEnter={() => setActiveIndex(index)}
               onClick={() => { navigate(item.route); onClose(); }}
             >
-              
+              <WorkspaceIcon route={item.route} />
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium">{item.label}</span>
-                <span className="block truncate text-xs text-dim">{item.description ?? item.label}</span>
+                <span className="mt-0.5 block truncate text-xs text-dim">{item.description ?? item.label}</span>
               </span>
-              <span className="text-xs text-dim">{item.section}</span>
+              {index === activeIndex ? <CornerDownLeft size={16} aria-hidden="true" /> : <span className="text-xs text-dim">{item.section}</span>}
             </button>
           ))}
         </div>

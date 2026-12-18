@@ -1,9 +1,6 @@
 import preset from "../../packages/shared/tailwind-preset.cjs";
 
-/**
- * ERP 专属覆盖：在共享暗色预设之上，覆写为 Apple 浅色设计 token。
- * 仅影响 ERP 应用，不影响 client / console。
- */
+// Theme overrides stay within the Commerce desktop workspace.
 /** @type {import('tailwindcss').Config} */
 export default {
   presets: [preset],
@@ -15,22 +12,22 @@ export default {
   theme: {
     extend: {
       colors: {
-        bg: "#f5f5f7",
+        bg: "#f4f6fa",
         panel: "#ffffff",
-        surface: "#f5f5f7", // hover / 选中态
-        border: "#e5e5ea",
-        text: "#1d1d1f",
-        dim: "#6e6e73",
-        accent: "#007aff",
-        ok: "#34c759",
-        warn: "#ff9f0a",
-        err: "#ff3b30",
-        purple: "#af52de",
-        bluegrey: "#8e8e93",
+        surface: "#f4f6fa", // hover / 选中态
+        border: "#dfe5ee",
+        text: "#17243a",
+        dim: "#596a82",
+        accent: "#245be5",
+        ok: "#087757",
+        warn: "#995000",
+        err: "#c12b3c",
+        purple: "#7350cc",
+        bluegrey: "#64748b",
       },
       boxShadow: {
-        // iOS 输入框聚焦外发光
-        focus: "0 0 0 4px rgba(0, 125, 250, 0.15)",
+        sm: "0 1px 3px rgba(23, 36, 58, 0.045)",
+        focus: "0 0 0 4px rgba(36, 91, 229, 0.15)",
       },
       keyframes: {
         "slide-in-right": {

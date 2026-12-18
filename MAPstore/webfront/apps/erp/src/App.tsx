@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from "react";
-import { Link, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { useCommerceAuth as useAuth } from "./commerceAuth";
 import { trackPageView } from "./lib/analytics";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
@@ -13,6 +13,7 @@ import { canEditOwnStorefront } from "./storefront/permissions";
 const SettingsPage = lazy(() => import("./pages/SettingsPage").then(({ SettingsPage }) => ({ default: SettingsPage })));
 const LoginPage = lazy(() => import("./pages/LoginPage").then(({ LoginPage }) => ({ default: LoginPage })));
 const OperationsScreen = lazy(() => import("./pages/OperationsScreen").then(m => ({ default: m.OperationsScreen })));
+const PlatformDashboard = lazy(() => import("./pages/PlatformDashboard").then(({ PlatformDashboard }) => ({ default: PlatformDashboard })));
 const DashboardPage = lazy(() => import("./pages/DashboardPage").then(({ DashboardPage }) => ({ default: DashboardPage })));
 const SourcingPage = lazy(() => import("./pages/SourcingPage").then(({ SourcingPage }) => ({ default: SourcingPage })));
 const StockPage = lazy(() => import("./pages/StockPage").then(({ StockPage }) => ({ default: StockPage })));
@@ -73,14 +74,7 @@ function RoleRoute({ permission }: { permission: string }) {
 
 function ErpHome() {
   const { isPlatformAdmin } = useAuth();
-  if (!isPlatformAdmin) return <DashboardPage />;
-  return <div className="space-y-6 p-6"><h1 className="text-2xl font-semibold">平台管理工作台</h1><p className="text-dim">审核商家商品、维护公共内容、查看全平台订单并处理平台客服。店铺经营请使用独立的自营或商户账号。</p><div className="grid gap-4 sm:grid-cols-2">{[
-    ["商家与自营商城", "/store?tab=shops"], ["Commerce 用户", "/store?tab=users"],
-    ["支付通道", "/store?tab=payments"], ["提现管理", "/store?tab=payouts"],
-    ["商品审核", "/stock?tab=review"], ["公共分类", "/stock?tab=categories"],
-    ["全平台订单", "/orders?tab=platform"], ["平台客服", "/customers?tab=support"],
-    ["公共内容", "/store?tab=content"],
-  ].map(([label, to]) => <Link key={to} to={to} className="rounded-xl border border-border bg-panel p-5 hover:border-accent">{label} →</Link>)}</div></div>;
+  return isPlatformAdmin ? <PlatformDashboard /> : <DashboardPage />;
 }
 
 export function App() {

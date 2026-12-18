@@ -28,3 +28,7 @@ assert(erpSearchEntries('owner').some(item => item.route === '/logistics?tab=doc
 assert(!erpSearchEntries('viewer').some(item => item.route.includes('integrations') || item.permission === 'platform.commerce'));
 assert.equal(searchErpNavigation('贸易单据', erpSearchEntries('owner')).filter(item => item.route.endsWith('tab=documents')).length, 1);
 console.log('12 workspaces, nested search, compatibility paths and viewer/platform tab permissions verified');
+assert.equal(searchErpNavigation('库存管理', erpSearchEntries('owner'))[0].route, '/stock?tab=inventory');
+assert.equal(searchErpNavigation('发货', erpSearchEntries('owner'))[0].route, '/logistics');
+assert.equal(searchErpNavigation('商品审核', erpSearchEntries('owner')).length, 0);
+assert.equal(searchErpNavigation('商品审核', erpSearchEntries('member', true))[0].route, '/stock?tab=review');

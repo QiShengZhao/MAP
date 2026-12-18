@@ -27,7 +27,7 @@ export function StorePage() {
     { key: "profile", label: "店铺资料与入驻", content: <ShopProfilePage /> },
     { key: "channels", label: "销售渠道", content: <ChannelsPage /> },
     { key: "settlement", label: "结算中心", content: <SettlementPage /> },
-    ...(canEditOwnStorefront(session) ? [{ key: "design", label: "店铺装修", content: <StorefrontEditorPage /> }] : []),
+    ...(canEditOwnStorefront(session) ? [{ key: "design", label: "店铺装修", description: "编辑店铺页面，预览买家端的桌面和移动布局", content: <StorefrontEditorPage /> }] : []),
     { key: "content", label: "商城公告与页面", platformOnly: true, content: <CommerceContentPage /> },
     { key: "merchant-articles", label: "商家文章", content: <MerchantContentGovernancePage /> },
     { key: "articles", label: "平台文章审核", platformOnly: true, content: <PlatformContentGovernancePage /> },

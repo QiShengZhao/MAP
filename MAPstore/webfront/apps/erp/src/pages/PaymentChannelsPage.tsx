@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, Card, EmptyState, Spinner, adminApi, type PaymentChannel } from "@shop/shared";
+import { ApiClientError, Button, Card, EmptyState, Spinner, commerceFinanceApi, type PaymentChannel } from "@shop/shared";
 import { useCommerceAuth } from "../commerceAuth";
 import { QueryError } from "../components/QueryError";
 
@@ -17,7 +17,7 @@ const emptyForm = {
 
 export function PaymentChannelsPage() {
   const { api, isPlatformAdmin } = useCommerceAuth();
-  const admin = adminApi(api);
+  const admin = commerceFinanceApi(api);
   const qc = useQueryClient();
   const [err, setErr] = useState("");
   const [editing, setEditing] = useState<string | "new" | null>(null);

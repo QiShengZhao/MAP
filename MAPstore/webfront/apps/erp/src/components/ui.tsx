@@ -1,7 +1,10 @@
 // ERP 通用 UI 组件体系：Card / PageHeader / Stat / Badge / Table(状态化) /
 // Modal / Toast / Loading / Empty / ErrorBox —— 统一产品级交互，消除"架子感"。
-import { cloneElement, isValidElement, useId, createContext, useCallback, useContext, useEffect, useState } from "react";
+import { cloneElement, isValidElement, useId, useRef, createContext, useCallback, useContext, useLayoutEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
+import { X } from "lucide-react";
 import { Button, StatusPanel } from "@shop/shared";
 
 /* ---------------- Toast ---------------- */
@@ -17,20 +20,25 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setItems((p) => [...p, { id, kind, text }]);
     setTimeout(() => setItems((p) => p.filter((i) => i.id !== id)), 3200);
   }, []);
+  const notices = (
+    <div className="pointer-events-none fixed right-4 top-4 z-50 flex w-80 flex-col gap-2">
+      {items.map((i) => (
+        <div key={i.id} role={i.kind === "err" ? "alert" : "status"}
+          className={`pointer-events-auto rounded-xl border px-4 py-3 text-sm shadow-lg backdrop-blur-xl ${
+            i.kind === "ok"
+              ? "border-ok/25 bg-white/85 text-ok"
+              : "border-err/25 bg-white/85 text-err"}`}>
+          {i.text}
+        </div>
+      ))}
+    </div>
+  );
+  // Native dialogs render above the document, including notifications.
+  const drawer = items.length ? document.querySelector("dialog[open]") : null;
   return (
     <ToastCtx.Provider value={{ ok: (t) => push("ok", t), err: (t) => push("err", t) }}>
       {children}
-      <div className="pointer-events-none fixed right-4 top-4 z-50 flex w-80 flex-col gap-2">
-        {items.map((i) => (
-          <div key={i.id}
-            className={`pointer-events-auto rounded-xl border px-4 py-3 text-sm shadow-lg backdrop-blur-xl ${
-              i.kind === "ok"
-                ? "border-ok/25 bg-white/85 text-ok"
-                : "border-err/25 bg-white/85 text-err"}`}>
-            {i.text}
-          </div>
-        ))}
-      </div>
+      {drawer ? createPortal(notices, drawer) : notices}
     </ToastCtx.Provider>
   );
 }
@@ -43,15 +51,15 @@ export function Card({ title, desc, actions, children, className = "", bodyClass
   return (
     <section className={`rounded-xl border border-border bg-panel shadow-sm ${className}`}>
       {(title || actions) && (
-        <header className="flex items-center justify-between px-5 py-4">
+        <header className="flex items-center justify-between gap-3 px-5 py-4">
           <div>
-            <h2 className="text-sm font-semibold">{title}</h2>
+            {title && <h2 className="text-[15px] font-semibold">{title}</h2>}
             {desc && <p className="mt-0.5 text-xs text-dim">{desc}</p>}
           </div>
-          {actions && <div className="flex gap-2">{actions}</div>}
+          {actions && <div className="flex flex-wrap items-center justify-end gap-2">{actions}</div>}
         </header>
       )}
-      <div className={`px-5 pb-5 pt-1 ${bodyClass}`}>{children}</div>
+      <div className={bodyClass || (title || actions ? "px-5 pb-5 pt-1" : "p-5")}>{children}</div>
     </section>
   );
 }
@@ -61,12 +69,12 @@ export function PageHeader({ title, desc, actions }: {
 }) {
   // Workspaces own navigation; page headers stay in the content flow.
   return (
-    <div className="mb-5 flex items-start justify-between gap-5 border-b border-border/70 pb-5">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-        {desc && <p className="mt-0.5 text-sm text-dim">{desc}</p>}
+        <h1 className="text-[22px] font-semibold leading-8 tracking-tight">{title}</h1>
+        {desc && <p className="mt-1 text-[13px] text-dim">{desc}</p>}
       </div>
-      {actions && <div className="flex w-full flex-wrap gap-2 sm:w-auto">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -94,19 +102,19 @@ export function Stat({ label, value, sub, to, trend }: {
     </>
   );
   const cls = "block rounded-xl border border-border bg-panel p-4 transition hover:border-accent/50 hover:shadow-sm";
-  return to ? <a href={to} className={cls}>{inner}</a> : <div className={cls}>{inner}</div>;
+  return to ? <Link to={to} className={cls}>{inner}</Link> : <div className={cls}>{inner}</div>;
 }
 
 export function Badge({ tone = "neutral", children }: {
   tone?: "accent" | "err" | "warn" | "neutral"; children: ReactNode;
 }) {
   const map = {
-    accent: "bg-accent/15 text-accent",
-    err: "bg-err/15 text-err",
-    warn: "bg-yellow-500/15 text-yellow-500",
+    accent: "bg-blue-50 text-blue-700",
+    err: "bg-rose-50 text-err",
+    warn: "bg-amber-50 text-amber-800",
     neutral: "bg-surface text-dim",
   };
-  return <span className={`rounded-full px-2 py-0.5 text-xs ${map[tone]}`}>{children}</span>;
+  return <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-medium ${map[tone]}`}>{children}</span>;
 }
 
 export function statusTone(s: string): "accent" | "err" | "warn" | "neutral" {
@@ -123,7 +131,7 @@ export function Loading({ label = "加载中…" }: { label?: string }) {
 }
 
 export function Empty({ label = "暂无数据" }: { label?: string }) {
-  return <StatusPanel status="empty" title={label} />;
+  return <StatusPanel status="empty" title={label} description="" />;
 }
 
 export function ErrorBox({ msg, onRetry }: { msg: string; onRetry?: () => void }) {
@@ -137,7 +145,7 @@ export interface Col<T> {
   render?: (row: T, index: number) => ReactNode;
   width?: string;
   className?: string;
-  /** 操作列：默认隐藏，悬停该行时淡出（减少视觉噪点） */
+  /** 操作列保持可见，避免依赖鼠标悬停。 */
   action?: boolean;
 }
 
@@ -152,7 +160,6 @@ export function Table<T>({ cols, rows, loading, error, empty, onRetry, rowKey, o
   onRowClick?: (row: T, index: number) => void;
 }) {
   return (
-    // 横向滚动条已全局隐藏，窄屏自适应；触控板仍可横滑
     <div className="overflow-x-auto rounded-xl border border-border bg-panel shadow-sm">
       {loading ? (
         <Loading />
@@ -161,11 +168,11 @@ export function Table<T>({ cols, rows, loading, error, empty, onRetry, rowKey, o
       ) : rows.length === 0 ? (
         <Empty label={empty} />
       ) : (
-        <table className="w-full text-sm">
+        <table className="w-full text-[13px]">
           <thead>
             <tr>
               {cols.map((c) => (
-                <th key={c.key} className={`px-4 py-3 text-left first:rounded-tl-xl last:rounded-tr-xl ${c.width ? `w-[${c.width}]` : ""} ${c.className ?? ""}`}>
+                <th key={c.key} scope="col" style={{ width: c.width }} className={`px-2 py-3 text-left xl:px-4 ${c.className ?? ""}`}>
                   {c.label}
                 </th>
               ))}
@@ -176,7 +183,7 @@ export function Table<T>({ cols, rows, loading, error, empty, onRetry, rowKey, o
               <tr key={rowKey(r, idx)} onClick={onRowClick ? () => onRowClick(r, idx) : undefined}
                 className={`border-t border-border/60 ${onRowClick ? "cursor-pointer transition-colors hover:bg-surface" : ""}`}>
                 {cols.map((c) => (
-                  <td key={c.key} className={`px-4 py-3 align-middle ${c.className ?? ""}`}>
+                  <td key={c.key} className={`px-2 py-3 align-middle xl:px-4 ${c.className ?? ""}`}>
                     {c.action ? (
                       <span className="row-actions">{c.render ? c.render(r, idx) : String((r as Record<string, unknown>)[c.key] ?? "—")}</span>
                     ) : c.render ? (
@@ -214,7 +221,7 @@ export function Pagination({ page, pageSize, total, onPage }: {
         {lo > 1 && <button className="min-w-[32px] rounded px-2 py-1 hover:bg-surface" onClick={() => go(1)}>1</button>}
         {lo > 2 && <span className="px-1">…</span>}
         {nums.map((n) => (
-          <button key={n} onClick={() => go(n)}
+          <button key={n} aria-current={n === page ? "page" : undefined} onClick={() => go(n)}
             className={`min-w-[32px] rounded px-2 py-1 ${n === page ? "bg-accent text-white" : "hover:bg-surface"}`}>{n}</button>
         ))}
         {hi < pages - 1 && <span className="px-1">…</span>}
@@ -228,35 +235,41 @@ export function Pagination({ page, pageSize, total, onPage }: {
 export interface PageState { page: number; pageSize: number }
 export const INIT_PAGE: PageState = { page: 1, pageSize: 20 };
 
-/* ---------------- Slide-over 弹窗（右侧推出 + 毛玻璃） ---------------- */
+/* ---------------- 右侧对话框 ---------------- */
 export function Modal({ open, onClose, title, children, width = "max-w-lg" }: {
   open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; width?: string;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [open, onClose]);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!open || !node) return;
+    const opener = document.activeElement;
+    node.showModal();
+    return () => {
+      node.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-30 animate-fade-in bg-black/40" onClick={onClose}>
-      <div className={`absolute inset-y-0 right-0 flex w-full max-h-full animate-slide-in-right flex-col rounded-l-[20px] border border-border/60 bg-white/85 shadow-2xl backdrop-blur-2xl ${width}`}
-        onClick={(e) => e.stopPropagation()}>
-        <header className="flex shrink-0 items-center justify-between px-6 py-4">
-          <h2 className="text-base font-semibold tracking-tight">{title}</h2>
-          <button onClick={onClose} className="flex h-7 w-7 items-center justify-center rounded-full text-dim transition-colors hover:bg-surface hover:text-text">✕</button>
+    <dialog ref={dialog} aria-labelledby={heading} onCancel={event => { event.preventDefault(); onClose(); }}
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none animate-fade-in bg-transparent text-text backdrop:bg-slate-950/35"
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className={`absolute inset-y-0 right-0 flex w-full max-h-full animate-slide-in-right flex-col rounded-l-2xl border-l border-border bg-panel shadow-2xl ${width}`}>
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-6 py-4">
+          <h2 id={heading} className="text-base font-semibold tracking-tight">{title}</h2>
+          <button type="button" aria-label="关闭" onClick={onClose} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-surface hover:text-text"><X size={18} aria-hidden="true" /></button>
         </header>
-        <div className="flex-1 overflow-y-auto px-6 pb-6">{children}</div>
+        <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
       </div>
-    </div>
+    </dialog>
   );
 }
 
 /* ---------------- 表单辅助 ---------------- */
-// 极浅灰全边框 + iOS 聚焦外发光
-export const inputCls = "w-full rounded-lg border border-border bg-white px-3 py-2 text-sm text-text outline-none transition-shadow placeholder:text-dim/70 focus:border-accent focus:shadow-focus";
-export const selectCls = "rounded-lg border border-border bg-white px-2 py-2 text-sm text-text outline-none transition-shadow focus:border-accent focus:shadow-focus";
+export const inputCls = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-text outline-none transition-shadow placeholder:text-slate-500 focus:border-accent focus:shadow-focus";
+export const selectCls = "rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm text-text outline-none transition-shadow focus:border-accent focus:shadow-focus";
 
 export function Field({ label, children, className = "mb-3" }: {
   label: string; children: ReactNode; className?: string;

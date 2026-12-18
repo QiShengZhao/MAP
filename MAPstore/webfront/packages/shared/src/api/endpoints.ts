@@ -254,25 +254,8 @@ export function adminApi(api: ApiClient) {
       api.post<{ ok: boolean; status: string }>(`/v1/platform/shops/${tenantId}/suspend`, {}),
     resumeShop: (tenantId: string) =>
       api.post<{ ok: boolean; status: string }>(`/v1/platform/shops/${tenantId}/resume`, {}),
-    // 商家结算与提现（平台管理端）
-    listPayouts: (params?: { status?: string; tenant_id?: string; page?: number; page_size?: number }) =>
-      api.get<PayoutList>("/v1/platform/payouts", params),
-    settlePayout: (payoutId: string, body: { approve: boolean; admin_note?: string }) =>
-      api.post<{ ok: boolean; payout: SellerPayoutRow }>(`/v1/platform/payouts/${payoutId}/settle`, body),
-    shopSettlement: (tenantId: string) =>
-      api.get<AdminShopSettlement>(`/v1/platform/shops/${tenantId}/settlement`),
     ...platformCommerceApi(api),
-    // 支付通道（平台管理端配置收单，密钥加密入库）
-    listPaymentChannels: () =>
-      api.get<PaymentChannelList>("/v1/platform/payment-channels"),
-    createPaymentChannel: (body: Record<string, unknown>) =>
-      api.post<PaymentChannel>("/v1/platform/payment-channels", body),
-    updatePaymentChannel: (provider: string, body: Record<string, unknown>) =>
-      api.put<PaymentChannel>(`/v1/platform/payment-channels/${provider}`, body),
-    deletePaymentChannel: (provider: string) =>
-      api.del<{ ok: boolean }>(`/v1/platform/payment-channels/${provider}`),
-    probePaymentChannel: (provider: string) =>
-      api.post<PaymentChannel>(`/v1/platform/payment-channels/${provider}/probe`, {}),
+    ...commerceFinanceApi(api),
 
     // 标注任务（3B5-2，backend/app/api/routes_annotation.py，padm 鉴权；
     // tenant_id 惯例同 routes_eval：留空即落 PLATFORM 库的跨租户桶，见该
@@ -357,4 +340,28 @@ export function adminApi(api: ApiClient) {
 }
 
 export type UserApi = ReturnType<typeof userApi>;
+/** ERP finance pages only need these Commerce routes. */
+export function commerceFinanceApi(api: ApiClient) {
+  return {
+    // 商家结算与提现（平台管理端）
+    listPayouts: (params?: { status?: string; tenant_id?: string; page?: number; page_size?: number }) =>
+      api.get<PayoutList>("/v1/platform/payouts", params),
+    settlePayout: (payoutId: string, body: { approve: boolean; admin_note?: string }) =>
+      api.post<{ ok: boolean; payout: SellerPayoutRow }>(`/v1/platform/payouts/${payoutId}/settle`, body),
+    shopSettlement: (tenantId: string) =>
+      api.get<AdminShopSettlement>(`/v1/platform/shops/${tenantId}/settlement`),
+    // 支付通道（平台管理端配置收单，密钥加密入库）
+    listPaymentChannels: () =>
+      api.get<PaymentChannelList>("/v1/platform/payment-channels"),
+    createPaymentChannel: (body: Record<string, unknown>) =>
+      api.post<PaymentChannel>("/v1/platform/payment-channels", body),
+    updatePaymentChannel: (provider: string, body: Record<string, unknown>) =>
+      api.put<PaymentChannel>(`/v1/platform/payment-channels/${provider}`, body),
+    deletePaymentChannel: (provider: string) =>
+      api.del<{ ok: boolean }>(`/v1/platform/payment-channels/${provider}`),
+    probePaymentChannel: (provider: string) =>
+      api.post<PaymentChannel>(`/v1/platform/payment-channels/${provider}/probe`, {}),
+  };
+}
+
 export type AdminApi = ReturnType<typeof adminApi>;

@@ -12,6 +12,17 @@ assert.notEqual(origin.port, "8000");
 const browser = await chromium.launch({ headless: true, channel: "chrome" });
 const evidence = { manager: false, merchant: false, shopfront: false, externalProviders: "not tested" };
 
+async function checkDesktopLayout(page) {
+  const original = page.viewportSize();
+  for (const [width, height] of [[1024, 720], [1280, 800], [1440, 920], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    const overflow = await page.locator("#erp-main").evaluate(main =>
+      Math.max(document.documentElement.scrollWidth - innerWidth, main.scrollWidth - main.clientWidth));
+    assert(overflow <= 1, `ERP content overflow at ${width}px on ${page.url()}`);
+  }
+  await page.setViewportSize(original);
+}
+
 async function login(page, email) {
   await page.goto(`${baseUrl}/erp/login`, { waitUntil: "domcontentloaded" });
   await page.getByLabel("邮箱", { exact: true }).fill(email);
@@ -25,8 +36,11 @@ try {
   const manager = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await manager.newPage();
   await login(page, "manager@example.com");
+  await page.getByRole("heading", { name: "平台管理工作台" }).waitFor();
+  await checkDesktopLayout(page);
+  assert.equal(await page.locator('#erp-main a[href*="tab=products"]').count(), 0);
   const listed = page.waitForResponse(response => new URL(response.url()).pathname === "/v1/platform/shops" && response.status() === 200);
-  await page.goto(`${baseUrl}/erp/store?tab=shops`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("navigation", { name: "平台常用功能" }).getByRole("link", { name: /商家与自营商城/ }).click();
   await listed;
   await page.getByRole("heading", { name: "商家与自营商城", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "店铺装修", exact: true }).count(), 0);
@@ -62,6 +76,31 @@ try {
   const merchant = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const merchantPage = await merchant.newPage();
   await login(merchantPage, "merchant@example.com");
+  await merchantPage.getByRole("heading", { name: "经营工作台" }).waitFor();
+  await checkDesktopLayout(merchantPage);
+  const tasks = merchantPage.getByRole("region", { name: "经营待办" });
+  assert.equal(await tasks.getByRole("link", { name: /低库存预警/ }).getAttribute("href"), "/erp/stock?tab=inventory");
+  await merchantPage.getByRole("button", { name: "收起侧边栏" }).click();
+  await merchantPage.reload();
+  await merchantPage.getByRole("button", { name: "展开侧边栏" }).click();
+  await merchantPage.keyboard.press("Control+k");
+  const search = merchantPage.getByRole("combobox", { name: "搜索业务功能" });
+  await search.fill("商品审核");
+  await merchantPage.getByText("没有可访问的页面或动作", { exact: true }).waitFor();
+  await search.fill("店铺订单");
+  await search.press("Enter");
+  await merchantPage.waitForURL(`${baseUrl}/erp/orders?tab=orders`);
+  await merchantPage.getByRole("heading", { name: "商城订单" }).waitFor();
+  await checkDesktopLayout(merchantPage);
+  const query = merchantPage.getByRole("searchbox", { name: "订单号或买家邮箱" });
+  await query.fill("NO-SUCH-FIXTURE-ORDER");
+  const download = merchantPage.getByRole("button", { name: "导出当前筛选 CSV" });
+  assert(await download.isDisabled(), "unsubmitted filters cannot export old results");
+  await query.press("Enter");
+  await merchantPage.getByText(/没有匹配的订单/).waitFor();
+  await merchantPage.getByRole("button", { name: "重置", exact: true }).click();
+  assert.equal(await query.inputValue(), "");
+  assert(await download.isEnabled());
   const profile = merchantPage.waitForResponse(response => new URL(response.url()).pathname === "/v1/erp/shop-profile" && response.status() === 200);
   await merchantPage.goto(`${baseUrl}/erp/store?tab=profile`, { waitUntil: "domcontentloaded" });
   await profile;

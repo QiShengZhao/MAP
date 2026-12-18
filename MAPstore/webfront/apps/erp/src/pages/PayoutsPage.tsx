@@ -6,7 +6,7 @@ import {
   Button,
   EmptyState,
   Spinner,
-  adminApi,
+  commerceFinanceApi,
   type SellerPayoutRow,
 } from "@shop/shared";
 import { useCommerceAuth } from "../commerceAuth";
@@ -24,7 +24,7 @@ const PAGE_SIZE = 100;
 
 export function PayoutsPage() {
   const { api, isPlatformAdmin } = useCommerceAuth();
-  const admin = adminApi(api);
+  const admin = commerceFinanceApi(api);
   const qc = useQueryClient();
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);

@@ -190,16 +190,22 @@ async def erp_entry():
     return RedirectResponse("/erp/")
 
 
+def _erp_static_headers(target: Path) -> dict[str, str]:
+    # A cached SPA entry can reference chunks removed by a newer build.
+    return {"Cache-Control": "no-cache"} if target.name == "index.html" else {}
+
+
 @app.get("/erp/{rest:path}", include_in_schema=False)
 async def erp_spa(rest: str):
-    return FileResponse(_erp_static_file(rest))
+    target = _erp_static_file(rest)
+    return FileResponse(target, headers=_erp_static_headers(target))
 
 
 @app.head("/erp/{rest:path}", include_in_schema=False)
 async def erp_spa_head(rest: str):
     target = _erp_static_file(rest)
     media_type, _ = mimetypes.guess_type(target.name)
-    headers = {"Content-Length": str(target.stat().st_size)}
+    headers = {**_erp_static_headers(target), "Content-Length": str(target.stat().st_size)}
     if media_type:
         headers["Content-Type"] = media_type
     return Response(status_code=200, headers=headers)
