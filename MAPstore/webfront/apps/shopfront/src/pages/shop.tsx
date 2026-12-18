@@ -5,7 +5,7 @@ import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
-import { STOREFRONT_MARKETS } from "@/i18n/markets";
+import { localizedMarkets } from "@/i18n/markets";
 import { useCart } from "@/state/cart";
 import { useCartSeller } from "@/state/cart-seller";
 import { CartGroupHeading, CartLines } from "@/components/cart-lines";
@@ -164,8 +164,7 @@ export function ShopPage() {
   const { t } = useI18n();
   useSeo({
     title: t("nav.shop"),
-    description:
-      "Browse the MAP Shop catalog in 22 languages — supported destinations, tracked delivery, and import charges are confirmed at checkout.",
+    description: t("seo.desc"),
   });
   const [params] = useSearchParams();
   const { data, isLoading, isError, refetch } = useMarketplaceProducts(catalogParams(params));
@@ -200,8 +199,7 @@ export function CategoryPage() {
   const childCategories = (cats ?? []).filter((category) => category.parent_id === cat?.id);
   useSeo({
     title: cat?.name ?? t("nav.shop"),
-    description:
-      cat?.description ?? `Shop ${cat?.name ?? "products"} on MAP Shop — destination availability and import charges are disclosed at checkout.`,
+    description: cat?.description ?? t("seo.desc"),
     jsonLd: buildBreadcrumbLd([
       { label: t("nav.home"), to: "/" },
       { label: t("nav.shop"), to: "/shop" },
@@ -486,7 +484,7 @@ export function ProductPage() {
           {p.sale_policy?.kind && p.sale_policy.kind !== 'physical' && <div className="mt-5 space-y-3 rounded-xl border border-line p-4">
             <p className="font-medium">{t(`sale.${p.sale_policy.kind}`)}</p>
             {p.sale_policy.production_days ? <p>{t('sale.productionDays', {days:p.sale_policy.production_days})}</p> : null}
-            {p.sale_policy.dispatch_by && <p>{t('sale.dispatchBy', {date:new Date(p.sale_policy.dispatch_by).toLocaleDateString()})}</p>}
+            {p.sale_policy.dispatch_by && <p>{t("sale.dispatchBy", { date: new Date(p.sale_policy.dispatch_by).toLocaleDateString(lang) })}</p>}
             {p.sale_policy.kind === 'subscription' && <p>{t('sale.recurring', {count:p.sale_policy.interval_count || 1, interval:t(`sale.${p.sale_policy.interval || 'month'}`)})}</p>}
             {(p.sale_policy.custom_fields || []).map(field => <label key={field.key} className="block text-sm">{field.label}{field.required ? ' *' : ''}
               {field.kind === 'choice' ? <select className="mt-1 w-full rounded-lg border border-line p-2" value={customization[field.key] || ''} onChange={e=>setCustomization({...customization,[field.key]:e.target.value})}><option value="">—</option>{field.choices.map(c=><option key={c}>{c}</option>)}</select>
@@ -636,10 +634,10 @@ export function ProductPage() {
           <div className="mt-4 space-y-3">
             {qa.questions.map((question) => (
               <article key={question.id} className="card-surface p-4">
-                <p className="font-medium text-ink">Q: {question.question}</p>
+                <h3 className="font-medium text-ink">{question.question}</h3>
                 {question.answers.map((answer) => (
                   <p key={answer.id} className="mt-2 text-sm text-ink-dim">
-                    A: {answer.body}
+                    {answer.body}
                   </p>
                 ))}
               </article>
@@ -659,6 +657,7 @@ function AskQuestion({ productId, shop, mutation }: {
   shop: string;
   mutation: ReturnType<typeof useAskProductQuestion>;
 }) {
+  const { t } = useI18n();
   const { isLoggedIn } = useSession();
   const [question, setQuestion] = useState("");
   if (!isLoggedIn) return null;
@@ -670,16 +669,16 @@ function AskQuestion({ productId, shop, mutation }: {
       mutation.mutate({ product_id: productId, question: value, shop: shop || undefined });
       setQuestion("");
     }}>
-      <p className="font-medium text-ink">我要提问</p>
+      <label className="font-medium text-ink" htmlFor="product-question">{t("product.askTitle")}</label>
       <div className="mt-3 flex gap-2">
-        <input className="input min-w-0 flex-1" value={question}
+        <input id="product-question" className="input min-w-0 flex-1" value={question}
           onChange={(event) => setQuestion(event.target.value)}
-          placeholder="问问尺寸、材质或配送问题" maxLength={1000} />
+          placeholder={t("product.askHint")} maxLength={1000} />
         <button className="btn-primary" disabled={mutation.isPending || !question.trim()}>
-          {mutation.isPending ? "提交中…" : "提问"}
+          {mutation.isPending ? t("product.asking") : t("product.ask")}
         </button>
       </div>
-      {mutation.isSuccess && <p className="mt-2 text-xs text-success">问题已提交审核。</p>}
+      {mutation.isSuccess && <p className="mt-2 text-xs text-success" role="status">{t("product.asked")}</p>}
       {mutation.isError && <p className="mt-2 text-xs text-err">{(mutation.error as Error).message}</p>}
     </form>
   );
@@ -741,7 +740,7 @@ function WriteReview({ productId }: { productId: string }) {
       </div>
       <input className="input" maxLength={128} placeholder={t("product.reviewTitle")} value={title} onChange={(e) => setTitle(e.target.value)} />
       <textarea className="input min-h-24" maxLength={2000} placeholder={t("product.reviewBody")} value={body} onChange={(e) => setBody(e.target.value)} />
-      <input className="input" maxLength={2048} placeholder="图片链接，英文逗号分隔" value={photoUrls} onChange={(e) => setPhotoUrls(e.target.value)} />
+      <input className="input" maxLength={2048} aria-label={t("product.photoUrls")} placeholder={t("product.photoUrls")} value={photoUrls} onChange={(e) => setPhotoUrls(e.target.value)} />
       <button className="btn-primary" disabled={create.isPending}>{t("product.submitReview")}</button>
       {create.isError && <p className="text-sm text-err">{(create.error as Error).message}</p>}
     </form>
@@ -981,7 +980,7 @@ export function CheckoutPage() {
     retry: false,
   });
   const allDigital = items.length > 0 && items.every(i => ["digital","subscription"].includes(i.sale_policy?.kind || ""));
-  const checkoutMarkets = STOREFRONT_MARKETS;
+  const checkoutMarkets = localizedMarkets(lang);
   const quote = useShippingQuote({
     country,
     shop: shop || undefined,
@@ -1524,12 +1523,16 @@ export function CheckoutPage() {
 }
 
 function searchEvidence(product: Product, query: string, lang: string, t: (key: string, vars?: Record<string, any>) => string) {
-  const terms = query.toLocaleLowerCase().split(/\s+/).map((term) => term.replace(/[^\p{L}\p{N}-]/gu, "")).filter((term) => term.length > 1);
+  const terms = query.toLocaleLowerCase(lang).split(/\s+/).map((term) => term.replace(/[^\p{L}\p{N}-]/gu, "")).filter((term) => term.length > 1);
   const name = product.name || "";
   const description = product.description || "";
-  const nameHit = terms.some((term) => name.toLocaleLowerCase().includes(term));
-  const descriptionHit = !nameHit && terms.some((term) => description.toLocaleLowerCase().includes(term));
-  const tagHit = !nameHit && !descriptionHit && (product.tags ?? []).find((tag) => terms.some((term) => tag.toLocaleLowerCase().includes(term)));
+  const matches = (value: string) => {
+    const lower = value.toLocaleLowerCase(lang);
+    return terms.some((term) => lower.includes(term));
+  };
+  const nameHit = matches(name);
+  const descriptionHit = !nameHit && matches(description);
+  const tagHit = !nameHit && !descriptionHit && (product.tags ?? []).find(matches);
   const reason = nameHit
     ? t("search.reasonName", { value: name })
     : descriptionHit
@@ -1593,7 +1596,7 @@ export function SearchPage() {
   const { isLoggedIn } = useSession();
   const serverSearches = useSavedSearches();
   const savedActions = useSavedSearchMutations();
-  const [saveError, setSaveError] = useState("");
+  const [saveError, setSaveError] = useState(false);
   const savedParams = new URLSearchParams(params); savedParams.delete("page");
   const savedQuery = normalizeSavedSearch(savedParams.toString(), country);
   const searches = isLoggedIn ? serverSearches.searches : localSearches;
@@ -1633,7 +1636,7 @@ export function SearchPage() {
   };
   const clearSearchFilters = () => setParams(withoutCatalogFilters(params));
   const toggleSavedSearch = async () => {
-    setSaveError("");
+    setSaveError(false);
     try {
       if (isLoggedIn) {
         const current = searches.find(item => item.search === savedQuery);
@@ -1642,7 +1645,7 @@ export function SearchPage() {
       } else if (saved) shoppingStore.removeSearch(savedQuery);
       else shoppingStore.saveSearch({ query: q, search: savedQuery });
     } catch {
-      setSaveError(lang.startsWith("zh") ? "无法确认账号保存状态，搜索未改变。" : "Could not update the account saved search; nothing changed.");
+      setSaveError(true);
     }
   };
   const saveLabel = t(saved ? "market.removeSearch" : "market.saveSearch");
@@ -1658,7 +1661,7 @@ export function SearchPage() {
           <span>{saveLabel}</span>
         </button>
       )} />
-      {saveError && <p className="text-sm text-err" role="alert">{saveError}</p>}
+      {saveError && <p className="text-sm text-err" role="alert">{t("market.savedFailed")}</p>}
       <MarketplaceControls data={data} category={params.has("category")} />
       {(intent.conditions.length > 0 || undoStack.length > 0) && (
         <section className="catalog-intent" aria-label={t("search.intentTitle")}>
@@ -1841,7 +1844,7 @@ function OrderActionButton({ label, busy, onClick }: { label: string; busy: bool
 
 export function OrderDetailPage() {
   const { orderId } = useParams();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { isLoggedIn } = useSession();
   const queryClient = useQueryClient();
   const [action, setAction] = useState("");
@@ -1901,10 +1904,12 @@ export function OrderDetailPage() {
     return <Container className="py-12"><EmptyState title={t("order.notFound")}><Link to="/orders" className="btn-primary mt-4">{t("account.orders")}</Link></EmptyState></Container>;
   }
   const detail: OrderDetail = order.data;
-  const localized = (key: string, fallback: string) => {
-    const value = t(key);
-    return value === key ? fallback : value;
-  };
+  const chargeLabels = [
+    ["shipping", t("order.shipping")],
+    ["tax", t("order.tax")],
+    ["duty", t("fees.duty")],
+    ["brokerage", t("fees.brokerage")],
+  ] as const;
   const canCancel = detail.status === "pending_payment";
   const canRefund = REFUNDABLE_ORDER_STATUSES.has(detail.status) && detail.refund_request !== "pending";
   const canCancelRefund = detail.refund_request === "pending";
@@ -1933,12 +1938,11 @@ export function OrderDetailPage() {
           </ul>
           <div className="mt-4 space-y-2 border-t border-line pt-4 text-sm">
             {detail.subtotal_cents != null && <div className="flex justify-between"><span>{t("order.subtotal")}</span><span>{money(detail.subtotal_cents, detail.currency)}</span></div>}
-            {(["shipping", "tax", "duty", "brokerage"] as const).map((key) => {
+            {chargeLabels.map(([key, label]) => {
               const charge = detail.charges?.[key];
               if (!charge) return null;
-              const label = key === "shipping" ? t("order.shipping") : key[0].toUpperCase() + key.slice(1);
               const amount = charge.status === "confirmed" && charge.amount_cents != null
-                ? money(charge.amount_cents, charge.currency || detail.currency) : "Not quoted";
+                ? money(charge.amount_cents, charge.currency || detail.currency) : t("offers.notQuoted");
               return <div key={key} className="border-b border-line pb-2" data-charge-status={charge.status} data-charge-source={charge.source} data-charge-currency={charge.currency}>
                 <div className="flex justify-between"><span>{label}</span><span>{amount}</span></div>
                 <div className="mt-1 text-[11px] text-ink-faint">{charge.status} · {charge.source} · {charge.currency}</div>
@@ -1957,14 +1961,14 @@ export function OrderDetailPage() {
             const exceptionEvent = shipment.events.find((event) => /exception|failed|delay|returned/i.test(event.description || ""));
             const exceptionReason = exceptionEvent?.description || (/exception|failed|returned/i.test(shipment.status) ? shipment.events[0]?.description : "");
             return <article key={shipment.id} className="rounded-xl border border-line p-3 text-sm" data-testid="order-shipment" data-shipment-status={shipment.status}>
-              <p className="font-medium text-ink">Package {shipmentIndex + 1} · {shipment.carrier || t("order.unknownCarrier")} · {shipment.status}</p>
+              <p className="font-medium text-ink">{t("order.package", { n: shipmentIndex + 1 })} · {shipment.carrier || t("order.unknownCarrier")} · {shipment.status}</p>
               {shipment.tracking_no
                 ? <p className="mt-1 text-ink-dim" data-tracking-present="true">{t("order.tracking")}: {shipment.tracking_no}</p>
-                : <p className="mt-1 text-ink-faint" data-tracking-present="false">{localized("order.trackingUnavailable", "Tracking not provided")}</p>}
+                : <p className="mt-1 text-ink-faint" data-tracking-present="false">{t("order.trackingUnavailable")}</p>}
               {shipment.items.length > 0 && <ul className="mt-2 space-y-1 text-xs text-ink-dim" data-testid="shipment-items">{shipment.items.map((item) => <li key={`${shipment.id}-${item.order_item_id}`}>{item.product_name} × {item.qty}</li>)}</ul>}
-              {exceptionReason && <p className="mt-2 rounded border border-err/30 bg-err/10 p-2 text-xs text-err" role="alert" data-testid="shipment-exception">{localized("order.exceptionReason", "Exception reason")}: {exceptionReason}</p>}
+              {exceptionReason && <p className="mt-2 rounded border border-err/30 bg-err/10 p-2 text-xs text-err" role="alert" data-testid="shipment-exception">{t("order.exceptionReason")}: {exceptionReason}</p>}
               <ol className="mt-2 space-y-2 border-l border-line pl-3 text-xs text-ink-faint" data-testid="shipment-events">{shipment.events.map((event, index) => <li key={`${event.occurred_at}-${index}`}>
-                <span className="font-medium text-ink-dim">{event.occurred_at ? new Date(event.occurred_at).toLocaleString() : localized("order.eventTimeUnavailable", "Time not provided")}</span>
+                <span className="font-medium text-ink-dim">{event.occurred_at ? new Date(event.occurred_at).toLocaleString(lang) : t("order.eventTimeUnavailable")}</span>
                 {event.location && ` · ${event.location}`}{event.description && ` · ${event.description}`}
               </li>)}</ol>
             </article>;

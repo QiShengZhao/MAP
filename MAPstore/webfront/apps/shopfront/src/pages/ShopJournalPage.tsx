@@ -10,7 +10,6 @@ import { useSeo } from "@/seo/useSeo";
 
 function JournalList({ shop }: { shop: string }) {
   const { t, lang } = useI18n();
-  const zh = lang.startsWith("zh");
   const [params, setParams] = useSearchParams();
   const offset = journalPageOffset(params.get("page"));
   const posts = useQuery({
@@ -32,10 +31,10 @@ function JournalList({ shop }: { shop: string }) {
           </div>
         </Link>)}
       </div>}
-    {(offset > 0 || posts.data.total > 12) && <nav className="mt-8 flex items-center gap-4" aria-label={zh ? "文章分页" : "Article pages"}>
-      <button className="btn-outline disabled:opacity-40" disabled={offset === 0} onClick={() => move(offset / 12)}>{zh ? "上一页" : "Previous"}</button>
-      <span className="text-sm text-ink-dim">{offset / 12 + 1}</span>
-      <button className="btn-outline disabled:opacity-40" disabled={offset + 12 >= posts.data.total} onClick={() => move(offset / 12 + 2)}>{zh ? "下一页" : "Next"}</button>
+    {(offset > 0 || posts.data.total > 12) && <nav className="mt-8 flex items-center gap-4" aria-label={t("blog.title")}>
+      <button className="btn-outline disabled:opacity-40" disabled={offset === 0} onClick={() => move(offset / 12)}>{t("market.previous")}</button>
+      <span className="text-sm text-ink-dim" aria-current="page">{(offset / 12 + 1).toLocaleString(lang)}</span>
+      <button className="btn-outline disabled:opacity-40" disabled={offset + 12 >= posts.data.total} onClick={() => move(offset / 12 + 2)}>{t("market.next")}</button>
     </nav>}
   </>;
 }

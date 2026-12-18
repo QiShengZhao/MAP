@@ -27,6 +27,12 @@ forbidText(product, "product.watch", "product pages must not leave an empty vide
 
 requireText(product, "RetryableErrorState", "product load failures need a retryable error state");
 requireText(product, "reviewsQuery.isError", "review failures must be distinct from a genuine empty review list");
+for (const key of ["product.askTitle", "product.askHint", "product.asking", "product.ask", "product.asked", "product.photoUrls", "market.savedFailed"]) {
+  requireText(product, `t("${key}")`, `purchase path must localize ${key}`);
+}
+requireText(product, "new Date(p.sale_policy.dispatch_by).toLocaleDateString(lang)", "dispatch dates must use the storefront language");
+requireText(product, "localizedMarkets(lang)", "checkout must localize its destination names");
+requireText(product, "value={market.code}", "checkout must submit the destination code");
 requireText(product, "checkout.zonesError", "checkout must expose shipping-zone failures");
 requireText(product, "grid-cols-1 gap-4 sm:grid-cols-2", "checkout address fields must reflow on narrow screens");
 requireText(product, "aria-pressed={selected}", "variant selection must expose its selected state");

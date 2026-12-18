@@ -356,7 +356,17 @@ flowchart TB
 | 比较与加购 | [商品卡](MAPstore/webfront/apps/shopfront/src/components/ui.tsx)展示价格、可用的商家和库存信息。有有效评分和评价数才展示星级。需要选规格时进入详情，支持直接加购的商品打开购物车确认。缺图与图片加载失败分开提示。 |
 | 返回结果 | 关键词、筛选和排序随列表网址保留。从详情使用浏览器后退时，在当前页面会话中恢复列表滚动位置。未命中时将推荐与实际搜索结果分开展示。 |
 
-导航、筛选、商品卡与分析偏好使用[多语言词典](MAPstore/webfront/apps/shopfront/src/i18n/)。商品、分类和店名的翻译取决于商家与目录数据。页面展示的报价仍需在结账前复核。
+### 语言、配送地与币种
+
+买家可以从页头选择 22 种语言。首次访问按浏览器的语言偏好匹配，找不到支持的语言时使用英语。之后优先使用买家保存的选择。`zh-Hant`、`zh-HK`、`zh-MO`、`zh-TW` 使用繁体中文，手机页头用“简”和“繁”区分两种中文。阿拉伯语和希伯来语使用从右向左的布局。
+
+| 切换语言时 | 处理方式 |
+| --- | --- |
+| 页面和请求 | [语言设置](MAPstore/webfront/apps/shopfront/src/i18n/locale.ts)统一页面语言、接口的 `lang` 参数和 `Accept-Language` 请求头。新词典加载完成再切换，较早发出的下载请求不会覆盖后续选择。 |
+| 配送与结账 | [配送目的地](MAPstore/webfront/apps/shopfront/src/i18n/markets.ts)按当前语言显示名称。切换语言只改变金额和日期的显示格式，保留目的地代码、商品币种、购物车分组和已填地址。是否可配送及最终费用仍以服务端报价为准。 |
+| 平台与商家内容 | [界面词典](MAPstore/webfront/apps/shopfront/src/i18n/)覆盖选购、结账、订单、客服和 21 家自营店的横幅文案。品牌名保留原名。商品、店名、分类、文章和商家政策使用接口返回的内容，目录缺少对应译文时仍可能显示原文。 |
+
+遇到混合语言时，可先检查页面的 `<html lang>` 和商品请求的 `lang` 是否一致，再对照响应中的 `name`、`description` 和页面文字。界面词条完整性、商家数据的翻译覆盖率和译文质量需要分别检查。
 
 ### 从店铺到结账
 
@@ -762,9 +772,25 @@ SHOP_UI_PLATFORM_PRODUCT=qa-second \
 SHOP_UI_EVIDENCE="$(mktemp -d)" node MAPstore/webfront/scripts/verify-shopfront-purchase.mjs
 ```
 
+[多语言回归](MAPstore/webfront/scripts/verify-shopfront-languages.mjs)沿用上述主店、美元商品和美国报价。浏览器固定为英语，测试过程中在站内切换语言。另开一个繁体中文浏览器环境，检查首次识别、词典下载延迟和刷新后的语言选择。
+
+```bash
+# 仓库根目录。词典、插值变量、语言匹配、格式和自营店组件测试也在 Frontend CI 中执行
+node --experimental-strip-types --test MAPstore/webfront/apps/shopfront/src/i18n/*.test.mjs
+node MAPstore/webfront/scripts/verify-buyer-support.cjs
+
+# 需要上文的本机 Chrome、网关和 Shopfront 预览
+SHOP_UI_SELLER=fixture-store SHOP_UI_PRODUCT=qa-electronics \
+SHOP_UI_EVIDENCE="$(mktemp -d)" node --experimental-strip-types MAPstore/webfront/scripts/verify-shopfront-languages.mjs
+```
+
+可选参数 `SHOP_UI_ARTICLE` 指定同店已发布且关联在售商品的文章标识，`SHOP_UI_PLATFORM=1` 额外检查 `/store/shop/platform` 的自营店横幅。两项都需要测试目录已准备对应内容。
+
 | 本地回归项目 | 测试条件和已验证结果 |
 | --- | --- |
-| 页面和服务 | PostgreSQL 15、Redis、Commerce 六服务和 Shopfront 正式构建。前端开发回归 75 组、边界测试 20 项、目录与商品服务相关测试 14 项通过。 |
+| 页面和服务 | PostgreSQL 15、Redis、Commerce 六服务和 Shopfront 正式构建。前端开发回归 78 组、边界测试 20 项通过。 |
+| 词典与组件 | 22 份词典各 732 个词条，键名与插值变量检查通过。21 家自营店分别用 22 种语言渲染，覆盖 462 种组合。客服对话切换语言后保留草稿及失败重试状态。 |
+| 站内切换 | 1440 × 900 和 390 × 900 共 44 次商品页切换、8 次结账切换、6 次文章关联商品检查通过。验证接口语言、商品名、地区名称、金额、从右向左布局、邮箱、结账分组和店铺分类。另以 `zh-HK` 启动并延迟法语词典下载，检查后选的简中仍然生效。 |
 | 浏览与返回 | 1440 × 920 简中，390 × 844 简中、英文和阿拉伯语。筛选、排序、返回定位及加购通过。处理分析偏好后，手机首页首件商品距顶部约 405 像素，搜索结果约 239–250 像素。 |
 | 购买与结账 | 1440 × 920 简中和英文，390 × 844 简中、英文和阿拉伯语，320 × 720 德语。六组 Chrome 测试均通过。手机基础店铺首件商品距顶部约 359 像素，结账摘要下沿约 193 像素。数值随文案、目录和屏幕变化。 |
 | 异常与隔离 | 主店美元、同店欧元、平台店美元三组分别结账。主动中断一次报价请求，验证旧费用消失、重试恢复、不可配送时阻止下单。另检查客服与购买按钮无遮挡、返回购物车后缓存图片可见。 |

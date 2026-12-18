@@ -91,7 +91,11 @@ for (const required of [
   "data-charge-status={charge.status}",
   "data-charge-source={charge.source}",
   "data-charge-currency={charge.currency}",
-  "Not quoted",
+  't("order.shipping")',
+  't("order.tax")',
+  't("fees.duty")',
+  't("fees.brokerage")',
+  't("offers.notQuoted")',
 ]) assert.ok(orderDetail.includes(required), `order snapshot rendering lost: ${required}`);
 if (orderDetail.includes("dduDisclosure")) throw new Error("legacy dduDisclosure must not be used for order snapshots");
 

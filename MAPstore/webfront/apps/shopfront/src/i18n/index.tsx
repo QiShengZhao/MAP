@@ -2,38 +2,10 @@ import { useCallback, useContext, useEffect, useState, type ReactNode } from "re
 import { I18nCtx } from "./context";
 import en from "./en";
 import zh from "./zh-CN";
+import { currentLang, interpolate, LANGS, rememberLanguage, type Lang } from "./locale";
+export { LANGS, type Lang } from "./locale";
 
-/* 与原生 JS 版 MAP Shop 完全一致的 22 种语言清单（覆盖主要可配送市场）。
-   其余 20 种语种无独立翻译字典时回退英文——与原网站懒加载缺失即回退的机制一致，
-   也符合此前“只加 EN 兜底字典、其余回退”的约定。 */
-export const LANGS = [
-  { code: "en", name: "English" },
-  { code: "zh-CN", name: "简体中文" },
-  { code: "zh-TW", name: "繁體中文" },
-  { code: "ja", name: "日本語" },
-  { code: "ko", name: "한국어" },
-  { code: "de", name: "Deutsch" },
-  { code: "fr", name: "Français" },
-  { code: "es", name: "Español" },
-  { code: "pt", name: "Português" },
-  { code: "it", name: "Italiano" },
-  { code: "nl", name: "Nederlands" },
-  { code: "ru", name: "Русский" },
-  { code: "pl", name: "Polski" },
-  { code: "sv", name: "Svenska" },
-  { code: "tr", name: "Türkçe" },
-  { code: "ar", name: "العربية" },
-  { code: "th", name: "ไทย" },
-  { code: "vi", name: "Tiếng Việt" },
-  { code: "id", name: "Bahasa Indonesia" },
-  { code: "hi", name: "हिन्दी" },
-  { code: "ms", name: "Bahasa Melayu" },
-  { code: "he", name: "עברית" },
-] as const;
-
-export type Lang = (typeof LANGS)[number]["code"];
-
-const RTL = new Set(["ar", "he", "fa", "ur"]);
+const RTL = new Set(["ar", "he"]);
 
 /* 22 个商城语种；购买关键路径全部本地化，非关键缺词回退英文。 */
 const dicts: Partial<Record<Lang, Record<string, string>>> = { en, "zh-CN": zh };
@@ -63,8 +35,6 @@ const loaders: Partial<Record<Lang, () => Promise<{ default: Record<string, stri
 /* 主语言回退（如 zh-TW → zh-CN）。 */
 const FALLBACK: Partial<Record<Lang, Lang>> = { "zh-TW": "zh-CN" };
 
-const KEY = "mapshop_lang";
-
 function lookup(key: string, lang: Lang): string {
   const d = dicts[lang];
   if (d && d[key] != null) return d[key];
@@ -74,62 +44,48 @@ function lookup(key: string, lang: Lang): string {
   return en[key] ?? key;
 }
 
-function detect(): Lang {
-  const saved = (typeof localStorage !== "undefined" && localStorage.getItem(KEY)) as Lang | null;
-  if (saved && LANGS.some((l) => l.code === saved)) return saved;
-  if (typeof navigator !== "undefined") {
-    for (const raw of navigator.languages || [navigator.language || "en"]) {
-      const tag = (raw || "en").replace("_", "-");
-      if (LANGS.some((l) => l.code === tag)) return tag as Lang;
-      const base = tag.split("-")[0];
-      const hit = LANGS.find((l) => l.code.split("-")[0] === base);
-      if (hit) return hit.code;
-    }
-  }
-  return "en";
-}
-
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<Lang>(() => detect());
-  const [dictionaryVersion, setDictionaryVersion] = useState(0);
+  const [lang, setActive] = useState(currentLang);
+  const [requested, setLang] = useState(lang);
+  const [ready, setReady] = useState(() => Boolean(dicts[lang]));
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+
   useEffect(() => {
-    if (dicts[lang]) return;
     let active = true;
-    loaders[lang]?.().then(module => {
-      dicts[lang] = module.default;
-      if (active) setDictionaryVersion(version => version + 1);
-    }).catch(() => { /* Keep the English fallback available on a failed language download. */ });
+    setFailed(false);
+    async function activate() {
+      if (!dicts[requested]) {
+        const load = loaders[requested];
+        if (!load) throw new Error("Missing dictionary");
+        dicts[requested] = (await load()).default;
+      }
+      // Keep the form mounted and the old language active until the new bundle is ready.
+      if (!active) return;
+      if (requested !== lang) rememberLanguage(requested);
+      setActive(requested);
+      setReady(true);
+    }
+    activate().catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [lang]);
+  }, [requested, lang, attempt]);
 
   useEffect(() => {
-    try {
-      document.documentElement.lang = lang;
-      document.documentElement.dir = RTL.has(lang.split("-")[0]) ? "rtl" : "ltr";
-    } catch {
-      /* ignore */
-    }
+    document.documentElement.lang = lang;
+    document.documentElement.dir = RTL.has(lang) ? "rtl" : "ltr";
   }, [lang]);
-
-  const setLang = (l: Lang) => {
-    setLangState(l);
-    try {
-      localStorage.setItem(KEY, l);
-    } catch {
-      /* ignore */
-    }
-  };
 
   const t = useCallback(
-    (k: string, vars?: Record<string, any>) => {
-      let s = lookup(k, lang);
-      if (vars) for (const [kk, vv] of Object.entries(vars)) s = s.replace(`{${kk}}`, String(vv));
-      return s;
-    },
-    [lang, dictionaryVersion],
+    (key: string, vars?: Record<string, unknown>) => interpolate(lookup(key, lang), vars),
+    [lang],
   );
 
-  return <I18nCtx.Provider value={{ lang, setLang, t, langs: LANGS }}>{children}</I18nCtx.Provider>;
+  return <I18nCtx.Provider value={{ lang, requested, setLang, t, langs: LANGS }}>
+    {failed && <div role="alert" className="p-4 text-center">
+      {t("common.loadError")} <button className="btn-outline" onClick={() => retry(n => n + 1)}>{t("common.retry")}</button>
+    </div>}
+    {ready ? children : !failed && <div role="status" aria-busy="true" className="mx-auto my-12 h-8 w-8 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+  </I18nCtx.Provider>;
 }
 
 export function useI18n() {

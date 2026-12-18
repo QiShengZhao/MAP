@@ -21,8 +21,9 @@ if (!page.includes("export function OrderDetailPage()")) throw new Error("missin
 for (const method of ["shopApi.getOrder", "shopApi.payOrder", "shopApi.cancelOrder", "shopApi.requestRefund", "shopApi.cancelRefund", "shopApi.confirmReceipt", "shopApi.createReturn", "shopApi.getReturns"]) {
   if (!page.includes(method)) throw new Error(`order detail does not consume ${method}`);
 }
-for (const gate of ["pending_payment", "REFUNDABLE_ORDER_STATUSES", "partially_refunded", "RETURNABLE_ORDER_STATUSES", "detail.charges?.[key]", "data-charge-status", "data-charge-source", "data-charge-currency", "Not quoted"]) {
-  if (!page.includes(gate)) throw new Error(`missing server-state gate ${gate}`);
+const orderDetail = page.slice(page.indexOf("export function OrderDetailPage()"), page.indexOf("function OrderCard"));
+for (const gate of ["pending_payment", "REFUNDABLE_ORDER_STATUSES", "partially_refunded", "RETURNABLE_ORDER_STATUSES", "detail.charges?.[key]", "data-charge-status", "data-charge-source", "data-charge-currency", 't("offers.notQuoted")']) {
+  if (!orderDetail.includes(gate)) throw new Error(`missing server-state gate ${gate}`);
 }
 if (page.includes("dduDisclosure")) throw new Error("order detail must not render legacy dduDisclosure");
 if (!page.includes("isLoggedIn") || !page.includes("guest")) throw new Error("order detail must distinguish member and guest authority");
@@ -33,6 +34,14 @@ for (const marker of ["detail.shipments", "data-testid=\"order-shipment\"", "dat
   if (!page.includes(marker)) throw new Error(`buyer order detail missing package projection marker: ${marker}`);
 }
 if (page.includes("detail.status} · {shipment.status") || page.includes("detail.status === shipment.status")) throw new Error("package status must not be inferred from Order.status");
-if (!page.includes('localized("order.trackingUnavailable"') || !page.includes('localized("order.exceptionReason"')) throw new Error("package detail must provide explicit missing-tracking and exception translation keys");
+for (const marker of [
+  't("order.package", { n: shipmentIndex + 1 })',
+  't("order.trackingUnavailable")',
+  't("order.exceptionReason")',
+  't("order.eventTimeUnavailable")',
+  "new Date(event.occurred_at).toLocaleString(lang)",
+]) {
+  if (!orderDetail.includes(marker)) throw new Error(`package detail must localize ${marker}`);
+}
 
 console.log("phase4C member order detail contract: ok");

@@ -16,7 +16,7 @@ for (const module of matrix.modules) {
   assert.match(renderer, new RegExp(`module\\.type === \\"${module.type}\\"`));
 }
 assert.deepEqual(matrix.modules.map((module) => module.type), ["hero", "grid", "collection", "rich_text"]);
-assert.match(renderer, /暂不可用/);
+assert.match(renderer, /t\("merchant\.moduleUnavailable"\)/);
 assert.match(presentation, /safeStorefrontUrl/);
 assert.match(renderer, /richTextBody/);
 assert.deepEqual(matrix.unknown_module, matrix.higher_schema_version);

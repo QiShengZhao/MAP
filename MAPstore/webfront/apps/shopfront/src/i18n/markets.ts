@@ -1,4 +1,4 @@
-import type { Lang } from "./index";
+import { LANGS, type Lang } from "./locale.ts";
 
 export interface StorefrontMarket {
   code: string;
@@ -53,14 +53,31 @@ export const STOREFRONT_MARKETS = [
 
 export const STOREFRONT_COUNTRY_CODES = STOREFRONT_MARKETS.map((market) => market.code);
 
+const traditional: Record<string, string> = {
+  CN: "中國大陸", HK: "中國香港特別行政區", MO: "中國澳門特別行政區", TW: "中國台灣地區",
+};
+
+const labels = new Map<Lang, readonly StorefrontMarket[]>();
+
+export function localizedMarkets(lang: Lang): readonly StorefrontMarket[] {
+  const cached = labels.get(lang);
+  if (cached) return cached;
+  if (typeof Intl.DisplayNames !== "function") return STOREFRONT_MARKETS;
+  const regions = new Intl.DisplayNames([lang], { type: "region", fallback: "none" });
+  const markets = STOREFRONT_MARKETS.map(market => {
+    if (lang === "zh-CN" && traditional[market.code]) return market;
+    const name = (lang === "zh-TW" && traditional[market.code]) || regions.of(market.code) || market.name;
+    return { ...market, name };
+  });
+  labels.set(lang, markets);
+  return markets;
+}
+
 export function marketsForLanguage(lang: Lang): readonly StorefrontMarket[] {
   const exact = STOREFRONT_MARKETS.filter((market) => market.languages.includes(lang as never));
   return exact.length ? exact : STOREFRONT_MARKETS;
 }
 
 export const LANGUAGE_MARKETS: Readonly<Record<Lang, readonly string[]>> = Object.fromEntries(
-  ([
-    "en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt", "it", "nl",
-    "ru", "pl", "sv", "tr", "ar", "th", "vi", "id", "hi", "ms", "he",
-  ] as Lang[]).map((lang) => [lang, marketsForLanguage(lang).map((market) => market.code)]),
+  LANGS.map(({ code }) => [code, marketsForLanguage(code).map((market) => market.code)]),
 ) as unknown as Record<Lang, readonly string[]>;

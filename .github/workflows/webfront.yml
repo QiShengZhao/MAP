@@ -51,6 +51,10 @@ jobs:
         working-directory: MAPstore/webfront
         run: npm run typecheck
 
+      - name: Check Shopfront dictionaries and locale handling
+        working-directory: MAPstore/webfront/apps/shopfront
+        run: node --experimental-strip-types --test src/i18n/*.test.mjs
+
       - name: Thor owner boundary behavior
         working-directory: thor/webfront
         run: npm run test:boundary

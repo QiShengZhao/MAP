@@ -1,7 +1,6 @@
 import { CartGroupHeading, CartLines } from "./cart-lines";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { NavLink, useHref, useLocation, useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
 import { SmartLink } from "@/router/SmartLink";
 import { useI18n, type Lang } from "@/i18n";
 import { checkoutPath } from "@/lib/cart-groups";
@@ -143,18 +142,16 @@ function MegaMenu() {
 }
 
 function LanguageSwitcher() {
-  const { t, lang, setLang, langs } = useI18n();
-  const qc = useQueryClient();
+  const { t, lang, requested, setLang, langs } = useI18n();
   const current = langs.find((l) => l.code === lang) ?? langs[0];
   return (
     <label className="shop-language" title={current.name}>
       <Globe2 size={17} aria-hidden="true" />
       <span className="hidden lg:inline" aria-hidden="true">{current.name}</span>
-      <span className="lg:hidden" aria-hidden="true">{lang.split("-")[0].toUpperCase()}</span>
+      <span className="lg:hidden" aria-hidden="true">{lang === "zh-TW" ? "繁" : lang === "zh-CN" ? "简" : lang.toUpperCase()}</span>
       <ChevronDown size={14} aria-hidden="true" />
-      <select aria-label={t("nav.language")} value={lang} onChange={event => {
+      <select aria-label={t("nav.language")} value={requested} aria-busy={requested !== lang} onChange={event => {
         setLang(event.target.value as Lang);
-        void qc.invalidateQueries();
       }}>
         {langs.map(l => <option key={l.code} value={l.code}>{l.name}</option>)}
       </select>

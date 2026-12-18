@@ -73,7 +73,7 @@ export const useProduct = (idOrSlug?: string, shop?: string) =>
 
 export const useReviews = (idOrSlug?: string, shop?: string) =>
   useQuery({
-    queryKey: ["reviews", idOrSlug, shop],
+    queryKey: ["reviews", idOrSlug, shop, currentLang()],
     queryFn: () => shopApi.getReviews(idOrSlug as string, shop),
     enabled: !!idOrSlug,
     retry: false,
@@ -102,7 +102,7 @@ export const useAskProductQuestion = (idOrSlug?: string, shop?: string) => {
 export const useReviewableItems = () => {
   const loggedIn = useSession().isLoggedIn;
   return useQuery({
-    queryKey: ["reviewable", loggedIn],
+    queryKey: ["reviewable", loggedIn, currentLang()],
     queryFn: shopApi.getReviewableItems,
     enabled: loggedIn,
     retry: false,
@@ -140,7 +140,7 @@ export const useKits = (params?: Record<string, any>) =>
 
 // [后端待补] 全站评价流
 export const useAllReviews = (params?: Record<string, any>) =>
-  useQuery({ queryKey: ["allReviews", params ?? {}], queryFn: () => shopApi.getAllReviews(params), retry: false });
+  useQuery({ queryKey: ["allReviews", params ?? {}, currentLang()], queryFn: () => shopApi.getAllReviews(params), retry: false });
 
 // ---------- 博客 / 资讯 ----------
 export const useBlogPosts = (params?: Record<string, any>) =>
@@ -248,7 +248,7 @@ export const useWishlist = () => {
   }, []);
 
   const server = useQuery({
-    queryKey: ["wishlist"],
+    queryKey: ["wishlist", currentLang()],
     queryFn: shopApi.getWishlist,
     enabled: isLoggedIn,
     retry: false,

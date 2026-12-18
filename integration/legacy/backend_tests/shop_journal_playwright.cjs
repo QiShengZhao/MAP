@@ -82,7 +82,7 @@ function check(name, passed) { evidence.checks.push({ name, passed }); }
     await page.goto(`${base}/shop/journal-shop-a/journal/shared-guide`);
     await failedShelf;
     await page.getByText('Isolated merchant A journal body.', { exact: true }).waitFor();
-    const shelf = page.getByRole('complementary', { name: 'Products featured in this article' });
+    const shelf = page.getByRole('complementary', { name: '本文推荐的商品', exact: true });
     await shelf.getByRole('alert').waitFor();
     assert.equal(await shelf.locator('a').count(), 0);
     await page.screenshot({ path: `${root}/related-products-error.png`, fullPage: true });
@@ -97,7 +97,9 @@ function check(name, passed) { evidence.checks.push({ name, passed }); }
     await shelf.getByRole('alert').getByRole('button').click();
     await shelf.getByRole('status').waitFor();
     assert.equal(await shelf.locator('a').count(), 0);
-    assert.equal((await recoveredShelf).status(), 200);
+    const recoveredResponse = await recoveredShelf;
+    assert.equal(recoveredResponse.status(), 200);
+    assert.equal(new URL(recoveredResponse.url()).searchParams.get('lang'), 'zh-CN');
     const restored = shelf.locator('a[href="/store/product/shared-product?shop=journal-shop-a&variant=journal-sku-a"]');
     await restored.waitFor();
     check('related product error/loading/retry restores real A SKU without B', (await restored.innerText()).includes('JOURNAL-A') && !(await shelf.innerText()).includes('JOURNAL-B'));

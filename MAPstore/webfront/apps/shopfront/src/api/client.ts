@@ -1,3 +1,5 @@
+import { currentLang } from "../i18n/locale";
+export { currentLang } from "../i18n/locale";
 import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion, CheckoutResult, CreateOrderPayload, OrderSummary, OrderDetail, ReturnRequest, MarketplaceProductsParams, ShippingQuote } from "./types";
 import { session } from "./session";
 import { analyticsSessionId } from "@/lib/analytics";
@@ -105,22 +107,13 @@ function total(r: any, list: unknown[]): number {
   return (r && (r.total ?? r.count)) ?? list.length;
 }
 
-/** 当前 UI 语种（localStorage mapshop_lang，与 i18n 模块同源）；未选过语言时回退浏览器语言 */
-export function currentLang(): string {
-  try {
-    return localStorage.getItem("mapshop_lang") || navigator.language || "";
-  } catch {
-    return "";
-  }
-}
-
 export async function req<T>(
   path: string,
   opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean; idempotencyKey?: string; signal?: AbortSignal } = {},
 ): Promise<T> {
   const { method = "GET", query, body, auth, idempotencyKey, signal } = opts;
-  const l = currentLang();
-  const fullQuery = { ...(query ?? {}), lang: l || undefined };
+  const lang = currentLang();
+  const fullQuery: Record<string, unknown> = { ...query, lang };
   let url = path;
   if (fullQuery) {
     const sp = new URLSearchParams();
@@ -132,7 +125,7 @@ export async function req<T>(
   }
   const headers: Record<string, string> = {};
   if (body) headers["Content-Type"] = "application/json";
-  if (l) headers["Accept-Language"] = l;
+  headers["Accept-Language"] = lang;
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   // 只在需要鉴权的接口带令牌：公开接口带上无效令牌会被后端判为「凭据无效」
   // 直接 401，比不带更糟

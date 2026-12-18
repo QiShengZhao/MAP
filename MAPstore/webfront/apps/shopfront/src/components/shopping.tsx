@@ -10,14 +10,15 @@ import { shoppingStore, useShopping } from "@/state/shopping";
 import type { CartItem } from "@/api/types";
 import { ProductCard, Skeleton } from "./ui";
 import { money } from "@/lib/format";
-import { STOREFRONT_MARKETS } from "@/i18n/markets";
+import { localizedMarkets } from "@/i18n/markets";
 import { hasConfirmedCharge, hasKnownShippingFee, hasKnownTaxQuote, hasServerQuoteId, isShippingQuoteReady, isShippingUnavailableError } from "@/lib/shipping-quote";
 
 export function DestinationPicker({ compact = false }: { compact?: boolean }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const markets = localizedMarkets(lang);
   const { country } = useShopping();
   const zones = useQuery({ queryKey: ["checkout-shipping-zones"], queryFn: shopApi.getShippingZones, staleTime: 300_000, retry: false });
-  const selected = STOREFRONT_MARKETS.find(market => market.code === country);
+  const selected = markets.find(market => market.code === country);
   const label = t("market.destination");
   return <div className={compact ? "shop-destination" : "flex min-w-0 items-center gap-2 text-xs text-ink-dim"}>
     <label className={compact ? "shop-destination-control" : "flex min-w-0 items-center gap-2"} title={selected?.name || label}>
@@ -30,7 +31,7 @@ export function DestinationPicker({ compact = false }: { compact?: boolean }) {
       <select aria-label={label} autoComplete="country" value={country} onChange={e => shoppingStore.setCountry(e.target.value)} className={compact ? undefined : "min-h-11 min-w-0 max-w-48 rounded-md border border-line bg-white px-2 text-ink"} disabled={zones.isLoading}>
         <option value="">{label}</option>
         {country && !selected && <option value={country}>{country}</option>}
-        {STOREFRONT_MARKETS.map((destination) => <option key={destination.code} value={destination.code}>{destination.name}</option>)}
+        {markets.map((destination) => <option key={destination.code} value={destination.code}>{destination.name}</option>)}
       </select>
     </label>
     {zones.isError && <button type="button" onClick={() => zones.refetch()} aria-label={t("common.retry")} title={t("common.retry")} className="flex min-h-11 min-w-11 items-center justify-center underline">{compact ? <RotateCw size={18} aria-hidden="true" /> : t("common.retry")}</button>}
@@ -136,7 +137,7 @@ export function RecentlyViewed() {
 }
 
 export function SavedSearches() {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const { searches: localSearches, country } = useShopping();
   const { isLoggedIn } = useSession();
   const server = useSavedSearches();
@@ -146,17 +147,17 @@ export function SavedSearches() {
   const [error, setError] = useState("");
   const searches = isLoggedIn ? server.searches : localSearches;
   if (isLoggedIn && server.isLoading) return <section className="marketplace-shelf" aria-label={t("market.savedSearches")}><p role="status">{t("common.loading")}</p></section>;
-  if (isLoggedIn && server.isError) return <section className="marketplace-shelf" aria-label={t("market.savedSearches")}><h2 className="text-xl font-semibold">{t("market.savedSearches")}</h2><div className="marketplace-state" role="alert"><p>{lang.startsWith("zh") ? "无法确认账号中的保存搜索，未显示本机替代数据。" : "Saved searches are unavailable; local data was not shown as an account result."}</p><button type="button" className="btn-outline mt-3" onClick={() => server.refetch()}>{t("common.retry")}</button></div></section>;
+  if (isLoggedIn && server.isError) return <section className="marketplace-shelf" aria-label={t("market.savedSearches")}><h2 className="text-xl font-semibold">{t("market.savedSearches")}</h2><div className="marketplace-state" role="alert"><p>{t("market.savedUnavailable")}</p><button type="button" className="btn-outline mt-3" onClick={() => server.refetch()}>{t("common.retry")}</button></div></section>;
   if (!searches.length) return null;
-  const renameLabel = lang.startsWith("zh") ? "重命名" : "Rename";
-  const saveLabel = lang.startsWith("zh") ? "保存" : "Save";
+  const renameLabel = t("market.rename");
+  const saveLabel = t("market.save");
   return <section className="marketplace-shelf" aria-label={t("market.savedSearches")}>
-    <h2 className="text-xl font-semibold">{t("market.savedSearches")}</h2><p className="mb-4 mt-2 text-xs text-ink-dim">{isLoggedIn ? (lang.startsWith("zh") ? "已保存到买家账号，可在其他标签页和设备恢复。" : "Saved to your buyer account and available in other tabs and devices.") : t("market.localOnly")}</p>
-    {error && <p className="mb-3 text-sm text-err" role="alert">{error}</p>}
+    <h2 className="text-xl font-semibold">{t("market.savedSearches")}</h2><p className="mb-4 mt-2 text-xs text-ink-dim">{isLoggedIn ? t("market.savedAccount") : t("market.localOnly")}</p>
+    {error && <p className="mb-3 text-sm text-err" role="alert">{t(error)}</p>}
     <ul className="flex flex-wrap gap-2">{searches.map(s => <li key={s.id || s.search} className="flex max-w-full items-center rounded-lg border border-line">
-      {editingId === s.id ? <form className="flex items-center gap-1 p-1" onSubmit={async event => { event.preventDefault(); if (!s.id || !draft.trim()) return; setError(""); try { await actions.rename.mutateAsync({ id: s.id, query: draft.trim() }); setEditingId(""); } catch { setError(lang.startsWith("zh") ? "重命名失败，保存搜索未改变。" : "Rename failed; the saved search was unchanged."); } }}><input className="input min-w-0 max-w-48" aria-label={`${renameLabel}: ${s.query}`} value={draft} onChange={event => setDraft(event.target.value)} /><button type="submit" className="btn-outline px-2">{saveLabel}</button></form> : <Link className="min-w-0 truncate px-3 py-2 text-sm link-action" to={`/search?${s.search}`} onClick={() => { const destination = new URLSearchParams(s.search).get("country"); if (destination) shoppingStore.setCountry(destination); }}>{s.query}</Link>}
+      {editingId === s.id ? <form className="flex items-center gap-1 p-1" onSubmit={async event => { event.preventDefault(); if (!s.id || !draft.trim()) return; setError(""); try { await actions.rename.mutateAsync({ id: s.id, query: draft.trim() }); setEditingId(""); } catch { setError("market.savedFailed"); } }}><input className="input min-w-0 max-w-48" aria-label={`${renameLabel}: ${s.query}`} value={draft} onChange={event => setDraft(event.target.value)} /><button type="submit" className="btn-outline px-2">{saveLabel}</button></form> : <Link className="min-w-0 truncate px-3 py-2 text-sm link-action" to={`/search?${s.search}`} onClick={() => { const destination = new URLSearchParams(s.search).get("country"); if (destination) shoppingStore.setCountry(destination); }}>{s.query}</Link>}
       {isLoggedIn && s.id && editingId !== s.id && <button type="button" className="px-2 text-xs link-action" aria-label={`${renameLabel}: ${s.query}`} onClick={() => { setEditingId(s.id!); setDraft(s.query); }}>{renameLabel}</button>}
-      <button type="button" className="min-h-11 min-w-11" aria-label={`${t("market.removeSearch")}: ${s.query}`} onClick={async () => { setError(""); try { if (isLoggedIn && s.id) await actions.remove.mutateAsync(s.id); else shoppingStore.removeSearch(s.search); } catch { setError(lang.startsWith("zh") ? "删除失败，保存搜索未改变。" : "Removal failed; the saved search was unchanged."); } }}>×</button>
+      <button type="button" className="min-h-11 min-w-11" aria-label={`${t("market.removeSearch")}: ${s.query}`} onClick={async () => { setError(""); try { if (isLoggedIn && s.id) await actions.remove.mutateAsync(s.id); else shoppingStore.removeSearch(s.search); } catch { setError("market.savedFailed"); } }}>×</button>
     </li>)}</ul>
   </section>;
 }

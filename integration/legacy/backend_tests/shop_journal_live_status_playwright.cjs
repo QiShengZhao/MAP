@@ -16,6 +16,7 @@ async function readProducts(page, shop) {
   const pending = page.waitForResponse(r => r.url().includes(`/v1/shop/blog/shared-guide/products?`) && r.url().includes(`shop=${shop}`));
   await page.goto(`${base}/shop/${shop}/journal/shared-guide`, { waitUntil: "networkidle" });
   const response = await pending;
+  assert.equal(new URL(response.url()).searchParams.get("lang"), "en");
   const body = await (await response).json();
   evidence.responses.push({ shop, url: response.url(), body });
   return body;
@@ -49,7 +50,7 @@ async function articleAssertions(page, shop, country) {
   const executablePath = process.env.MAP_PLAYWRIGHT_EXECUTABLE || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
   const browser = await chromium.launch({ headless: false, ...(fs.existsSync(executablePath) ? { executablePath } : {}) });
   try {
-    const desktop = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+    const desktop = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 960 } });
     await desktop.addInitScript(({ country }) => localStorage.setItem("mapshop_shopping_v1", JSON.stringify({ version: 1, country, recent: [], searches: [] })), { country: "US" });
     const page = await desktop.newPage();
     page.on("pageerror", e => evidence.runtimeErrors.push(e.message));
@@ -63,7 +64,7 @@ async function articleAssertions(page, shop, country) {
     const caResponse = page.waitForResponse(r => r.url().includes("/v1/shop/blog/shared-guide/products?") && r.url().includes("country=CA"));
     await page.locator('select[autocomplete="country"]').selectOption("CA");
     const ca = await (await caResponse).json();
-    const caCard = aArticle.locator('[data-related-unavailable]').filter({ hasText: "当前目的地不可配送" });
+    const caCard = aArticle.locator('[data-related-unavailable]').filter({ hasText: "This destination is not available for this item." });
     await caCard.first().waitFor();
     check("unsupported destination is real-time unavailable", ca.products.some(p => p.unavailable_reason === "destination_unavailable" && !("price_cents" in p)));
     check("destination-unavailable card keeps article readable and has no price/link", (await aArticle.innerText()).includes("journal-live-a real journal body") && await caCard.first().locator("xpath=ancestor::*[@data-related-product][1]").locator("a").count() === 0 && await caCard.first().locator("xpath=ancestor::*[@data-related-product][1]").locator("[data-related-price]").count() === 0);
@@ -72,7 +73,7 @@ async function articleAssertions(page, shop, country) {
     check("second merchant same slug remains isolated", b.products.some(p => p.seller?.store_slug === "journal-live-b") && (await page.locator('article[data-journal-shop="journal-live-b"]').innerText()).includes("journal-live-b real journal body"));
     await desktop.close();
 
-    const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const mobile = await browser.newContext({ locale: "en-US", viewport: { width: 390, height: 844 } });
     await mobile.addInitScript(({ country }) => localStorage.setItem("mapshop_shopping_v1", JSON.stringify({ version: 1, country, recent: [], searches: [] })), { country: "US" });
     const mobilePage = await mobile.newPage();
     mobilePage.on("pageerror", e => evidence.runtimeErrors.push(e.message));

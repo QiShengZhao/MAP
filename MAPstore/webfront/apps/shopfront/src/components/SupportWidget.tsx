@@ -11,7 +11,9 @@ import './support-widget.css';
 
 function identity(token:string){try{const p=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));return `${p.tid||p.tenant_id||''}:${p.sub}`;}catch{return token?'signed-in':'guest';}}
 function merge(a:Message[],b:Message[]){return [...new Map([...a,...b].map(m=>[m.id,m])).values()].sort((x,y)=>x.created_at.localeCompare(y.created_at)||x.id.localeCompare(y.id));}
-function stamp(raw:string){return new Date(/[zZ]|[+-]\d\d:\d\d$/.test(raw)?raw:raw+'Z').toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
+function messageDate(raw: string) {
+  return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : raw + 'Z');
+}
 function readDraft(key:string){try{const d=JSON.parse(sessionStorage.getItem(key)||'null');if(d&&Date.now()-d.at<86400000&&typeof d.body==='string'&&d.body.length<=10000&&typeof d.key==='string')return d;}catch{}return {body:'',key:crypto.randomUUID()};}
 function saveDraft(key:string,d:{body:string;key:string}){try{if(d.body)sessionStorage.setItem(key,JSON.stringify({...d,at:Date.now()}));else sessionStorage.removeItem(key);}catch{}}
 
@@ -43,8 +45,8 @@ export function SupportWidget(){
     <div className="support-content" key={user}>
      {!selected&&mode!=='history'&&(destination.isPending||destination.isError)?<div className="support-state"><p>{destination.isError?copy.error:copy.loading}</p>{destination.isError&&<button onClick={()=>destination.refetch()}>{copy.retry}</button>}</div>:(selected||mode!=='history')?<ConversationView key={selected||JSON.stringify(target)} user={user} id={selected} target={target} onBack={history} onCreated={choose}/>:
       <section className="support-inbox"><div className="support-inbox-title"><h3>{copy.messages}</h3><button aria-label={copy.refresh} onClick={()=>list.refetch()}><RefreshCw size={17}/></button></div>
-       <button className="support-new" onClick={()=>change({support:'platform'})}><Headphones size={21}/><span><strong>{copy.platform}</strong><small>{copy.platformHint}</small></span><ChevronRight size={18}/></button>
-       {list.isPending?<p className="support-state" role="status">{copy.loading}</p>:list.isError?<div className="support-state" role="alert"><p>{copy.error}</p><button onClick={()=>list.refetch()}>{copy.retry}</button></div>:!list.data?.tickets.length?<div className="support-state"><MessageCircle size={32}/><h3>{copy.empty}</h3><p>{copy.emptyHint}</p></div>:list.data.tickets.map(t=><button key={t.id} className="support-thread" onClick={()=>choose(t.id)}><span className={'support-avatar '+(t.context.channel==='merchant'?'merchant':'')}>{t.context.channel==='merchant'?<Store size={20}/>:<Headphones size={20}/>}</span><span><strong>{t.context.channel==='merchant'?(t.context.shop_name||copy.merchant):copy.platform}</strong><small>{t.preview||t.subject}</small></span>{Boolean(t.unread_count)&&<b>{t.unread_count}</b>}<ChevronRight size={16}/></button>)}
+       <button className="support-new" onClick={()=>change({support:'platform'})}><Headphones size={21}/><span><strong>{copy.platform}</strong><small>{copy.platformHint}</small></span><ChevronRight className="rtl:rotate-180" size={18}/></button>
+       {list.isPending?<p className="support-state" role="status">{copy.loading}</p>:list.isError?<div className="support-state" role="alert"><p>{copy.error}</p><button onClick={()=>list.refetch()}>{copy.retry}</button></div>:!list.data?.tickets.length?<div className="support-state"><MessageCircle size={32}/><h3>{copy.empty}</h3><p>{copy.emptyHint}</p></div>:list.data.tickets.map(t=><button key={t.id} className="support-thread" onClick={()=>choose(t.id)}><span className={'support-avatar '+(t.context.channel==='merchant'?'merchant':'')}>{t.context.channel==='merchant'?<Store size={20}/>:<Headphones size={20}/>}</span><span><strong>{t.context.channel==='merchant'?(t.context.shop_name||copy.merchant):copy.platform}</strong><small dir="auto">{t.preview||t.subject}</small></span>{Boolean(t.unread_count)&&<b>{t.unread_count}</b>}<ChevronRight className="rtl:rotate-180" size={16}/></button>)}
        <nav className="support-pager"><button disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-30))}>{copy.previous}</button><button disabled={offset+30>=(list.data?.total||0)} onClick={()=>setOffset(offset+30)}>{copy.next}</button></nav>
       </section>}
     </div>}
@@ -54,7 +56,7 @@ export function SupportWidget(){
 
 function ConversationView({user,id,target,onBack,onCreated}:{user:string;id:string;target:Start;onBack:()=>void;onCreated:(id:string)=>void}){
  const c=useSupportCopy();const client=useQueryClient();const storage=`map.support.buyer-draft:${user}:${id||JSON.stringify(target)}`;
- const [draft,setDraft]=useState(()=>readDraft(storage));const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [rows,setRows]=useState<Message[]>([]);const [after,setAfter]=useState('');const [hasOlder,setHasOlder]=useState(false);const [olderBusy,setOlderBusy]=useState(false);const [bottom,setBottom]=useState(true);const [newReply,setNewReply]=useState(false);
+ const [draft,setDraft]=useState(()=>readDraft(storage));const [busy,setBusy]=useState(false);const [error,setError]=useState(false);const [rows,setRows]=useState<Message[]>([]);const [after,setAfter]=useState('');const [hasOlder,setHasOlder]=useState(false);const [olderBusy,setOlderBusy]=useState(false);const [bottom,setBottom]=useState(true);const [newReply,setNewReply]=useState(false);
  const scroller=useRef<HTMLDivElement>(null);const input=useRef<HTMLTextAreaElement>(null);const atBottom=useRef(true);const initialized=useRef(false);const readId=useRef('');const readableLast=useRef<Message|undefined>(undefined);const olderHeight=useRef<number|null>(null);
  const detail=useQuery({queryKey:['buyer-support',user,id,'detail'],queryFn:()=>buyerSupport.detail(id),enabled:!!id,refetchInterval:5000,refetchIntervalInBackground:false,retry:false});
  const poll=useQuery({queryKey:['buyer-support',user,id,'messages',after],queryFn:()=>buyerSupport.messages(id,after?{after}:{}),enabled:!!id,refetchInterval:5000,refetchIntervalInBackground:false,retry:false});
@@ -64,24 +66,36 @@ function ConversationView({user,id,target,onBack,onCreated}:{user:string;id:stri
  useEffect(()=>{const el=scroller.current;if(!el||typeof ResizeObserver==='undefined')return;const observer=new ResizeObserver(()=>{if(atBottom.current)el.scrollTop=el.scrollHeight;});observer.observe(el);return()=>observer.disconnect();},[]);
  useLayoutEffect(()=>{const el=scroller.current;if(!el)return;if(olderHeight.current!==null){el.scrollTop+=el.scrollHeight-olderHeight.current;olderHeight.current=null;}else if(atBottom.current)el.scrollTop=el.scrollHeight;},[rows]);
  useEffect(()=>{const acknowledge=()=>{const last=readableLast.current;if(!id||!bottom||document.visibilityState==='hidden'||!last||readId.current===last.id)return;readId.current=last.id;buyerSupport.read(id,last.id).then(()=>client.invalidateQueries({queryKey:['buyer-support',user,'list']})).catch(()=>{readId.current='';});};acknowledge();document.addEventListener('visibilitychange',acknowledge);return()=>document.removeEventListener('visibilitychange',acknowledge);},[id,rows,bottom,poll.dataUpdatedAt]);
- const update=(body:string)=>{setDraft({body,key:crypto.randomUUID()});setError('');};
- const send=async()=>{const body=draft.body.trim();if(busy||!body)return;setBusy(true);setError('');try{if(id){const message=await buyerSupport.send(id,body,draft.key);setRows(old=>merge(old,[message]));atBottom.current=true;setBottom(true);setNewReply(false);await client.invalidateQueries({queryKey:['buyer-support',user,id,'detail']});}else{const created=await buyerSupport.start(target,body,draft.key);saveDraft(storage,{body:'',key:''});onCreated(created.id);}setDraft({body:'',key:crypto.randomUUID()});saveDraft(storage,{body:'',key:''});client.invalidateQueries({queryKey:['buyer-support',user,'list']});input.current?.focus();}catch{setError(c.error);}finally{setBusy(false);}};
- const older=async()=>{if(!rows.length||olderBusy)return;setOlderBusy(true);setError('');try{const page=await buyerSupport.messages(id,{before:rows[0].id});olderHeight.current=scroller.current?.scrollHeight||0;atBottom.current=false;setBottom(false);setRows(old=>merge(old,page.messages));setHasOlder(page.has_more);}catch{setError(c.error);}finally{setOlderBusy(false);}};
+ const update=(body:string)=>{setDraft({body,key:crypto.randomUUID()});setError(false);};
+ const send=async()=>{const body=draft.body.trim();if(busy||!body)return;setBusy(true);setError(false);try{if(id){const message=await buyerSupport.send(id,body,draft.key);setRows(old=>merge(old,[message]));atBottom.current=true;setBottom(true);setNewReply(false);await client.invalidateQueries({queryKey:['buyer-support',user,id,'detail']});}else{const created=await buyerSupport.start(target,body,draft.key);saveDraft(storage,{body:'',key:''});onCreated(created.id);}setDraft({body:'',key:crypto.randomUUID()});saveDraft(storage,{body:'',key:''});client.invalidateQueries({queryKey:['buyer-support',user,'list']});input.current?.focus();}catch{setError(true);}finally{setBusy(false);}};
+ const older=async()=>{if(!rows.length||olderBusy)return;setOlderBusy(true);setError(false);try{const page=await buyerSupport.messages(id,{before:rows[0].id});olderHeight.current=scroller.current?.scrollHeight||0;atBottom.current=false;setBottom(false);setRows(old=>merge(old,page.messages));setHasOlder(page.has_more);}catch{setError(true);}finally{setOlderBusy(false);}};
  const t=detail.data;const channel=t?.context.channel||target.channel;const status=t?.status;
  const title=channel==='platform'?c.platform:t?.context.shop_name||c.merchant;
  return <section className="support-conversation">
-  <div className="support-conversation-head"><button aria-label={c.back} onClick={onBack} disabled={busy}><ArrowLeft size={20}/></button><div><strong>{title}</strong><small>{!id?c.new:status==='closed'?c.closed:status==='resolved'?c.resolved:status==='pending_customer'?c.answered:c.waiting}</small></div><span className="support-channel">{channel==='platform'?<Headphones size={19}/>:<Store size={19}/>}</span></div>
+  <div className="support-conversation-head"><button aria-label={c.back} onClick={onBack} disabled={busy}><ArrowLeft className="rtl:rotate-180" size={20}/></button><div><strong>{title}</strong><small>{!id?c.new:status==='closed'?c.closed:status==='resolved'?c.resolved:status==='pending_customer'?c.answered:c.waiting}</small></div><span className="support-channel">{channel==='platform'?<Headphones size={19}/>:<Store size={19}/>}</span></div>
   {t?.context.product_name||t?.order_no?<div className="support-context"><small>{c.context}</small><strong>{t.context.product_name||'#'+t.order_no}</strong></div>:null}
   <div className="support-chat" ref={scroller} onScroll={()=>{const el=scroller.current!;atBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<45;setBottom(atBottom.current);if(atBottom.current)setNewReply(false);}}>
    {!id?<div className="support-greeting"><span><Headphones size={30}/></span><h3>{c.intro}</h3><p>{channel==='platform'?c.platformHint:c.merchantHint}</p><small>{c.hint}</small></div>:detail.isError||poll.isError?<div className="support-state" role="alert"><p>{c.error}</p><button onClick={()=>{detail.refetch();poll.refetch();}}>{c.retry}</button></div>:!initialized.current?<p className="support-state" role="status">{c.loading}</p>:null}
    {hasOlder&&<button className="support-history" onClick={older} disabled={olderBusy}>{olderBusy?c.loading:c.history}</button>}
-   {rows.map((m,i)=><div key={m.id}>{(!i||rows[i-1].created_at.slice(0,10)!==m.created_at.slice(0,10))&&<div className="support-date">{new Date(/[zZ]|[+-]\d\d:\d\d$/.test(m.created_at)?m.created_at:m.created_at+'Z').toLocaleDateString()}</div>}<article className={'support-message '+(m.author_kind==='customer'?'mine':'theirs')}><small>{m.author_kind==='customer'?c.you:m.author_name||title}</small><div>{m.body}</div><time>{stamp(m.created_at)}{m.author_kind==='customer'?' · '+c.sent:''}</time></article></div>)}
+   {rows.map((m, i) => {
+     const date = messageDate(m.created_at);
+     const showDay = !i || messageDate(rows[i - 1].created_at).toDateString() !== date.toDateString();
+     const mine = m.author_kind === 'customer';
+     return <div key={m.id}>
+       {showDay && <div className="support-date">{date.toLocaleDateString(c.lang)}</div>}
+       <article className={'support-message ' + (mine ? 'mine' : 'theirs')}>
+         <small>{mine ? c.you : m.author_name || title}</small>
+         <div dir="auto">{m.body}</div>
+         <time>{date.toLocaleTimeString(c.lang, { hour: '2-digit', minute: '2-digit' })}{mine ? ' · ' + c.sent : ''}</time>
+       </article>
+     </div>;
+   })}
   </div>
   {newReply&&!bottom&&<button className="support-jump" onClick={()=>{scroller.current?.scrollTo({top:scroller.current.scrollHeight,behavior:'smooth'});}}>{c.latest}</button>}
   <form className="support-composer" onSubmit={e=>{e.preventDefault();send();}}>
    {(status==='closed'||status==='resolved')&&<p className="support-reopen">{c.reopen}</p>}
-   {error&&<p role="alert" className="support-error">{error}</p>}
-   <textarea ref={input} aria-label={c.placeholder} placeholder={c.placeholder} maxLength={10000} value={draft.body} disabled={busy||!!id&&(detail.isError||detail.isPending)} rows={3} onChange={e=>update(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&window.matchMedia('(pointer:fine)').matches){e.preventDefault();send();}}}/>
+   {error&&<p role="alert" className="support-error">{c.error}</p>}
+   <textarea dir="auto" ref={input} aria-label={c.placeholder} placeholder={c.placeholder} maxLength={10000} value={draft.body} disabled={busy||!!id&&(detail.isError||detail.isPending)} rows={3} onChange={e=>update(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&window.matchMedia('(pointer:fine)').matches){e.preventDefault();send();}}}/>
    <div className="support-composer-foot"><small>{draft.body?c.saved:c.keyboard}</small><button type="submit" className="support-primary" disabled={busy||!draft.body.trim()||!!id&&(detail.isError||detail.isPending)}>{busy?c.sending:error?c.retry:c.send}<Send size={16}/></button></div>
   </form>
  </section>;

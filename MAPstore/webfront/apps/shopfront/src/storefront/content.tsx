@@ -35,18 +35,21 @@ export function usePublishedStorefront(shopSlug: string, country: string, lang: 
 }
 
 function ActivityBanner({ activity }: { activity: import("@/api/client").StorefrontActivity }) {
+  const { t } = useI18n();
   const percent = activity.discount_payload.off_percent;
   const message = typeof percent === "number" && percent > 0
-    ? `${percent}% discount for eligible items`
-    : "Discount confirmed at checkout for eligible items";
+    ? t("merchant.discount", { percent })
+    : t("merchant.discountPending");
   return <aside data-storefront-activity className="mb-4 rounded-2xl border border-action-200 bg-action-50 p-4">
-    <p className="text-xs font-semibold uppercase tracking-[0.18em] text-action-700">Verified store activity</p>
+    <p className="text-xs font-semibold uppercase tracking-[0.18em] text-action-700">{t("merchant.activity")}</p>
     <h3 className="mt-1 break-words text-lg font-semibold text-ink">{activity.name}</h3>
-    <p className="mt-1 text-sm text-ink-dim">{message}. Eligibility and market are checked again before checkout.</p>
+    <p className="mt-1 text-sm text-ink-dim">{message}</p>
+    <p className="text-sm text-ink-dim">{t("merchant.eligibility")}</p>
   </aside>;
 }
 
 function ProductCollection({ shop, config, requiresCategory = false }: { shop: string; config: Record<string, unknown>; requiresCategory?: boolean }) {
+  const { t } = useI18n();
   const { country } = useShopping();
   const categoryId = text(config.category_id).trim();
   const collectionHandle = text(config.collection_handle).trim().toLowerCase();
@@ -56,15 +59,33 @@ function ProductCollection({ shop, config, requiresCategory = false }: { shop: s
   const category = categories.data?.find((item) => item.id === categoryId);
   const categoryReady = !requiresCategory || (!!categoryId && !!category);
   const products = useStorefrontProducts({ shop, country: country || undefined, category: requiresCategory ? categoryId : undefined, collection: collectionHandle || undefined, limit: collectionLimit(config.limit) }, !!shop && categoryReady);
-  if (!shop) return <section className="py-7 text-sm text-ink-dim">This preview has no public shop binding for its product collection.</section>;
-  if (requiresCategory && !categoryId) return <section className="py-7"><h2 className="text-xl font-semibold text-ink">{text(config.title) || "Products"}</h2><p role="status" className="mt-3 text-sm text-ink-dim">This collection has not been assigned a category.</p></section>;
+  const title = <h2 className="text-xl font-semibold text-ink">{text(config.title) || t("merchant.products")}</h2>;
+  function notice(message: string, retry?: () => void) {
+    return <section className="py-7">
+      {title}
+      <p role={retry ? "alert" : "status"} className={`mt-3 text-sm ${retry ? "text-err" : "text-ink-dim"}`}>{message}</p>
+      {retry && <button type="button" className="btn-outline mt-4" onClick={retry}>{t("common.retry")}</button>}
+    </section>;
+  }
+  if (!shop) return <section className="py-7 text-sm text-ink-dim">{t("merchant.unbound")}</section>;
+  if (requiresCategory && !categoryId) return notice(t("merchant.noCategory"));
   if (requiresCategory && categories.isPending) return <div className="flex justify-center py-6"><Spinner /></div>;
-  if (requiresCategory && categories.isError) return <section className="py-7"><h2 className="text-xl font-semibold text-ink">{text(config.title) || "Products"}</h2><p role="alert" className="mt-3 text-sm text-err">This collection category could not be verified for this store.</p><button type="button" className="btn-outline mt-4" onClick={() => categories.refetch()}>Retry</button></section>;
-  if (requiresCategory && !category) return <section className="py-7"><h2 className="text-xl font-semibold text-ink">{text(config.title) || "Products"}</h2><p role="status" className="mt-3 text-sm text-ink-dim">This collection category is not available in this store.</p></section>;
+  if (requiresCategory && categories.isError) return notice(t("merchant.categoryError"), () => categories.refetch());
+  if (requiresCategory && !category) return notice(t("merchant.categoryMissing"));
   if (products.isLoading) return <div className="flex justify-center py-6"><Spinner /></div>;
-  if (products.isError) return <section className="py-7"><h2 className="text-xl font-semibold text-ink">{text(config.title) || "Products"}</h2><p role="alert" className="mt-3 text-sm text-err">Products in this collection are unavailable right now.</p><button type="button" className="btn-outline mt-4" onClick={() => products.refetch()}>Retry</button></section>;
+  if (products.isError) return notice(t("merchant.collectionError"), () => products.refetch());
   const items = products.data?.items ?? [];
-  return <section className="py-7">{activities.data?.activities.map((activity) => <ActivityBanner key={activity.id} activity={activity} />)}{activities.isError && activityHandle && <p role="alert" className="mb-4 text-sm text-err">This activity could not be verified, so no promotional claim is shown.</p>}<h2 className="text-xl font-semibold text-ink">{text(config.title) || "Products"}</h2>{items.length ? <div className={`mt-4 grid gap-4 ${gridColumnClass(config.columns)}`}>{items.map((product) => <ProductCard key={product.id} p={product} shop={shop} />)}</div> : <><p role="status" className="mt-3 text-sm text-ink-dim">No products are currently available in this collection.</p><a className="btn-outline mt-4 inline-flex" href="#merchant-store-products">Browse all store products</a></>}</section>;
+  return <section className="py-7">
+    {!activities.isError && activities.data?.activities.map((activity) => <ActivityBanner key={activity.id} activity={activity} />)}
+    {activities.isError && activityHandle && <p role="alert" className="mb-4 text-sm text-err">{t("merchant.activityError")}</p>}
+    {title}
+    {items.length ? <div className={`mt-4 grid gap-4 ${gridColumnClass(config.columns)}`}>
+      {items.map((product) => <ProductCard key={product.id} p={product} shop={shop} />)}
+    </div> : <>
+      <p role="status" className="mt-3 text-sm text-ink-dim">{t("merchant.emptyCollection")}</p>
+      <a className="btn-outline mt-4 inline-flex" href="#merchant-store-products">{t("merchant.browseAll")}</a>
+    </>}
+  </section>;
 }
 
 function HeroModule({ config }: { config: Record<string, unknown> }) {
@@ -88,13 +109,21 @@ function HeroModule({ config }: { config: Record<string, unknown> }) {
 }
 
 function ModuleView({ module, shop }: { module: Module; shop: string }) {
+  const { t } = useI18n();
   const config = module.config ?? {};
   if (module.type === "grid") return <ProductCollection shop={shop} config={config} />;
   if (module.type === "collection") return <ProductCollection shop={shop} config={config} requiresCategory />;
   if (module.type === "hero" || module.type === "image_banner") return <HeroModule config={config} />;
   if (module.type === "rich_text" || module.type === "about") return <section className="my-6 max-w-3xl" data-storefront-about><h2 className="text-xl font-semibold text-ink">{text(config.title)}</h2><p className="mt-3 whitespace-pre-wrap break-words leading-7 text-ink-dim">{richTextBody(config)}</p></section>;
-  if (module.type === "contact" || module.type === "policy_links") return <section className="my-6 flex flex-wrap gap-3 border-y border-line py-5" data-storefront-information><span className="font-medium text-ink">{text(config.title) || "Store information"}</span>{text(config.contact_url) && <Link className="link-action" data-storefront-contact to={text(config.contact_url)}>Contact</Link>}{text(config.policy_url) && <Link className="link-action" data-storefront-policy to={text(config.policy_url)}>Policies</Link>}</section>;
-  return <section role="status" aria-label="店铺模块不可用" className="my-6 rounded-xl border border-line bg-white p-5"><h2 className="font-semibold text-ink">此店铺模块暂不可用</h2><p className="mt-2 text-sm leading-6 text-ink-dim">模块类型“{module.type}”未在当前买家渲染器注册，已安全跳过其配置。</p></section>;
+  if (module.type === "contact" || module.type === "policy_links") return <section className="my-6 flex flex-wrap gap-3 border-y border-line py-5" data-storefront-information>
+    <span className="font-medium text-ink">{text(config.title) || t("merchant.about")}</span>
+    {text(config.contact_url) && <Link className="link-action" data-storefront-contact to={text(config.contact_url)}>{t("nav.contact")}</Link>}
+    {text(config.policy_url) && <Link className="link-action" data-storefront-policy to={text(config.policy_url)}>{t("policy.eyebrow")}</Link>}
+  </section>;
+  return <section role="status" aria-label={t("merchant.moduleUnavailable")} className="my-6 rounded-xl border border-line bg-white p-5">
+    <h2 className="font-semibold text-ink">{t("merchant.moduleUnavailable")}</h2>
+    <p className="mt-2 text-sm leading-6 text-ink-dim">{t("merchant.moduleSkipped", { type: module.type })}</p>
+  </section>;
 }
 
 function StorefrontModules({ modules, shop }: { modules: Module[]; shop: string }) {
@@ -111,11 +140,12 @@ export function ConfiguredStorefront({ shop, page }: { shop: Shop; page: ReturnT
 }
 
 export function StorefrontPreviewFrame() {
+  const { t, lang } = useI18n();
   const meta = window.__MAP_STOREFRONT_PREVIEW__;
-  const preview = useQuery({ queryKey: ["storefront-preview", meta?.token], queryFn: () => req<PublishedPage>(meta!.dataUrl), enabled: !!meta?.dataUrl, retry: false });
+  const preview = useQuery({ queryKey: ["storefront-preview", meta?.token, lang], queryFn: () => req<PublishedPage>(meta!.dataUrl), enabled: !!meta?.dataUrl, retry: false });
   if (!meta) return null;
-  if (preview.isPending) return <Container className="py-12 text-sm text-ink-dim">Loading storefront preview…</Container>;
-  if (preview.isError || !preview.data) return <Container className="py-12 text-sm text-err">This storefront preview is unavailable or has expired.</Container>;
+  if (preview.isPending) return <Container className="py-12 text-sm text-ink-dim">{t("common.loading")}</Container>;
+  if (preview.isError || !preview.data) return <Container className="py-12 text-sm text-err">{t("merchant.previewUnavailable")}</Container>;
   const modules = Array.isArray(preview.data.modules) ? preview.data.modules.filter((module) => module.visibility?.enabled !== false) : [];
   return <Container className="py-5" data-storefront-preview={meta.token} data-storefront-revision={preview.data.revision}><StorefrontModules modules={modules} shop={preview.data.shop_slug || ""} /></Container>;
 }

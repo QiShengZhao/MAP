@@ -439,7 +439,8 @@ export function CountUp({
     return () => cancelAnimationFrame(raf);
   }, [inView, to, from, duration, reduced]);
 
-  const text = decimals > 0 ? val.toFixed(decimals) : Math.round(val).toLocaleString();
+  const { lang } = useI18n();
+  const text = val.toLocaleString(lang, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
   return (
     <span ref={ref} className={className}>
       {prefix}{text}{suffix}
